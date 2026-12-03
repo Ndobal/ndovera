@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, questionWorkOnForTests } from './d1-shim.mjs'
 
 const SECRET = 'practice-test-secret'
 let worker
@@ -72,6 +72,7 @@ async function setup() {
   worker = (await import(`./build/worker.mjs?practice-harvest=${generation++}`)).default
   const db = new D1Shim()
   createLegacySchema(db)
+  questionWorkOnForTests(db)
   db.db.exec(`
     CREATE TABLE subjects (id TEXT PRIMARY KEY, tenantId TEXT, name TEXT, classId TEXT, teacherId TEXT, createdAt TEXT);
     CREATE TABLE tenants (id TEXT PRIMARY KEY, school_name TEXT);
@@ -553,8 +554,8 @@ test('Ami uploads one file of mixed subjects; each question is filed under its o
   const calls = { keys: 0, generate: 0, other: 0 }
   const env = { AI: fakeModel(calls), UPLOADS: memoryBucket() }
   // The curriculum library names the subjects Ndovera knows (Physics is not in this bank yet).
-  db.db.exec(`CREATE TABLE IF NOT EXISTS curriculum_topics (id TEXT PRIMARY KEY, curriculum_id TEXT NOT NULL, subject_key TEXT, subject TEXT, topic TEXT NOT NULL);
-    INSERT INTO curriculum_topics VALUES ('t1', 'cur', 'physics', 'Physics', 'Motion'), ('t2', 'cur', 'basic science', 'Basic Science', 'Living things')`)
+  db.db.exec(`CREATE TABLE IF NOT EXISTS curriculum_topics (id TEXT PRIMARY KEY, curriculum_id TEXT NOT NULL, class_key TEXT, class_label TEXT, class_order INTEGER DEFAULT 0, section TEXT, subject_key TEXT, subject TEXT, theme TEXT, topic TEXT NOT NULL, subtopics TEXT, objectives TEXT, competencies TEXT, keywords TEXT, term TEXT, week TEXT, position INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+    INSERT INTO curriculum_topics (id, curriculum_id, subject_key, subject, topic) VALUES ('t1', 'cur', 'physics', 'Physics', 'Motion'), ('t2', 'cur', 'basic science', 'Basic Science', 'Living things')`)
   const paper = [
     'FIRST TERM EXAMINATION',
     '1. Which of these words is a noun?',
@@ -604,4 +605,23 @@ test('Ami uploads one file of mixed subjects; each question is filed under its o
   assert.equal(by.english.section, 'junior')
   assert.equal(by.english.level_rank, null)
   assert.equal(by.mathematics.section, 'junior')
+})
+
+test('while question work is stopped the cron leaves the bank alone; Ami can resume and stop it', async () => {
+  const db = await setup()
+  db.db.prepare(`DELETE FROM practice_build_state WHERE key IN ('question_work', 'thin_turn')`).run()
+  const calls = { keys: 0, generate: 0, other: 0 }
+  const env = { AI: fakeModel(calls) }
+  await seedTeachersWork(db)
+  // Off: today is outside the 15 Dec – 5 Jan schedule (or Ami stopped it).
+  await call(db, 'ami', 'PUT', '/api/ami/practice/question-work', { mode: 'off' }, env)
+  await cronTick(db, env)
+  const bankSize = () => { try { return db.db.prepare(`SELECT COUNT(*) AS n FROM question_bank`).get().n } catch { return 0 } }
+  assert.equal(bankSize(), 0, 'nothing harvested while stopped')
+  assert.equal((await call(db, 'maths', 'PUT', '/api/ami/practice/question-work', { mode: 'on' }, env)).status, 403)
+  const resumed = await call(db, 'ami', 'PUT', '/api/ami/practice/question-work', { mode: 'on' }, env)
+  assert.equal(resumed.body.work.on, true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  await cronTick(db, env)
+  assert.ok(bankSize() > 0, 'harvesting again once resumed')
 })

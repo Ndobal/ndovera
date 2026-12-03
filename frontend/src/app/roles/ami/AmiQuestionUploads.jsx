@@ -54,6 +54,7 @@ function NightBuilder({ surface, label, body, input, primary }) {
         <p className={label}>Night builder · {data.window}</p>
         <button type="button" className="text-xs font-bold underline" onClick={async () => { try { const result = await call('/api/ami/practice/builder/step', { method: 'POST' }); setMessage(`One step run: ${result.result.added || 0} written, ${result.result.reviewed || 0} checked.`); load(); } catch (error) { setMessage(error.message); } }}>Run one step now</button>
       </div>
+      <QuestionWork work={data.work} body={body} primary={primary} onChanged={load} onMessage={setMessage} />
       <p className={`${body} mt-1`}>On Sunday and Wednesday it writes questions from every published examination syllabus (WAEC, NECO, JAMB, BECE, Common Entrance), curriculum topic and teacher's material, taking turns between them. Every night it checks objective questions against their standard, upgrading weak ones and withdrawing the rest. An examination pass goes on sale once it has {data.minStock} checked questions and its core subjects are ready.</p>
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
         {Object.entries(EXAM_LABELS).map(([key, name]) => (
@@ -80,6 +81,35 @@ function NightBuilder({ surface, label, body, input, primary }) {
       <AmiBuilderControls settings={data.settings} focusProgress={data.focusProgress} examChoices={data.examChoices} levelChoices={data.levelChoices} onChanged={load} />
       {message ? <p role="status" className={`${body} mt-2 text-sm font-semibold`}>{message}</p> : null}
     </section>
+  );
+}
+
+const formatDay = day => (day ? new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+
+/** On, off, or on its schedule: all background question work (harvester, night builder, subject check). */
+function QuestionWork({ work, body, primary, onChanged, onMessage }) {
+  const [busy, setBusy] = useState(false);
+  if (!work) return null;
+  const set = async mode => {
+    setBusy(true);
+    try {
+      const result = await call('/api/ami/practice/question-work', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) });
+      onMessage(result.work.on ? 'Question work is on. Subjects with the fewest questions are written first.' : 'Question work is stopped.');
+      onChanged();
+    } catch (error) { onMessage(error.message); } finally { setBusy(false); }
+  };
+  const schedule = `${formatDay(work.from)} – ${formatDay(work.until)}`;
+  const state = work.mode === 'on' ? 'On (resumed by hand)' : work.mode === 'off' ? 'Stopped by hand' : work.on ? `On — scheduled until ${formatDay(work.until)}` : `Stopped — resumes on schedule, ${schedule}`;
+  return (
+    <div className="mt-3 rounded-2xl bg-white/70 p-3 dark:bg-black/20" aria-label="Question work">
+      <p className="text-sm font-bold text-[#191970] dark:text-white">Question work: <span className={work.on ? 'text-[#1a5c38] dark:text-emerald-300' : 'text-[#800000] dark:text-rose-300'}>{state}</span></p>
+      <p className={`${body} mt-1 text-xs`}>The harvester, the night builder and the subject check stop while this is off, to keep Ndovera inside Cloudflare's daily limits. When it comes back on, subjects with the fewest questions are written first, every night. Question documents you upload here are still read while this page is open.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={busy || work.mode === 'on'} className={primary} onClick={() => set('on')}>Resume now</button>
+        <button type="button" disabled={busy || work.mode === 'off'} className={primary} onClick={() => set('off')}>Stop now</button>
+        <button type="button" disabled={busy || work.mode === 'auto'} className="rounded-full px-3 py-1 text-xs font-bold text-[#191970] underline dark:text-slate-200" onClick={() => set('auto')}>Follow the schedule ({schedule})</button>
+      </div>
+    </div>
   );
 }
 

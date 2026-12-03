@@ -1,8 +1,8 @@
 // Ami can pause the night job, or point it at one exam or class. A focus changes the order, never the nightly limit.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { D1Shim } from './d1-shim.mjs'
-import { builderOverview, clearBuildFocus, ensureBuilderTables, getBuildSettings, loadCustomExams, nextQueueItem, runBuilderTick, saveBuildSettings, setBuildFocus } from './build/requestedExams.mjs'
+import { D1Shim, questionWorkOnForTests } from './d1-shim.mjs'
+import { builderOverview, clearBuildFocus, ensureBuilderTables, getBuildSettings, loadCustomExams, nextQueueItem, runBuilderTick, saveBuildSettings, setBuildFocus, getQuestionWork, saveQuestionWork, questionWorkOn } from './build/requestedExams.mjs'
 
 const NIGHT = new Date('2026-11-07T23:30:00.000Z') // a Sunday, 00:30 in Lagos
 
@@ -10,6 +10,7 @@ async function setup() {
   const db = new D1Shim()
   await ensureBuilderTables(db)
   await loadCustomExams(db, true)
+  questionWorkOnForTests(db)
   const add = (id, exam, rank, subject, priority, status = 'pending') => db.db.prepare(`INSERT INTO practice_build_queue (id, source_type, source_id, subject_key, subject_name, section, level_rank, difficulty, exam, topic, target, made, priority, status, created_at, updated_at) VALUES (?, 'exam_topic', ?, ?, ?, 'senior', ?, 'external', ?, 'Topic', 40, 0, ?, ?, 'x', 'x')`).run(id, id, subject, subject, rank, exam, priority, status)
   add('jamb1', 'jamb', 12, 'english', 1)
   add('waec1', 'waec', 12, 'english', 1)
@@ -102,4 +103,41 @@ test('the next focused topic is one row from the queue index, with no sorting', 
   assert.deepEqual(overview.focusProgress, { items: 2, target: 80, made: 0 })
   assert.ok(overview.examChoices.some(item => item.key === 'waec'))
   assert.equal(overview.levelChoices.find(item => item.rank === 8).label, 'JSS 2')
+})
+
+test('question work is off until its schedule (15 Dec – 5 Jan, Lagos) unless Ami resumes it; when it resumes, the thinnest subjects go first', async () => {
+  const db = new D1Shim()
+  await ensureBuilderTables(db)
+  await loadCustomExams(db, true)
+  const work = await getQuestionWork(db)
+  assert.equal(work.mode, 'auto')
+  assert.equal(questionWorkOn(work, new Date('2026-12-14T22:59:00Z')), false, '14 Dec, 23:59 in Lagos')
+  assert.equal(questionWorkOn(work, new Date('2026-12-14T23:00:00Z')), true, '15 Dec, midnight in Lagos')
+  assert.equal(questionWorkOn(work, new Date('2027-01-05T22:59:00Z')), true, '5 Jan, the last day')
+  assert.equal(questionWorkOn(work, new Date('2027-01-05T23:00:00Z')), false, '6 Jan')
+  await assert.rejects(saveQuestionWork(db, { from: '2027-01-10', until: '2027-01-05' }), /end on or after/)
+
+  let calls = 0
+  const runAi = async () => { calls += 1; return '[]' }
+  const offTonight = new Date('2026-12-03T23:30:00Z')
+  assert.match((await runBuilderTick(db, runAi, { at: offTonight })).skipped, /stopped/)
+  assert.equal(calls, 0, 'no AI while stopped')
+
+  // Mathematics has plenty in junior; Fashion Design has none: its topics go to the front.
+  const add = (id, subject, section, rank) => db.db.prepare(`INSERT INTO practice_build_queue (id, source_type, source_id, subject_key, subject_name, section, level_rank, difficulty, exam, topic, target, made, priority, status, created_at, updated_at) VALUES (?, 'curriculum_topic', ?, ?, ?, ?, ?, 'medium', NULL, 'Topic', 8, 0, 5, 'pending', 'x', 'x')`).run(id, id, subject, subject, section, rank)
+  add('maths7', 'mathematics', 'junior', 7)
+  add('fashion7', 'fashion-design-and-garment-making', 'junior', 7)
+  db.db.exec(`INSERT INTO practice_bank_counts (subject_key, section, level_rank, difficulty, total, updated_at) VALUES ('mathematics', 'junior', 7, 'medium', 400, 'x')`)
+  const resumed = await saveQuestionWork(db, { mode: 'on' }, 'Ami')
+  assert.equal(resumed.on, true)
+  await runBuilderTick(db, runAi, { at: offTonight })
+  assert.ok(db.db.prepare(`SELECT priority FROM practice_build_queue WHERE id = 'fashion7'`).get().priority < 0, 'the empty subject is first')
+  assert.ok(db.db.prepare(`SELECT priority FROM practice_build_queue WHERE id = 'maths7'`).get().priority >= 0, 'a full subject waits its turn')
+  assert.equal((await getBuildSettings(db)).focus.thin, true)
+  assert.equal((await builderOverview(db)).work.on, true)
+
+  await saveQuestionWork(db, { mode: 'off' }, 'Ami')
+  const before = calls
+  assert.match((await runBuilderTick(db, runAi, { at: offTonight })).skipped, /stopped/)
+  assert.equal(calls, before)
 })

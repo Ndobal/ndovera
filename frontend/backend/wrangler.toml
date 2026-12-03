@@ -15,6 +15,12 @@ routes = [
 # many D1 reads (the dashboard header especially) sit close to that ceiling, and
 # going over returns 503 rather than an application error.
 
+# Workers Logs: which requests and cron runs go over the CPU limit (dashboard → Observability,
+# filter by outcome "exceededCpu"). Free plan: 200,000 log events a day; sampled at 1 in 2 to stay well inside it.
+[observability]
+enabled = true
+head_sampling_rate = 0.5
+
 # Background job processor (bulk people import, results distribution) runs every minute.
 [triggers]
 crons = ["* * * * *"]

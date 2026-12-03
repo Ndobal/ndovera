@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, questionWorkOnForTests } from './d1-shim.mjs'
 
 // Night AI within the free allowance: new questions twice a week, a check every night, a cap
 // that a saved setting cannot exceed, examinations taking turns, and all of it in the last hour
@@ -41,6 +41,7 @@ async function setup() {
   const worker = (await import(`./build/worker.mjs?night=${generation++}`)).default
   const db = new D1Shim()
   createLegacySchema(db)
+  questionWorkOnForTests(db)
   db.db.exec(`CREATE TABLE tenants (id TEXT PRIMARY KEY, school_name TEXT, status TEXT);`)
   await db.prepare('INSERT INTO users (id, email, name, role, tenantId, status) VALUES (?, ?, ?, ?, ?, ?)').bind('ami-1', 'ami@ndovera.test', 'Ami', 'ami', '', 'active').run()
   await db.prepare('INSERT INTO settings (studentId, payload) VALUES (?, ?)').bind('ami@ndovera.test', JSON.stringify({ name: 'Ami', email: 'ami@ndovera.test', role: 'ami', status: 'active' })).run()

@@ -125,3 +125,9 @@ export function createLegacySchema(db) {
     );
   `)
 }
+
+/** Question work on (as Ami's "Resume now"), with its fewest-questions-first turn already taken. */
+export function questionWorkOnForTests(db) {
+  db.db.exec(`CREATE TABLE IF NOT EXISTS practice_build_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`)
+  db.db.prepare(`INSERT OR REPLACE INTO practice_build_state (key, value, updated_at) VALUES ('question_work', ?, 'x'), ('thin_turn', 'on:test', 'x')`).run(JSON.stringify({ mode: 'on', from: '2026-12-15', until: '2027-01-05', changedAt: 'test', changedBy: 'test' }))
+}

@@ -85,7 +85,73 @@ async function setState(db: D1Database, key: string, value: string) {
   await db.prepare(`INSERT INTO practice_build_state (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).bind(key, value, now()).run()
 }
 
-export type BuildFocus = { exam: string, rank: number | null, subjectKey: string, label: string }
+export type BuildFocus = { exam: string, rank: number | null, subjectKey: string, label: string, thin?: boolean }
+
+// ─── When question work runs ─────────────────────────────────────────────────
+// All background question work (the harvester, the night builder, the subject check) can be
+// stopped to keep the Worker inside its daily limits, and comes back by itself on a schedule.
+//   auto  — on only between `from` and `until` (Lagos dates, both included)
+//   on    — on now (Ami pressed "Resume now")
+//   off   — off now (Ami pressed "Stop now")
+// Whenever it comes back on, subjects with the fewest questions are written first.
+
+export type QuestionWork = { mode: 'auto' | 'on' | 'off', from: string, until: string, changedAt: string, changedBy: string }
+export const DEFAULT_QUESTION_WORK: QuestionWork = { mode: 'auto', from: '2026-12-15', until: '2027-01-05', changedAt: '', changedBy: '' }
+/** A subject with fewer questions than this in a section is "thin" and is written first. */
+export const THIN_SUBJECT = 50
+const DATE = /^\d{4}-\d{2}-\d{2}$/
+
+export async function getQuestionWork(db: D1Database): Promise<QuestionWork> {
+  // Only the small state table: the switch must read even when the rest of the builder's set-up cannot run.
+  if (!readyDbs.has(db as object)) await db.prepare(`CREATE TABLE IF NOT EXISTS practice_build_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`).run()
+  const saved = parse<Partial<QuestionWork>>(await getState(db, 'question_work'), {})
+  return {
+    mode: saved.mode === 'on' || saved.mode === 'off' ? saved.mode : 'auto',
+    from: DATE.test(String(saved.from || '')) ? String(saved.from) : DEFAULT_QUESTION_WORK.from,
+    until: DATE.test(String(saved.until || '')) ? String(saved.until) : DEFAULT_QUESTION_WORK.until,
+    changedAt: String(saved.changedAt || ''), changedBy: String(saved.changedBy || ''),
+  }
+}
+
+/** Whether question work runs at this moment under these settings. */
+export function questionWorkOn(work: QuestionWork, at = new Date()) {
+  if (work.mode !== 'auto') return work.mode === 'on'
+  const day = lagos(at).toISOString().slice(0, 10)
+  return day >= work.from && day <= work.until
+}
+
+export async function saveQuestionWork(db: D1Database, input: Record<string, any>, actor = '') {
+  const current = await getQuestionWork(db)
+  const mode = ['auto', 'on', 'off'].includes(String(input.mode)) ? String(input.mode) as QuestionWork['mode'] : current.mode
+  const from = DATE.test(String(input.from || '')) ? String(input.from) : current.from
+  const until = DATE.test(String(input.until || '')) ? String(input.until) : current.until
+  if (from > until) throw new PassError('The schedule must end on or after the day it starts.')
+  const next: QuestionWork = { mode, from, until, changedAt: now(), changedBy: actor }
+  await setState(db, 'question_work', JSON.stringify(next))
+  workCache = null
+  return { ...next, on: questionWorkOn(next) }
+}
+
+// The cron asks every minute; one Worker copy keeps the answer for a minute (one primary-key read).
+let workCache: { at: number, work: QuestionWork } | null = null
+export async function questionWorkActive(db: D1Database, at = new Date()) {
+  if (!workCache || Date.now() - workCache.at > 60_000) workCache = { at: Date.now(), work: await getQuestionWork(db) }
+  return questionWorkOn(workCache.work, at)
+}
+
+/** Each time question work comes back on, the subjects with fewest questions go to the front once. */
+async function focusThinSubjectsOnce(db: D1Database, work: QuestionWork, settings: { focus: BuildFocus | null }) {
+  const turn = work.mode === 'on' ? `on:${work.changedAt}` : `auto:${work.from}`
+  if ((await getState(db, 'thin_turn')) === turn) return settings.focus
+  await setState(db, 'thin_turn', turn)
+  if (settings.focus && !settings.focus.thin) return settings.focus
+  await planSources(db)
+  const focus: BuildFocus = { exam: '', rank: null, subjectKey: '', label: 'Subjects with the fewest questions', thin: true }
+  if (!await markFocus(db, focus)) return settings.focus
+  const current = await getBuildSettings(db)
+  await setState(db, 'settings', JSON.stringify({ ...current, focus }))
+  return focus
+}
 
 export async function getBuildSettings(db: D1Database) {
   await ensureBuilderTables(db)
@@ -215,6 +281,13 @@ const FOCUS_BATCH = 2000
 const FOCUS_NEXT = `SELECT * FROM practice_build_queue WHERE status = 'pending' AND priority < 0 ORDER BY priority, made, updated_at LIMIT 1`
 
 async function markFocus(db: D1Database, focus: BuildFocus) {
+  if (focus.thin) {
+    // Class practice topics whose subject has fewer than THIN_SUBJECT questions in its section.
+    // Run when question work comes back on, not per step: it reads the pending queue once.
+    const done = await db.prepare(`UPDATE practice_build_queue SET priority = -1 - priority WHERE id IN (SELECT q.id FROM practice_build_queue q WHERE q.status = 'pending' AND q.priority >= 0 AND q.exam IS NULL
+      AND COALESCE((SELECT SUM(c.total) FROM practice_bank_counts c WHERE c.subject_key = q.subject_key AND c.section = q.section), 0) < ${THIN_SUBJECT} LIMIT ${FOCUS_BATCH})`).run()
+    return Number((done as any)?.meta?.changes || 0)
+  }
   const match = focus.exam ? 'exam = ?' : 'exam IS NULL AND level_rank = ?'
   const done = await db.prepare(`UPDATE practice_build_queue SET priority = -1 - priority WHERE id IN (SELECT id FROM practice_build_queue WHERE status = 'pending' AND priority >= 0 AND ${match}${focus.subjectKey ? ' AND subject_key = ?' : ''} LIMIT ${FOCUS_BATCH})`)
     .bind(...[focus.exam || focus.rank, ...(focus.subjectKey ? [focus.subjectKey] : [])]).run()
@@ -412,6 +485,9 @@ export async function runBuilderTick(db: D1Database, runAi: AiRunner, options: {
   const day = lagos(at).toISOString().slice(0, 10)
   const settings = await getBuildSettings(db)
   if (!options.force && settings.paused) return { skipped: 'Ami has paused the night job' }
+  const work = await getQuestionWork(db)
+  if (!options.force && !questionWorkOn(work, at)) return { skipped: 'question work is stopped' }
+  if (!options.force) settings.focus = await focusThinSubjectsOnce(db, work, settings)
   if (!options.force && (await getState(db, 'paused_day')) === day) return { skipped: 'the AI allowance is spent for tonight' }
   if ((await getState(db, 'planned')) !== day || options.force) {
     const plan = await planSources(db)
@@ -419,7 +495,8 @@ export async function runBuilderTick(db: D1Database, runAi: AiRunner, options: {
   }
   const stats = await nightStats(db, day)
   if (!options.force && stats.steps >= Math.min(settings.batchesPerNight, options.stepLimit ?? NIGHT_STEP_LIMIT)) return { skipped: 'tonight\'s budget is used', stats }
-  const writing = Boolean(options.force) || WRITE_DAYS.includes(lagos(at).getUTCDay())
+  // During the scheduled catch-up (15 Dec – 5 Jan) it writes every night; otherwise Sunday and Wednesday.
+  const writing = Boolean(options.force) || WRITE_DAYS.includes(lagos(at).getUTCDay()) || work.mode === 'auto'
   const review = !writing || (stats.steps + 1) % settings.reviewEvery === 0
   let added = 0
   let reviewed = { reviewed: 0, upgraded: 0, rejected: 0 }
@@ -467,6 +544,7 @@ export async function builderOverview(db: D1Database) {
   await ensureBuilderTables(db)
   await loadCustomExams(db)
   const settings = await getBuildSettings(db)
+  const work = await getQuestionWork(db)
   const focusProgress = settings.focus ? await db.prepare(`SELECT COUNT(*) AS items, COALESCE(SUM(target), 0) AS target, COALESCE(SUM(made), 0) AS made FROM practice_build_queue WHERE status = 'pending' AND priority < 0`).first() as Record<string, any> | null : null
   const [queue, nights, unchecked] = await Promise.all([
     queueSummary(db),
@@ -478,6 +556,7 @@ export async function builderOverview(db: D1Database) {
     examChoices: EXAM_KEYS.filter(key => !EXAMS[key].paused).map(key => ({ key, label: EXAMS[key].label })),
     levelChoices: Array.from({ length: 12 }, (_, index) => ({ rank: index + 1, label: labelOfRank(index + 1) })),
     queue, nights: nights.results || [], unchecked: Number((unchecked as any)?.n || 0),
+    work: { ...work, on: questionWorkOn(work) },
     window: 'Writes questions on Sunday and Wednesday, checks them every night, 00:00–00:59 (Lagos)',
   }
 }

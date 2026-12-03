@@ -442,7 +442,7 @@ import { COUNTRY_PRESETS, chargeFor, countryForTenant, DEFAULT_COUNTRY, DEFAULT_
 import { cancelCodeBatch, createCodeBatch, listCodeBatches, readCodeBatch, redeemCode } from './passCodes'
 import { listReviews, listShowcaseSchools, myReview, publicShowcase, saveMyReview, setReviewStatus, setSchoolHidden, ShowcaseError } from './homeShowcase'
 import type { ExamKey } from './practicePasses'
-import { builderOverview, inBuildWindow, runBuilderTick, clearBuildFocus, saveBuildSettings, setBuildFocus } from './practiceBuilder'
+import { builderOverview, inBuildWindow, runBuilderTick, clearBuildFocus, saveBuildSettings, setBuildFocus, questionWorkActive, saveQuestionWork } from './practiceBuilder'
 import { deleteMockPaper, getMockPaper, importMockObjectives, listMockPapers, markMockPaper, mockPaperForStudent, parseMockPaper, readMockPaperPart, saveMockPaper, setMockPaperDiagram, setMockPaperStatus } from './mockPapers'
 import { DIFFICULTIES as PRACTICE_DIFFICULTIES, GENERATION_LIMITS, generatePracticeQuestions, mapNewSubjects, offeredSubjects, rebuildBankCounts, subjectCanonicalizer } from './practiceBank'
 import { checkQuestionSubjects, reportQuestionSubject, takeNightBatch } from './subjectCheck'
@@ -18143,6 +18143,15 @@ app.put('/api/ami/practice/builder', authenticate, async (c) => {
 })
 
 /** Ami: write for one exam or class first, or stop doing that. */
+/** Ami: question work on now, off now, or on its schedule (15 Dec – 5 Jan by default). */
+app.put('/api/ami/practice/question-work', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  try {
+    const body = await c.req.json().catch(() => ({}))
+    return c.json({ success: true, work: await saveQuestionWork(c.env.APP_DB, body || {}, String(c.var.user?.name || c.var.user?.id || '')) })
+  } catch (error) { return practiceFailure(c, error, 'Could not change question work.') }
+})
+
 app.post('/api/ami/practice/builder/focus', authenticate, async (c) => {
   try {
     requireAmi(c)
@@ -41098,8 +41107,11 @@ export default {
     // Birthdays: each enabled school's day is checked every quarter hour (one indexed query when none are enabled).
     if (new Date().getUTCMinutes() % 15 === 0) ctx.waitUntil(runDueBirthdays(birthdayDeps(env)).catch(error => console.error('Birthdays failed', error)))
     ctx.waitUntil(runDueBulkPeopleJobs(env).catch(() => {}))
+    // Background question work (harvester, night builder, subject check) runs only while Ami's
+    // switch or schedule has it on (Ami → Question bank). A failed read counts as off.
+    const questionsOn = await questionWorkActive(env.APP_DB).catch(() => false)
     // The harvester: new questions into the bank within a minute, a full sweep after midnight, Ndovera notes, answer keys.
-    ctx.waitUntil(runHarvestTick(harvestDeps(env as any)).catch(error => console.error('Harvester failed', error)))
+    if (questionsOn) ctx.waitUntil(runHarvestTick(harvestDeps(env as any)).catch(error => console.error('Harvester failed', error)))
     ctx.waitUntil(runDueBulkResultsJobs(env).catch(() => {}))
     // Scheduled class hand-ins (an indexed read that finds nothing when none are due).
     ctx.waitUntil(runDueScheduledHandIns(env.APP_DB).catch(error => console.error('Scheduled hand-ins failed', error)))
@@ -41145,16 +41157,16 @@ export default {
     // Class pins: every student keeps their class unless it was changed on record (02:30 Lagos).
     if (at.getUTCHours() === 1 && at.getUTCMinutes() === 30) ctx.waitUntil(monitorClassPins(env.APP_DB).then(result => { if (result.restored) console.warn('Class monitor restored placements', result) }).catch(error => console.error('Class monitor failed', error)))
     // The night builder: new questions and quality checks, 00:00–04:00 Lagos, within Ami's nightly budget.
-    if (inBuildWindow(at)) ctx.waitUntil(runBuilderTick(env.APP_DB, assessmentAiRunner(env), { at, stepLimit: Number((env as any).AI_NIGHT_STEP_LIMIT) || undefined }).catch(error => console.error('Practice builder failed', error)))
+    if (questionsOn && inBuildWindow(at)) ctx.waitUntil(runBuilderTick(env.APP_DB, assessmentAiRunner(env), { at, stepLimit: Number((env as any).AI_NIGHT_STEP_LIMIT) || undefined }).catch(error => console.error('Practice builder failed', error)))
     else if (at.getUTCMinutes() === 40) {
       ctx.waitUntil(env.APP_DB.prepare(`SELECT 1 FROM practice_bank_counts LIMIT 1`).first()
         .then(row => (row ? null : rebuildBankCounts(env.APP_DB))).catch(() => rebuildBankCounts(env.APP_DB).catch(() => null)))
     }
-    if (at.getUTCHours() === 1 && at.getUTCMinutes() === 20) ctx.waitUntil(mapNewSubjects(env.APP_DB, assessmentAiRunner(env)).catch(error => console.error('Subject matching failed', error)))
+    if (questionsOn && at.getUTCHours() === 1 && at.getUTCMinutes() === 20) ctx.waitUntil(mapNewSubjects(env.APP_DB, assessmentAiRunner(env)).catch(error => console.error('Subject matching failed', error)))
     // The subject check: in the night window a batch every other minute within its nightly allowance;
     // by day, reported questions once an hour (no AI call when none are reported).
     const nightCheck = inBuildWindow(at) && at.getUTCMinutes() % 2 === 1
-    if (nightCheck || at.getUTCMinutes() === 50) {
+    if (questionsOn && (nightCheck || at.getUTCMinutes() === 50)) {
       ctx.waitUntil((nightCheck ? takeNightBatch(env.APP_DB, new Date(at.getTime() + 3600_000).toISOString().slice(0, 10)) : Promise.resolve(true))
         .then(allowed => (allowed ? subjectCanonicalizer(env.APP_DB) : null))
         .then(canonicalOf => (canonicalOf ? checkQuestionSubjects(env.APP_DB, assessmentAiRunner(env), { canonicalOf, reportedOnly: !nightCheck }) : { checked: 0, ok: 0, moved: 0, held: 0 }))
