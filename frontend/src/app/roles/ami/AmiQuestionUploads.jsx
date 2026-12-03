@@ -86,7 +86,7 @@ function NightBuilder({ surface, label, body, input, primary }) {
 const STATUS = { queued: 'Waiting', reading: 'Reading', processing: 'Finding questions', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
 
 export default function AmiQuestionUploads({ surface, label, input, primary, body, onImported }) {
-  const [form, setForm] = useState({ section: 'junior', classLevel: '', subject: '', topic: '', releaseAt: '' });
+  const [form, setForm] = useState({ section: 'junior', classLevel: '', subject: '', topic: '', releaseAt: '', mixed: false });
   const [file, setFile] = useState(null);
   const [documents, setDocuments] = useState([]);
   const [harvest, setHarvest] = useState(null);
@@ -122,9 +122,14 @@ export default function AmiQuestionUploads({ surface, label, input, primary, bod
     try {
       const data = new FormData();
       data.append('file', file);
-      Object.entries(form).forEach(([key, value]) => { if (value) data.append(key, value); });
+      Object.entries(form).forEach(([key, value]) => {
+        if (form.mixed && key === 'subject') return;
+        if (value) data.append(key, value === true ? '1' : value);
+      });
       await call('/api/ami/question-bank/import', { method: 'POST', body: data });
-      setMessage(`"${file.name}" uploaded. Ndovera is reading it — questions appear in practice for ${SECTIONS.find(item => item.key === form.section)?.label}${form.classLevel ? ` (${form.classLevel} and above)` : ''} as soon as it finishes.`);
+      setMessage(form.mixed
+        ? `"${file.name}" uploaded. Ndovera is reading it and filing each question under its subject — the count per subject shows below as it goes.`
+        : `"${file.name}" uploaded. Ndovera is reading it — questions appear in practice for ${SECTIONS.find(item => item.key === form.section)?.label}${form.classLevel ? ` (${form.classLevel} and above)` : ''} as soon as it finishes.`);
       setFile(null);
       if (fileRef.current) fileRef.current.value = '';
       await load();
@@ -153,8 +158,8 @@ export default function AmiQuestionUploads({ surface, label, input, primary, bod
               {levels.map(level => <option key={level} value={level}>{level}</option>)}
             </select>
           </label>
-          <label className={label}>Subject *
-            <input required value={form.subject} onChange={event => setForm(current => ({ ...current, subject: event.target.value }))} className={input} placeholder="e.g. Mathematics" />
+          <label className={label}>{form.mixed ? 'Subject (Ndovera sorts them)' : 'Subject *'}
+            <input required={!form.mixed} disabled={form.mixed} value={form.mixed ? '' : form.subject} onChange={event => setForm(current => ({ ...current, subject: event.target.value }))} className={input} placeholder={form.mixed ? 'Mixed subjects' : 'e.g. Mathematics'} />
           </label>
           <label className={label}>Topic (optional)
             <input value={form.topic} onChange={event => setForm(current => ({ ...current, topic: event.target.value }))} className={input} placeholder="e.g. Fractions" />
@@ -166,6 +171,10 @@ export default function AmiQuestionUploads({ surface, label, input, primary, bod
             <input ref={fileRef} type="file" accept=".pdf,.doc,.docx,.odt,.rtf,.txt,.md,.html" onChange={event => setFile(event.target.files?.[0] || null)} className={input} />
           </label>
         </div>
+        <label className={`${body} flex items-start gap-2 text-sm`}>
+          <input type="checkbox" className="mt-1" checked={form.mixed} onChange={event => setForm(current => ({ ...current, mixed: event.target.checked }))} />
+          <span><strong>Mixed subjects</strong> — the file holds several subjects (and classes). Headings such as "SS 2 BIOLOGY" or "Subject: Mathematics" file the questions under them; questions with no heading are sorted by Ndovera AI. The section and class level above are used only where the file names no class.</span>
+        </label>
         <button type="submit" disabled={busy} className={primary}>{busy ? 'Uploading…' : 'Upload questions'}</button>
         {message ? <p className={body} role="status">{message}</p> : null}
       </form>
@@ -184,7 +193,13 @@ export default function AmiQuestionUploads({ surface, label, input, primary, bod
                   {document.active ? <button type="button" className="text-xs font-bold underline" onClick={() => act(document.id, 'cancel')}>Cancel</button> : null}
                 </div>
                 {document.active ? <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full bg-[#1a5c38] transition-all" style={{ width: `${document.percent}%` }} /></div> : null}
-                {document.error ? <p className="mt-1 text-xs text-rose-700">{document.error}</p> : null}
+                {document.mixed && (Object.keys(document.sorted || {}).length || document.unsorted) ? (
+                  <p className="mt-1 text-xs text-[#191970] dark:text-slate-200">
+                    {Object.entries(document.sorted || {}).sort((a, b) => b[1] - a[1]).map(([key, count]) => `${key.replace(/-/g, ' ')} ${count}`).join(' · ')}
+                    {document.unsorted ? ` · ${document.unsorted} could not be placed in a subject and were left out` : ''}
+                  </p>
+                ) : null}
+                {document.error ? <p className="mt-1 text-xs text-rose-700 dark:text-rose-300">{document.error}</p> : null}
               </li>
             ))}
           </ul>

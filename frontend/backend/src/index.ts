@@ -6,7 +6,7 @@ import { GrowthError, analytics as growthAnalytics, approveKnowledge, closeConve
 import { CHAT_BUTTON_HTML, renderGrowthChatPage, type ChatPageHost } from './growthChatPage'
 import { CalendarError, approveAndPublish as approveTermsCalendar, getCalendar as getTermsCalendar, getVersion as getTermsCalendarVersion, returnDraft as returnTermsCalendar, saveDraft as saveTermsCalendarDraft, sendDueReminders as sendTermsCalendarReminders, submitDraft as submitTermsCalendar } from './termsCalendar'
 import { CompetitionError, entriesCsv, listCompetitions as listLinkCompetitions, listEntries as listLinkCompetitionEntries, makeLink as makeCompetitionLink, publicCompetition, saveCompetition as saveLinkCompetition, setCompetitionStatus as setLinkCompetitionStatus, submitEntry as submitCompetitionEntry, turnOffLink as turnOffCompetitionLink } from './competitionLinks'
-import { AFRICAN_COUNTRIES, DEFAULT_SETTINGS as DEFAULT_OUTREACH_SETTINGS, ensureProspectTables, gatherTick, inGatherWindow, inSendWindow, normalizeEmail as normalizeProspectEmail, normalizeSettings as normalizeOutreachSettings, sendTick as sendOutreachTick, stopProspect, unsubscribeToken, weekKey as outreachWeekKey } from './prospects'
+import { AFRICAN_COUNTRIES, DEFAULT_SETTINGS as DEFAULT_OUTREACH_SETTINGS, ensureProspectTables, gatherTick, inGatherWindow, inSendWindow, normalizeEmail as normalizeProspectEmail, normalizeSettings as normalizeOutreachSettings, sendNow as sendProspectsNow, sendTick as sendOutreachTick, stopProspect, unsubscribeToken, weekKey as outreachWeekKey } from './prospects'
 import { backfillMaterialSessions, currentMaterialContext, isCurrentMaterial, materialArchivePlacements, provisionalSessionId, provisionalSessionName, studentCanAccessArchivedMaterial } from './materialSessions'
 import { ensureMaterialsTable, mapMaterialRow, getCurrentMaterialCounts } from './db'
 import {
@@ -948,18 +948,18 @@ async function withoutStudents(db: D1Database, addresses: string[]) {
   return kept
 }
 
-async function sendZohoEmail(env: Bindings, payload: { to: string[], subject: string, html: string }) {
+async function sendZohoEmail(env: Bindings, payload: { to: string[], subject: string, html: string }, accessToken?: string) {
   const accountId = String(env.ZOHO_MAIL_ACCOUNT_ID || '').trim()
   const fromAddress = String(env.ZOHO_MAIL_FROM_ADDRESS || '').trim()
   if (!accountId || !fromAddress) throw new Error('ZOHO_MAIL_ACCOUNT_ID and ZOHO_MAIL_FROM_ADDRESS must be set.')
   const recipients = (await withoutStudents(env.APP_DB, payload.to)).filter(address => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))
   if (!recipients.length) return { sent: [] as string[], failed: [] as string[] }
-  const accessToken = await getZohoAccessToken(env)
+  const token = accessToken || await getZohoAccessToken(env)
   const sent: string[] = []
   const failed: string[] = []
   for (const to of recipients) {
     try {
-      await postZohoMessage(env, { accountId, fromAddress, accessToken, to, subject: payload.subject, html: payload.html })
+      await postZohoMessage(env, { accountId, fromAddress, accessToken: token, to, subject: payload.subject, html: payload.html })
       sent.push(to)
     } catch (error) {
       console.error('Zoho email failed', to, error)
@@ -7043,7 +7043,12 @@ async function outreachSettings(db: D1Database) {
 
 function outreachSend(env: Bindings) {
   if (!env.ZOHO_MAIL_ACCOUNT_ID || !env.ZOHO_MAIL_FROM_ADDRESS) return null
-  return async (to: string, subject: string, html: string) => (await sendZohoEmail(env, { to: [to], subject, html })).sent.length > 0
+  let tokenPromise: Promise<string> | null = null
+  return async (to: string, subject: string, html: string) => {
+    tokenPromise ||= getZohoAccessToken(env)
+    const sent = await sendZohoEmail(env, { to: [to], subject, html }, await tokenPromise)
+    return sent.sent.length > 0
+  }
 }
 
 app.get('/api/ami/outreach', authenticate, async (c) => {
@@ -7061,9 +7066,9 @@ app.get('/api/ami/outreach', authenticate, async (c) => {
   const filter = where.length ? `WHERE ${where.join(' AND ')}` : ''
   const week = outreachWeekKey()
   const [byStatus, byCountry, prospects, sources, run, today] = await db.batch([
-    db.prepare(`SELECT status, COUNT(*) AS n FROM prospect_schools GROUP BY status`),
-    db.prepare(`SELECT country, COUNT(*) AS n FROM prospect_schools GROUP BY country ORDER BY n DESC LIMIT 60`),
-    db.prepare(`SELECT id, email, domain, school_name, country, source_url, found_at, status, step, last_sent_at, next_due_at, stopped_reason FROM prospect_schools ${filter} ORDER BY found_at DESC LIMIT 200`).bind(...binds),
+    db.prepare(`SELECT status, COUNT(*) AS n FROM prospect_schools WHERE status != 'removed' GROUP BY status`),
+    db.prepare(`SELECT country, COUNT(*) AS n FROM prospect_schools WHERE status != 'removed' GROUP BY country ORDER BY n DESC LIMIT 60`),
+    db.prepare(`SELECT id, email, domain, school_name, country, source_url, found_at, status, step, last_sent_at, next_due_at, stopped_reason FROM prospect_schools ${filter ? `${filter} AND status != 'removed'` : "WHERE status != 'removed'"} ORDER BY found_at DESC LIMIT 200`).bind(...binds),
     db.prepare(`SELECT id, url, country, label, added_by, added_at, last_crawled_at, last_found, last_error, active FROM prospect_sources WHERE active = 1 ORDER BY added_at DESC LIMIT 300`),
     db.prepare(`SELECT * FROM prospect_runs WHERE week = ?`).bind(week),
     db.prepare(`SELECT COUNT(*) AS n FROM prospect_messages WHERE sent_at >= ? AND result = 'sent'`).bind(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z'),
@@ -7080,12 +7085,71 @@ app.get('/api/ami/outreach', authenticate, async (c) => {
   })
 })
 
+app.get('/api/ami/outreach/vault', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const db = c.env.APP_DB
+  await ensureProspectTables(db)
+  const [totals, messages] = await db.batch([
+    db.prepare(`SELECT sent_count, failed_count FROM prospect_message_totals WHERE id = 1`),
+    db.prepare(`SELECT m.id, m.subject, m.sent_at, m.result, p.email, p.school_name FROM prospect_messages m LEFT JOIN prospect_schools p ON p.id = m.prospect_id ORDER BY m.sent_at DESC LIMIT 100`),
+  ])
+  return c.json({
+    success: true,
+    totals: (totals.results || [])[0] || { sent_count: 0, failed_count: 0 },
+    messages: messages.results || [],
+  })
+})
+
 app.put('/api/ami/outreach/settings', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
   const settings = normalizeOutreachSettings({ ...(await outreachSettings(c.env.APP_DB)), ...(await c.req.json().catch(() => ({}))) })
   await upsertSettings(c.env.APP_DB, OUTREACH_SETTINGS_KEY, settings)
   await addAudit(c.env.APP_DB, 'platform', { action: 'outreachSettingsSaved', data: { by: c.var.user.id, sending: settings.sending, dailyCap: settings.dailyCap, noAutoSend: settings.noAutoSend } }).catch(() => null)
   return c.json({ success: true, settings })
+})
+
+app.post('/api/ami/outreach/send-now', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const env = c.env
+  if (![env.ZOHO_MAIL_ACCOUNT_ID, env.ZOHO_MAIL_FROM_ADDRESS, env.ZOHO_MAIL_CLIENT_ID, env.ZOHO_MAIL_CLIENT_SECRET, env.ZOHO_MAIL_REFRESH_TOKEN].every(value => String(value || '').trim())) {
+    return c.json({ error: 'Zoho Mail is not fully configured on the server.' }, 503)
+  }
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  if (body.ids !== undefined && (!Array.isArray(body.ids) || body.ids.some((id: unknown) => typeof id !== 'string'))) return c.json({ error: 'Choose valid schools to send to.' }, 400)
+  const ids = [...new Set((body.ids || []).map((id: string) => id.trim()).filter(Boolean))]
+  if (ids.length > 200) return c.json({ error: 'Select no more than 200 schools at a time.' }, 400)
+  const db = env.APP_DB
+  const settings = await outreachSettings(db)
+  const stream = new ReadableStream({
+    start(controller) {
+      const encoder = new TextEncoder()
+      let cancelled = false
+      const emit = (event: Record<string, unknown>) => {
+        if (cancelled) return
+        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)) }
+        catch { cancelled = true }
+      }
+      emit({ type: 'starting', processed: 0, total: null, sent: 0, failed: 0 })
+      void (async () => {
+        try {
+          const result = await sendProspectsNow(
+            { db, send: outreachSend(env), secret: String(env.JWT_SECRET || ''), baseUrl: 'https://ndovera.com', batch: 100 },
+            settings,
+            ids,
+            progress => emit(progress),
+          )
+          await addAudit(db, 'platform', { action: 'outreachSendNow', data: { by: c.var.user.id, selected: ids.length, ...result } }).catch(() => null)
+          emit({ type: 'complete', ...result })
+        } catch (error) {
+          emit({ type: 'error', error: error instanceof Error ? error.message : 'Sending failed.' })
+        } finally {
+          if (!cancelled) controller.close()
+        }
+      })()
+    },
+    cancel() {},
+  })
+  return new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' } })
 })
 
 /** Add sources: { urls: string[] | string, country } — school websites or school directories. */
@@ -7111,6 +7175,44 @@ app.delete('/api/ami/outreach/sources/:id', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
   await ensureProspectTables(c.env.APP_DB)
   await c.env.APP_DB.prepare(`UPDATE prospect_sources SET active = 0 WHERE id = ?`).bind(c.req.param('id')).run()
+  return c.json({ success: true })
+})
+
+app.post('/api/ami/outreach/prospects', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const db = c.env.APP_DB
+  await ensureProspectTables(db)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const rawEmails = Array.isArray(body.emails) ? body.emails : [body.email]
+  if (rawEmails.length > 500) return c.json({ error: 'Add no more than 500 email addresses at a time.' }, 413)
+  const normalized = rawEmails.map(value => normalizeProspectEmail(String(value || '')))
+  const validEmails = [...new Set(normalized.filter(Boolean))]
+  const invalid = normalized.filter(email => !email).length
+  const country = String(body.country || '').toUpperCase()
+  if (!validEmails.length) return c.json({ error: 'Enter at least one valid school email address.' }, 400)
+  if (!(country in AFRICAN_COUNTRIES)) return c.json({ error: 'Choose the country these schools are in.' }, 400)
+  const at = new Date().toISOString()
+  let added = 0
+  for (let offset = 0; offset < validEmails.length; offset += 50) {
+    const batch = validEmails.slice(offset, offset + 50)
+    const results = await db.batch(batch.map(email => db.prepare(`INSERT OR IGNORE INTO prospect_schools (id, email, domain, school_name, country, source_url, found_at, status, step, next_due_at, updated_at) VALUES (?, ?, ?, ?, ?, 'manual', ?, 'new', 0, ?, ?)`)
+      .bind(crypto.randomUUID(), email, email.split('@')[1], String(body.schoolName || '').trim().slice(0, 160) || null, country, at, at, at)))
+    added += results.reduce((sum, result) => sum + Number(result?.meta?.changes || 0), 0)
+  }
+  const duplicates = rawEmails.length - invalid - added
+  if (added) await addAudit(db, 'platform', { action: 'outreachProspectsAdded', data: { by: c.var.user.id, country, added } }).catch(() => null)
+  return c.json({ success: true, added, duplicates, invalid })
+})
+
+app.delete('/api/ami/outreach/prospects/:id', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const db = c.env.APP_DB
+  await ensureProspectTables(db)
+  const at = new Date().toISOString()
+  const result = await db.prepare(`UPDATE prospect_schools SET status = 'removed', stopped_reason = ?, next_due_at = NULL, updated_at = ? WHERE id = ? AND status != 'removed'`)
+    .bind(`removed by ${c.var.user.name || 'Ami'}`, at, c.req.param('id')).run()
+  if (!Number(result?.meta?.changes || 0)) return c.json({ error: 'Email not found.' }, 404)
+  await addAudit(db, 'platform', { action: 'outreachProspectRemoved', data: { by: c.var.user.id } }).catch(() => null)
   return c.json({ success: true })
 })
 
@@ -7143,7 +7245,7 @@ app.post('/api/ami/outreach/gather-now', authenticate, async (c) => {
 app.get('/api/ami/outreach/export', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
   await ensureProspectTables(c.env.APP_DB)
-  const rows = ((await c.env.APP_DB.prepare(`SELECT email, school_name, country, status, step, found_at, last_sent_at, source_url FROM prospect_schools ORDER BY found_at DESC LIMIT 20000`).all()).results || []) as any[]
+  const rows = ((await c.env.APP_DB.prepare(`SELECT email, school_name, country, status, step, found_at, last_sent_at, source_url FROM prospect_schools WHERE status != 'removed' ORDER BY found_at DESC LIMIT 20000`).all()).results || []) as any[]
   const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
   const csv = ['email,school,country,status,emails_sent,found,last_sent,source', ...rows.map(row => [row.email, row.school_name, row.country, row.status, row.step, row.found_at, row.last_sent_at, row.source_url].map(cell).join(','))].join('\n')
   return new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="ndovera-school-outreach.csv"' } })
@@ -18437,6 +18539,8 @@ function harvestDeps(env: Record<string, any>): HarvestDeps {
       return String(first.data || '')
     } : null,
     runAi: env.AI && typeof env.AI.run === 'function' ? assessmentAiRunner(env) : null,
+    // Sorting questions into subjects is light work: the small model does it.
+    runSmallAi: env.AI && typeof env.AI.run === 'function' ? async (messages, options) => extractWorkersAiText(await env.AI.run(WORKERS_AI_MODEL, { messages, max_tokens: options.maxTokens, temperature: options.temperature })) : null,
   }
 }
 
@@ -18450,8 +18554,10 @@ app.post('/api/ami/question-bank/import', authenticate, async (c) => {
     if (file.size > MAX_DOC_BYTES) throw new HarvestError(`The document is larger than ${Math.round(MAX_DOC_BYTES / 1024 / 1024)} MB.`)
     const section = normalizeSection(form?.get('section'))
     if (!section) throw new HarvestError('Choose the section these questions are for (Nursery, Primary, Junior Secondary or Senior Secondary).')
-    const subject = String(form?.get('subject') || '').trim().slice(0, 120)
-    if (!subject) throw new HarvestError('Enter the subject.')
+    // "Mixed subjects": Ndovera files each question under its own subject (headings first, then Ndovera AI).
+    const mixed = ['1', 'true', 'on', 'yes'].includes(String(form?.get('mixed') || '').trim().toLowerCase())
+    const subject = mixed ? '' : String(form?.get('subject') || '').trim().slice(0, 120)
+    if (!subject && !mixed) throw new HarvestError('Enter the subject, or tick "Mixed subjects".')
     const classLevel = String(form?.get('classLevel') || '').trim().slice(0, 40)
     const level = classLevel ? levelOf(classLevel) : null
     if (classLevel && (!level || level.section !== section)) throw new HarvestError(`${classLevel} is not in the ${section === 'junior' ? 'Junior Secondary' : section === 'senior' ? 'Senior Secondary' : section === 'primary' ? 'Primary' : 'Nursery'} section.`)
@@ -18463,7 +18569,7 @@ app.post('/api/ami/question-bank/import', authenticate, async (c) => {
     const document = await queueDocument(c.env.APP_DB, {
       tenantId: GLOBAL_TENANT, originType: 'ami_upload', originId: key, fileKey: key, fileName: String(file.name || 'questions').slice(0, 200), contentType: file.type || '',
       makeNote: false, questionsExpected: true, createdBy: actor.id, createdByName: actor.name,
-      defaults: { tenantId: GLOBAL_TENANT, subject, subjectId: '', classId: '', classLevel: level ? labelOfRank(level.rank) : '', section, rank: level?.rank ?? null, topic: String(form?.get('topic') || '').trim().slice(0, 200), originType: 'ami_upload', originId: key, releaseAt, createdBy: actor.id },
+      defaults: { tenantId: GLOBAL_TENANT, subject, subjectId: '', classId: '', classLevel: level ? labelOfRank(level.rank) : '', section, rank: level?.rank ?? null, topic: String(form?.get('topic') || '').trim().slice(0, 200), originType: 'ami_upload', originId: key, releaseAt, createdBy: actor.id, ...(mixed ? { mixed: true } : {}) },
     })
     // Read it now; the cron finishes anything left.
     try { c.executionCtx?.waitUntil?.(runDocumentStep(harvestDeps(c.env), document.id).catch(error => console.error('Question document step failed', error))) } catch {}

@@ -21,7 +21,10 @@
 
 import { parsePaperText, needsAiHelp, AI_IMPORT_SYSTEM, importFromAiReply } from './paperImport'
 import type { ImportedQuestion } from './paperImport'
-import { levelOf } from './levels'
+import { levelOf, sectionOfRank } from './levels'
+import { buildKnownSubjects, splitBySubject, sortQuestionsBySubject, subjectNameOf } from './mixedImport'
+import type { KnownSubjects, Carry } from './mixedImport'
+import { subjectCanonicalizer } from './practiceBank'
 import { ensurePracticeTables, upsertBankQuestions, classifyLegacyQuestions, bankType, normalizeText, GLOBAL_TENANT, countNewlyPlayable } from './practiceArena'
 import type { BankInput } from './practiceArena'
 import { seedQuantReasoningBank } from './quantReasoning'
@@ -34,6 +37,8 @@ export type HarvestDeps = {
   /** File bytes → text (Markdown). */
   toText?: ((bytes: ArrayBuffer, fileName: string, contentType: string) => Promise<string>) | null
   runAi?: AiRunner | null
+  /** The small model, for light jobs such as sorting questions into subjects. */
+  runSmallAi?: AiRunner | null
   now?: Date
 }
 
@@ -453,7 +458,8 @@ export function mapDocument(row: Record<string, any>) {
     id: String(row.id), tenantId: String(row.tenant_id || ''), originType: String(row.origin_type), originId: String(row.origin_id), fileName: String(row.file_name || ''),
     status, added: Number(row.added || 0), attempts: Number(row.attempts || 0), error: String(row.error || ''),
     percent: status === 'done' ? 100 : !total ? (status === 'reading' ? 5 : 0) : Math.min(99, 10 + Math.floor((Number(row.offset || 0) / total) * 90)),
-    section: String(defaults.section || ''), classLevel: String(defaults.classLevel || ''), subject: String(defaults.subject || ''), topic: String(defaults.topic || ''),
+    section: String(defaults.section || ''), classLevel: String(defaults.classLevel || ''), subject: defaults.mixed ? 'Mixed subjects' : String(defaults.subject || ''), topic: String(defaults.topic || ''),
+    mixed: Boolean(defaults.mixed), sorted: defaults.mixed ? (defaults.sorted || {}) : null, unsorted: Number(defaults.unsorted || 0),
     releaseAt: defaults.releaseAt || null, createdByName: String(row.created_by_name || ''), createdAt: row.created_at, finishedAt: row.finished_at || null,
     active: ['queued', 'reading', 'processing'].includes(status),
   }
@@ -523,7 +529,9 @@ export async function runDocumentStep(deps: HarvestDeps, id: string) {
       }
       const textKey = deps.bucket && tidy.length > 60000 ? `harvest-documents/${id}.txt` : ''
       if (textKey) await deps.bucket!.put(textKey, tidy, { httpMetadata: { contentType: 'text/plain; charset=utf-8' } })
-      await release({ status: 'processing', text_key: textKey || null, text_inline: textKey ? null : tidy, total: tidy.length, offset: 0, attempts: 0, error: null })
+      // A mixed document: the subjects Ndovera knows are listed once, for the whole document.
+      const mixedSetup = defaults.mixed && !defaults.known ? { defaults_json: JSON.stringify({ ...defaults, known: await knownSubjectsFor(db) }) } : {}
+      await release({ status: 'processing', text_key: textKey || null, text_inline: textKey ? null : tidy, total: tidy.length, offset: 0, attempts: 0, error: null, ...mixedSetup })
       return mapDocument({ ...row, status: 'processing', total: tidy.length })
     }
     let text = String(row.text_inline || '')
@@ -538,6 +546,13 @@ export async function runDocumentStep(deps: HarvestDeps, id: string) {
     if (end < text.length) { const cut = text.lastIndexOf('\n\n', end); if (cut > offset + DOC_CHUNK / 2) end = cut }
     const chunk = text.slice(offset, end)
     const expected = Boolean(Number(row.questions_expected))
+    if (defaults.mixed) {
+      const step = await readMixedChunk(deps, row, defaults, chunk)
+      const done = end >= text.length
+      await release({ status: done ? 'done' : 'processing', offset: end, added: Number(row.added || 0) + step.added, attempts: 0, error: null, defaults_json: JSON.stringify(step.defaults),
+        ...(done ? { text_inline: null, finished_at: new Date().toISOString() } : {}) })
+      return mapDocument({ ...row, defaults_json: JSON.stringify(step.defaults), status: done ? 'done' : 'processing', offset: end, added: Number(row.added || 0) + step.added })
+    }
     let parsed = parsePaperText(chunk)
     const questionish = expected || (chunk.match(/\?\s*$/gm) || []).length >= 3
     if (questionish && needsAiHelp(parsed, chunk) && deps.runAi) {
@@ -559,6 +574,61 @@ export async function runDocumentStep(deps: HarvestDeps, id: string) {
     await release(hard || attempts >= DOC_MAX_ATTEMPTS ? { status: 'failed', attempts, error: message.slice(0, 300), finished_at: new Date().toISOString() } : { attempts, error: `${message.slice(0, 200)} — retrying automatically.` })
     return null
   }
+}
+
+/** Every subject Ndovera knows: the bank's subjects, the curriculum library's, and the built-in list. Read once per mixed document. */
+async function knownSubjectsFor(db: D1Database): Promise<KnownSubjects> {
+  const keys = async (sql: string) => (((await db.prepare(sql).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]).map(item => String(item.k || ''))
+  const raw = [...await keys(`SELECT DISTINCT subject_key AS k FROM practice_bank_counts`), ...await keys(`SELECT DISTINCT subject_key AS k FROM curriculum_topics`)]
+  return buildKnownSubjects(raw, await subjectCanonicalizer(db))
+}
+
+/**
+ * One piece of a mixed document: questions under a subject heading go to that subject;
+ * the rest are sorted by the small model. Nothing is saved unless the whole piece is
+ * sorted, so a failed AI call retries the piece instead of losing questions.
+ */
+async function readMixedChunk(deps: HarvestDeps, row: Record<string, any>, defaults: Record<string, any>, chunk: string) {
+  const known: KnownSubjects = defaults.known || {}
+  const { segments, carry } = splitBySubject(chunk, (defaults.carry || {}) as Carry, known)
+  const tenantId = String(row.tenant_id || GLOBAL_TENANT)
+  const contextFor = (subjectKey: string, rank: number | null) => {
+    const placedRank = rank ?? defaults.rank ?? null
+    return {
+      ...defaults, tenantId, subject: subjectNameOf(subjectKey), subjectId: '', classId: '',
+      classLevel: placedRank === null ? String(defaults.classLevel || '') : '', rank: placedRank,
+      section: placedRank === null ? String(defaults.section || '') : sectionOfRank(placedRank),
+      originType: String(defaults.originType || row.origin_type), originId: String(defaults.originId || row.origin_id), releaseAt: defaults.releaseAt || null,
+    }
+  }
+  const inputs: BankInput[] = []
+  const waiting: Array<{ question: ImportedQuestion, rank: number | null }> = []
+  for (const segment of segments) {
+    let parsed = parsePaperText(segment.text)
+    if (segment.text.length > 200 && needsAiHelp(parsed, segment.text) && deps.runAi) {
+      const reply = await deps.runAi([{ role: 'system', content: AI_IMPORT_SYSTEM }, { role: 'user', content: segment.text.slice(0, 12000) }], { maxTokens: 3500, temperature: 0.1 })
+      const fromAi = importFromAiReply(reply, segment.text)
+      if (fromAi.questions.length) parsed = fromAi
+    }
+    if (segment.subjectKey) inputs.push(...importedToBank(parsed.questions, contextFor(segment.subjectKey, segment.rank)).map(input => ({ ...input, subjectKey: segment.subjectKey })))
+    else waiting.push(...parsed.questions.map(question => ({ question, rank: segment.rank })))
+  }
+  let unsorted = 0
+  if (waiting.length) {
+    const runner = deps.runSmallAi || deps.runAi
+    if (!runner) throw new HarvestError('Ndovera AI is needed to sort questions that have no subject heading; it will try again.', 503)
+    const prompt = (question: ImportedQuestion) => `${question.prompt}${question.options.length ? ` (${question.options.slice(0, 5).join(' | ')})` : ''}`
+    const keys = await sortQuestionsBySubject(runner, waiting.map(item => prompt(item.question)), known, String(defaults.section || ''))
+    waiting.forEach((item, index) => {
+      const key = keys[index]
+      if (!key) { unsorted += 1; return }
+      inputs.push(...importedToBank([item.question], contextFor(key, item.rank)).map(input => ({ ...input, subjectKey: key })))
+    })
+  }
+  const result = inputs.length ? await upsertBankQuestions(deps.db, inputs) : { added: 0, updated: 0 }
+  const sorted: Record<string, number> = { ...(defaults.sorted || {}) }
+  for (const input of inputs) if (input.subjectKey) sorted[input.subjectKey] = (sorted[input.subjectKey] || 0) + 1
+  return { added: result.added, defaults: { ...defaults, carry, sorted, unsorted: Number(defaults.unsorted || 0) + unsorted } }
 }
 
 export async function setDocumentStatus(db: D1Database, id: string, tenantId: string, action: 'retry' | 'cancel') {

@@ -35,6 +35,12 @@ function fakeModel(calls) {
         const ids = [...user.matchAll(/^ID: (\S+)/gm)].map(match => match[1])
         return { response: JSON.stringify(ids.map(id => ({ id, answer: 'Abuja', alternatives: ['Abuja city'], explanation: 'Abuja has been the capital since 1991.' }))) }
       }
+      // Mixed documents: questions with no subject heading are sorted by subject.
+      if (/sort Nigerian school practice questions/i.test(system)) {
+        calls.sort = (calls.sort || 0) + 1
+        const lines = [...user.matchAll(/^(\d+)\. (.*)$/gm)]
+        return { response: JSON.stringify(lines.map(([, n, prompt]) => ({ n: Number(n), subject: /noun|plural|opposite/i.test(prompt) ? 'english' : /\d\s*[+x]\s*\d/i.test(prompt) ? 'mathematics' : 'none' }))) }
+      }
       const slots = [...user.matchAll(/^\d+\. type "(\w+)", topic "([^"]+)", (\d+) mark/gm)]
       if (slots.length) {
         calls.generate += 1
@@ -542,3 +548,60 @@ test('Verbal Reasoning in Primary comes from the 1,000-item class banks: no AI c
   assert.equal((await call(db, 'maths', 'POST', `/api/ai-assessments/${created.body.assessment.id}/regenerate-all`, {}, paid)).status, 200)
 })
 
+test('Ami uploads one file of mixed subjects; each question is filed under its own subject and class', async () => {
+  const db = await setup()
+  const calls = { keys: 0, generate: 0, other: 0 }
+  const env = { AI: fakeModel(calls), UPLOADS: memoryBucket() }
+  // The curriculum library names the subjects Ndovera knows (Physics is not in this bank yet).
+  db.db.exec(`CREATE TABLE IF NOT EXISTS curriculum_topics (id TEXT PRIMARY KEY, curriculum_id TEXT NOT NULL, subject_key TEXT, subject TEXT, topic TEXT NOT NULL);
+    INSERT INTO curriculum_topics VALUES ('t1', 'cur', 'physics', 'Physics', 'Motion'), ('t2', 'cur', 'basic science', 'Basic Science', 'Living things')`)
+  const paper = [
+    'FIRST TERM EXAMINATION',
+    '1. Which of these words is a noun?',
+    'A. run   B. table*   C. quickly   D. blue',
+    '2. What is 3 + 4?',
+    'A. 6   B. 7*   C. 8   D. 9',
+    '3. Who won the 1990 World Cup?',
+    'A. Germany*   B. Brazil   C. Italy   D. Spain',
+    'SS 1 PHYSICS',
+    '1. The unit of force is the',
+    'A. newton*   B. joule   C. watt   D. volt',
+    'JSS 2 BASIC SCIENCE',
+    '1. Plants make their food by',
+    'A. photosynthesis*   B. respiration   C. digestion   D. excretion',
+    '2. The heart pumps',
+    'A. blood*   B. air   C. food   D. water',
+  ].join('\n')
+  const form = new FormData()
+  form.append('file', new Blob([paper], { type: 'text/plain' }), 'mixed.txt')
+  form.append('section', 'junior')
+  form.append('mixed', '1')
+  const uploaded = await call(db, 'ami', 'POST', '/api/ami/question-bank/import', form, env)
+  assert.equal(uploaded.status, 202, JSON.stringify(uploaded.body))
+  // Without "mixed", the subject is still required.
+  const plain = new FormData()
+  plain.append('file', new Blob([paper], { type: 'text/plain' }), 'plain.txt')
+  plain.append('section', 'junior')
+  assert.equal((await call(db, 'ami', 'POST', '/api/ami/question-bank/import', plain, env)).status, 400)
+
+  for (let i = 0; i < 3; i += 1) await cronTick(db, env)
+  const [document] = (await call(db, 'ami', 'GET', '/api/ami/question-bank/imports', null, env)).body.documents
+  assert.equal(document.status, 'done', JSON.stringify(document))
+  assert.equal(document.subject, 'Mixed subjects')
+  assert.equal(document.added, 5)
+  assert.equal(document.unsorted, 1, 'the football question fits no subject and is left out')
+  assert.deepEqual(document.sorted, { english: 1, mathematics: 1, physics: 1, 'basic-science': 2 })
+  assert.equal(calls.sort, 1, 'one small-model call sorts the unheaded questions')
+
+  const rows = db.db.prepare(`SELECT subject_key, subject, section, level_rank FROM question_bank WHERE origin_type = 'ami_upload' ORDER BY subject_key`).all()
+  const by = Object.fromEntries(rows.map(row => [row.subject_key, row]))
+  assert.equal(rows.length, 5)
+  assert.equal(by.physics.section, 'senior')
+  assert.equal(by.physics.level_rank, 10)
+  assert.equal(by['basic-science'].level_rank, 8)
+  assert.equal(by['basic-science'].subject, 'Basic Science')
+  // No class heading before them: the section Ami chose, whole section.
+  assert.equal(by.english.section, 'junior')
+  assert.equal(by.english.level_rank, null)
+  assert.equal(by.mathematics.section, 'junior')
+})
