@@ -528,6 +528,8 @@ export const resetPracticeResults = (classId) => req('/api/results/practice/rese
 export const bulkPublishResults = (data = {}) => req('/api/results/bulk-publish', { method: 'POST', body: data });
 /** HoS/Owner: approve a class's handed-in results for the term ({ classId, sessionName, termName, approve: false } withdraws). */
 export const approveClassResults = (data = {}) => req('/api/results/approve', { method: 'POST', body: data });
+/** HoS/Owner: a class's published results for the term, 15 at a time ({ nextOffset } is null at the end). */
+export const getClassResultRecords = ({ classId, sessionName = '', termName = '', offset = 0 } = {}) => req(`/api/results/class-records?${new URLSearchParams({ classId, sessionName, termName, offset: String(offset) })}`);
 export const getResultsBulkJobs = () => req('/api/results/bulk-jobs');
 export const retryResultsBulkJob = (id) => req(`/api/results/bulk-jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
 export const getResultOverview = () => req('/api/results/overview');

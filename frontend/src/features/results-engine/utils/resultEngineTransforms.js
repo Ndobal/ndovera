@@ -155,7 +155,7 @@ export function recomputeTeacherSheet(sheet = {}) {
   };
 }
 
-function normalizePublication(publication) {
+export function normalizePublication(publication) {
   const payload = publication?.payload && typeof publication.payload === 'object' ? publication.payload : null;
   const summary = payload?.summary && typeof payload.summary === 'object' ? payload.summary : {};
   return {

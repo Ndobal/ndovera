@@ -9,6 +9,7 @@ import {
   uploadPublishedResultDocumentsSequential,
 } from '../service/resultEngineService';
 import BroadsheetTable from './BroadsheetTable';
+import { downloadResultsZip } from '../utils/resultsZip';
 import OldStudentCodesUpload from './OldStudentCodesUpload';
 import ResultSettingsPanel from './ResultSettingsPanel';
 import ResultsDistributeBanner from './ResultsDistributeBanner';
@@ -316,6 +317,31 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
       setError(publishError.message || 'Unable to publish this batch.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  // Download results as a ZIP of PDFs (one per student), for one class or every published class of the term.
+  const [zipProgress, setZipProgress] = useState('');
+  async function handleDownloadZip(scope) {
+    if (!selectedBatch || zipProgress) return;
+    const sameTerm = batch => batch.sessionName === selectedBatch.sessionName && batch.termName === selectedBatch.termName;
+    const classes = scope === 'class'
+      ? [{ classId: selectedBatch.classId, className: selectedBatch.className }]
+      : (data?.batches || []).filter(batch => sameTerm(batch) && batch.status === 'published').map(batch => ({ classId: batch.classId, className: batch.className }));
+    if (!classes.length) { setError('No class has published results for this term yet.'); return; }
+    setError('');
+    setMessage('');
+    setZipProgress('Starting…');
+    try {
+      const result = await downloadResultsZip({
+        classes, sessionName: selectedBatch.sessionName, termName: selectedBatch.termName,
+        onProgress: ({ done, total, label }) => setZipProgress(`Making PDFs: ${done + 1} of ${total} · ${label}`),
+      });
+      setMessage(`Downloaded ${result.done} result${result.done === 1 ? '' : 's'} as a ZIP${result.problems.length ? ` (${result.problems.length} could not be made — see not-included.txt in the ZIP)` : ''}.`);
+    } catch (zipError) {
+      setError(zipError.message || 'Could not make the ZIP.');
+    } finally {
+      setZipProgress('');
     }
   }
 
@@ -653,6 +679,17 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
                 </button>
               )}
 
+              {data?.canPublish && String(selectedBatch.status || '') === 'published' && (
+                <button type="button" onClick={() => handleDownloadZip('class')} disabled={Boolean(zipProgress)} className={RESULT_SECONDARY_BUTTON}>
+                  ⬇ Download this class (ZIP of PDFs)
+                </button>
+              )}
+              {data?.canPublish && (
+                <button type="button" onClick={() => handleDownloadZip('term')} disabled={Boolean(zipProgress)} className={RESULT_SECONDARY_BUTTON}>
+                  ⬇ Download all published results · {selectedBatch.termName || 'this term'} (ZIP)
+                </button>
+              )}
+              {zipProgress && <span role="status" className={`self-center text-xs font-semibold ${RESULT_BODY}`}>{zipProgress} — keep this page open.</span>}
               {data?.canUploadDocuments && (
                 <button
                   type="button"

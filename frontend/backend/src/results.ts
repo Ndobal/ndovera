@@ -862,6 +862,19 @@ export async function listStudentResultPublications(db: D1Database, tenantId: st
   })).sort(compareResultPeriodDesc)
 }
 
+/**
+ * One class's published results for the term, a page at a time, with each payload left as the
+ * stored JSON text (no parse and re-stringify: a class's results can approach 1 MB, and the
+ * Worker has 10 ms of CPU). Read by idx_result_publications_batch.
+ */
+export async function listBatchPublicationsRaw(db: D1Database, tenantId: string, batchId: string, offset = 0, limit = 15) {
+  await ensureResultsTables(db)
+  const rows = await db.prepare(`SELECT id, student_id, session_name, term_name, payload_json, published_at FROM result_publications WHERE batch_id = ? AND tenant_id = ? ORDER BY student_id LIMIT ? OFFSET ?`)
+    .bind(batchId, tenantId, limit + 1, offset).all()
+  const list = (rows.results || []) as Record<string, any>[]
+  return { rows: list.slice(0, limit), more: list.length > limit }
+}
+
 export async function saveResultDocuments(db: D1Database, docs: Array<Record<string, any>>) {
   await ensureResultsTables(db)
   for (const doc of docs || []) {

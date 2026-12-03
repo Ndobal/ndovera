@@ -142,3 +142,14 @@ test('parent links are found by index, by parent or by school and child', () => 
   users.db.exec(indexed('idx_users_tenant_name_key'))
   assert.match(plan(users, `SELECT id FROM users WHERE tenantId = 't' AND lower(replace(replace(replace(replace(name, ' ', ''), '.', ''), '-', ''), '''', '')) = 'eneojosamuel' AND lower(coalesce(email, '')) <> 'x' LIMIT 1`), /SEARCH users USING INDEX idx_users_tenant_name_key/)
 })
+
+test('a class\'s published results and the term\'s approved classes are read by index', () => {
+  const db = new D1Shim()
+  db.db.exec(`CREATE TABLE result_publications (id TEXT PRIMARY KEY, batch_id TEXT, tenant_id TEXT, student_id TEXT, session_name TEXT, term_name TEXT, payload_json TEXT, published_at TEXT);
+    CREATE TABLE result_batches (id TEXT PRIMARY KEY, tenant_id TEXT, class_id TEXT, session_name TEXT, term_name TEXT, status TEXT, approved_at TEXT)`)
+  db.db.exec(indexed('idx_result_publications_batch'))
+  db.db.exec(indexed('idx_result_batches_tenant_term'))
+  assert.match(plan(db, `SELECT id FROM result_publications WHERE batch_id = 'b' AND tenant_id = 't' ORDER BY student_id LIMIT 16 OFFSET 0`), /SEARCH result_publications USING INDEX idx_result_publications_batch \(batch_id=\?\)/)
+  assert.doesNotMatch(plan(db, `SELECT id FROM result_publications WHERE batch_id = 'b' AND tenant_id = 't' ORDER BY student_id LIMIT 16`), /TEMP B-TREE/)
+  assert.match(plan(db, `SELECT class_id FROM result_batches WHERE tenant_id = 't' AND session_name = 's' AND term_name = 'x' AND status = 'submitted' AND approved_at IS NOT NULL`), /idx_result_batches_tenant_term/)
+})

@@ -191,7 +191,7 @@ import {
   saveCustomSubjectGroup,
   deleteCustomSubjectGroup,
   subjectGroupKey as subjectGroupKeyOf,
-  subjectGroupKey, setResultBatchApproval, listApprovedResultClassIds, ResultApprovalError } from './results'
+  subjectGroupKey, setResultBatchApproval, listApprovedResultClassIds, ResultApprovalError, listBatchPublicationsRaw } from './results'
 import {
   AcademicError,
   FEE_ADMIN_ROLES,
@@ -10229,6 +10229,8 @@ app.get('/api/schools/:schoolId/website', async (c) => {
 // school's fee and chat look-ups scanned every school's rows. Also in d1/read-indexes.sql.
 // Created from the minute cron, once per isolate; IF NOT EXISTS makes a repeat free.
 const READ_INDEXES = [
+  // A class's published results for the term (download all results as a ZIP).
+  `CREATE INDEX IF NOT EXISTS idx_result_publications_batch ON result_publications(batch_id, student_id)`,
   // The term's approved classes ("Publish all approved") and the term's batches.
   `CREATE INDEX IF NOT EXISTS idx_result_batches_tenant_term ON result_batches(tenant_id, session_name, term_name, status)`,
   // Parent ⇄ child links had no index: every parent's dashboard and every import row read the whole table.
@@ -29832,6 +29834,28 @@ app.post('/api/results/approve', authenticate, async (c) => {
     if (error instanceof ResultApprovalError) return c.json({ error: error.message }, error.status as any)
     throw error
   }
+})
+
+/**
+ * HoS/Owner: a class's published results for the term, 15 at a time, for "download all
+ * results" (the browser draws each as a PDF and zips them; the Worker does no PDF work).
+ */
+app.get('/api/results/class-records', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, RESULT_APPROVER_ROLES)) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = c.var.user?.tenantId
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  const classId = String(c.req.query('classId') || '').trim()
+  const classRow = classId ? await c.env.APP_DB.prepare(`SELECT id, name, arm FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first() as Record<string, any> | null : null
+  if (!classRow) return c.json({ error: 'Class not found.' }, 404)
+  const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, c.req.query('sessionName') || '', c.req.query('termName') || '')
+  const batch = await getResultBatch(c.env.APP_DB, tenantId, classId, period.sessionName, period.termName)
+  const offset = Math.max(0, Math.floor(Number(c.req.query('offset')) || 0))
+  const page = await listBatchPublicationsRaw(c.env.APP_DB, tenantId, String(batch.id), offset, 15)
+  const origin = new URL(c.req.url).origin
+  // Built as text: each stored payload goes out as it is, never parsed here.
+  const records = page.rows.map(row => `{"id":${JSON.stringify(String(row.id))},"studentId":${JSON.stringify(String(row.student_id))},"sessionName":${JSON.stringify(String(row.session_name || ''))},"termName":${JSON.stringify(String(row.term_name || ''))},"publishedAt":${JSON.stringify(row.published_at || '')},"verificationUrl":${JSON.stringify(buildResultVerificationUrl(origin, String(row.id)))},"payload":${String(row.payload_json || 'null')}}`)
+  const head = `"success":true,"className":${JSON.stringify(`${classRow.name}${classRow.arm ? ` ${classRow.arm}` : ''}`)},"sessionName":${JSON.stringify(period.sessionName)},"termName":${JSON.stringify(period.termName)},"nextOffset":${page.more ? offset + page.rows.length : 'null'}`
+  return new Response(`{${head},"records":[${records.join(',')}]}`, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } })
 })
 
 app.get('/api/results/bulk-jobs', authenticate, async (c) => {

@@ -16,7 +16,7 @@ function normalizeBrandColor(value, fallback) {
   return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(color) ? color : fallback;
 }
 
-function resolveRecordBranding(record = null) {
+export function resolveRecordBranding(record = null) {
   const source = record?.payload?.branding && typeof record.payload.branding === 'object'
     ? record.payload.branding
     : (record?.payload?.settingsSnapshot?.metadata?.branding && typeof record.payload.settingsSnapshot.metadata.branding === 'object'
@@ -36,7 +36,7 @@ function resolveRecordBranding(record = null) {
   };
 }
 
-function resolveRecordScoreModel(record = null) {
+export function resolveRecordScoreModel(record = null) {
   const payloadModel = record?.payload?.scoreModel && typeof record.payload.scoreModel === 'object' ? record.payload.scoreModel : {};
   const metadata = record?.payload?.settingsSnapshot?.metadata && typeof record.payload.settingsSnapshot.metadata === 'object'
     ? record.payload.settingsSnapshot.metadata
@@ -67,12 +67,12 @@ function groupDocumentsByPeriod(documents = []) {
   return Array.from(groups.values()).sort((left, right) => `${right.sessionName} ${right.termName}`.localeCompare(`${left.sessionName} ${left.termName}`));
 }
 
-function buildVerificationLabel(url) {
+export function buildVerificationLabel(url) {
   if (!url) return '';
   return url.length > 72 ? `${url.slice(0, 69)}...` : url;
 }
 
-function resolvePublicVerificationOrigin() {
+export function resolvePublicVerificationOrigin() {
   if (typeof window === 'undefined') return '';
 
   try {

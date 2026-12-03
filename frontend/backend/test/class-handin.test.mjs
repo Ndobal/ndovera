@@ -364,4 +364,18 @@ test('the HoS or Owner approves a handed-in class, and "publish all approved" se
   assert.equal(published.body.total, 1)
   const job = db.db.prepare(`SELECT class_ids_json FROM bulk_results_jobs WHERE id = ?`).get(published.body.jobId)
   assert.deepEqual(JSON.parse(job.class_ids_json), ['jss1'])
+
+  // Once published, the HoS can fetch the class's results for the ZIP download (15 a request).
+  const pending = []
+  await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('odd') }, { APP_DB: db, JWT_SECRET: SECRET }, { waitUntil: promise => pending.push(promise) })
+  await Promise.allSettled(pending)
+  assert.equal((await call(db, 'classTeacher', 'GET', '/api/results/class-records?classId=jss1')).status, 403)
+  const records = await call(db, 'hos', 'GET', '/api/results/class-records?classId=jss1')
+  assert.equal(records.status, 200, JSON.stringify(records.body))
+  assert.equal(records.body.className, 'JSS 1')
+  assert.equal(records.body.records.length, 2)
+  assert.equal(records.body.nextOffset, null)
+  assert.equal(typeof records.body.records[0].payload, 'object')
+  assert.ok(records.body.records[0].payload.subjects.length >= 2)
+  assert.match(records.body.records[0].verificationUrl, /result-verification/)
 })
