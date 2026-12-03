@@ -61,6 +61,17 @@ test('a class\'s subject teachers are read from that class alone', () => {
   assert.match(steps, /idx_subjects_tenant_class_teacher \(tenantId=\? AND classId=\?\)/)
 })
 
+test('a score sheet reads only its class\'s students, from the class index, never the whole school', () => {
+  const db = database()
+  const at = source.indexOf('async function listResultStudentsByClass')
+  const body = source.slice(at, at + 1800)
+  assert.match(body, /FROM settings s\s+CROSS JOIN users u/)
+  assert.doesNotMatch(body, /hydrateUserRecords/)
+  const steps = plan(db, `SELECT u.id FROM settings s CROSS JOIN users u ON (u.email = s.studentId OR u.id = s.studentId) WHERE json_extract(s.payload, '$.classId') IN ('c1', 'c2') AND u.tenantId = 'a' AND u.role = 'student'`)
+  assert.match(steps, /SEARCH s USING INDEX idx_settings_class/)
+  assert.doesNotMatch(steps, /SCAN u\b/)
+})
+
 test('a class\'s attendance comes from an index, already in date order', () => {
   const steps = plan(database(), `SELECT * FROM student_attendance_school WHERE tenant_id = 'a' AND class_id = 'c' ORDER BY date DESC`)
   assert.match(steps, /idx_attendance_school_class_date \(tenant_id=\? AND class_id=\?\)/)

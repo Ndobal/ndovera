@@ -2033,14 +2033,31 @@ async function listResultClassStudents(db: D1Database, tenantId: string, classRo
 /** The students of each given class, read in one pass (used by combined-subject sheets). */
 async function listResultStudentsByClass(db: D1Database, tenantId: string, classRows: Array<Record<string, any>>) {
   await ensureUsersTable(db)
-  // Turned-off and past students keep their saved scores but leave the sheet.
-  const rows = await db.prepare(
-    `SELECT id, name, email, role, status, createdAt FROM users WHERE tenantId = ? AND role = 'student'
-       AND (status IS NULL OR lower(trim(status)) NOT IN (${PAST_STUDENT_STATUSES.map(() => '?').join(', ')})) ORDER BY name COLLATE NOCASE`
-  ).bind(tenantId, ...PAST_STUDENT_STATUSES).all()
-  const hydrated = await hydrateUserRecords(db, (rows.results || []) as Record<string, any>[])
   const byClass = new Map<string, Array<Record<string, any>>>()
   const classById = new Map(classRows.map(row => [String(row.id || ''), row]))
+  const classIds = [...classById.keys()].filter(Boolean)
+  if (!classIds.length) return byClass
+  // Start from the classes' settings (idx_settings_class), then only those students: score sheets
+  // used to read every student in the school and their settings to keep one class (1.2M rows a
+  // day in results season, Dec 2026, and the CPU of parsing them all on every sheet).
+  // Turned-off and past students keep their saved scores but leave the sheet.
+  const rows = await db.prepare(
+    `SELECT u.id, u.name, u.email, u.status, s.payload
+     FROM settings s
+     CROSS JOIN users u ON (u.email = s.studentId OR u.id = s.studentId)
+     WHERE json_extract(s.payload, '$.classId') IN (${classIds.map(() => '?').join(', ')})
+       AND u.tenantId = ? AND u.role = 'student'
+       AND (u.status IS NULL OR lower(trim(u.status)) NOT IN (${PAST_STUDENT_STATUSES.map(() => '?').join(', ')}))
+     ORDER BY u.name COLLATE NOCASE`
+  ).bind(...classIds, tenantId, ...PAST_STUDENT_STATUSES).all()
+  const seen = new Set<string>()
+  const hydrated = ((rows.results || []) as Record<string, any>[]).flatMap(row => {
+    const id = String(row.id || '')
+    if (!id || seen.has(id)) return []
+    seen.add(id)
+    const settings = parseHeaderJsonObject(row.payload) || {}
+    return [{ ...settings, id, name: row.name || settings.name, email: row.email || settings.email, status: row.status || settings.status }]
+  })
   for (const student of hydrated) {
     const classRow = classById.get(String(student?.classId || ''))
     if (!classRow) continue
