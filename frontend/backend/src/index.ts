@@ -136,8 +136,7 @@ import {
 } from './passwords'
 import {
   getSettings, upsertSettings, addAudit, getAuditForStudent, getAllAudits,
-  getAllBooks, getBookById, upsertBook, deleteBook, borrowBook, returnBook,
-  getBorrowingsForStudent, getAllBorrowings, getClassById, getPostsForClass,
+  getClassById, getPostsForClass,
   createPost, getPostById, updatePost, deletePost, addPostComment,
   getAssignmentsForClass, getAssignmentById, createAssignment, updateAssignment, deleteAssignment, getLatestSubmissionForStudent, createSubmission,
   getMaterialsForClass, getMaterialById, addMaterial, updateMaterial, deleteMaterial, getAttendanceForClass, recordAttendance, saveContent,
@@ -477,6 +476,7 @@ import { AI_PAY_START, AiPayError, chargeGeneration, kindOfAssessment, kindOfMat
 import type { ChargeInput } from './aiPay'
 import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
+import { LIBRARY_MANAGERS, LibraryError, archiveBook, closeLoan, lendBook, libraryReport, listBooks, listLoans, markChargePaid, saveBook } from './schoolLibrary'
 import { InvoicePaymentError, METHOD_LABELS, assignPaymentReceipt, claimInvoicePayment, keepLegacyPayment, decideInvoiceClaim, ensureInvoicePaymentTables, koboOf, listBillPayments, listInvoicePayments, normalizeBankAccount, recordInvoicePayment, withdrawInvoicePayment } from './invoicePayments'
 import {
   TransportError, archiveRoute, assignStudents, board, boardingsFor, driverTrips, expectedForRun, getRun, lagosClock, lagosDate, listAssignments, listRoutes,
@@ -11299,61 +11299,100 @@ app.post('/api/ami/reset-owner-password', authenticate, async (c) => {
   return c.json({ success: true, email: ownerEmail, name: ownerName, resetUrl, whatsappUrl, emailed, emailError })
 })
 
-// Library
-app.get('/api/library/books', async (c) => {
-  const list = await getAllBooks(c.env.APP_DB)
-  return c.json({ success: true, books: list })
+// ─── The school library (schoolLibrary.ts) ───────────────────────────────────
+// Books and loans belong to one school. Librarians, the Owner, HoS, admin and ICT run the desk;
+// every member of the school can browse; students and staff see their own loans, parents their
+// children's. (The earlier /api/library prototype kept one book list for every school.)
+
+function libraryFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof LibraryError) return c.json({ success: false, error: error.message, message: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, error: fallback, message: fallback }, 500)
+}
+const libraryTenant = (c: any) => String(c.var.user?.tenantId || '').trim()
+const isLibraryManager = (c: any) => hasRequiredRole(c.var.user.role, LIBRARY_MANAGERS)
+const libraryActor = (c: any) => String(c.var.user?.name || c.var.user?.email || c.var.user?.id || 'Library')
+
+app.get('/api/school-library/books', authenticate, async (c) => {
+  const tenantId = libraryTenant(c)
+  if (!tenantId) return c.json({ error: 'No school.' }, 400)
+  try { return c.json({ success: true, ...(await listBooks(c.env.APP_DB, tenantId, { q: c.req.query('q'), offset: Number(c.req.query('offset') || 0), includeArchived: isLibraryManager(c) && c.req.query('archived') === '1' })), canManage: isLibraryManager(c) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not load the books.') }
 })
 
-app.get('/api/library/books/:id', async (c) => {
-  const { id } = c.req.param()
-  const book = await getBookById(c.env.APP_DB, id)
-  if (!book) return c.json({ success: false, error: 'not found' }, 404)
-  return c.json({ success: true, book })
+app.post('/api/school-library/books', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  try { return c.json({ success: true, book: await saveBook(c.env.APP_DB, libraryTenant(c), await c.req.json().catch(() => ({})), libraryActor(c)) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not save the book.') }
 })
 
-app.post('/api/library/books', authenticate, async (c) => {
-  if (!hasRequiredRole(c.var.user.role, ['hos', 'owner', 'admin', 'teacher', 'librarian'])) return c.json({ error: 'forbidden' }, 403)
-  const payload = await c.req.json()
-  const result = await upsertBook(c.env.APP_DB, payload)
-  return c.json({ success: true, id: result.id })
+app.post('/api/school-library/books/:id/archive', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  try { return c.json({ success: true, book: await archiveBook(c.env.APP_DB, libraryTenant(c), c.req.param('id'), body.archived !== false) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not change the book.') }
 })
 
-app.delete('/api/library/books/:id', authenticate, async (c) => {
-  if (!hasRequiredRole(c.var.user.role, ['hos', 'owner', 'admin', 'librarian'])) return c.json({ error: 'forbidden' }, 403)
-  const { id } = c.req.param()
-  await deleteBook(c.env.APP_DB, id)
-  return c.json({ success: true })
+/** Students and staff of this school to lend to (typed search, 20 at most). */
+app.get('/api/school-library/borrowers', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  const q = String(c.req.query('q') || '').trim().toLowerCase().slice(0, 60)
+  if (q.length < 2) return c.json({ success: true, people: [] })
+  const rows = ((await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND (status IS NULL OR lower(status) = 'active') AND lower(coalesce(role, '')) NOT IN ('parent', 'caregiver', 'owner') AND lower(name) LIKE ? ORDER BY name COLLATE NOCASE LIMIT 20`)
+    .bind(libraryTenant(c), `%${q}%`).all()).results || []) as Record<string, any>[]
+  return c.json({ success: true, people: rows.map(row => ({ id: String(row.id), name: String(row.name || ''), role: String(row.role || '') })) })
 })
 
-app.post('/api/library/books/:id/borrow', authenticate, async (c) => {
-  const { id } = c.req.param()
-  const by = c.var.user.name || c.var.user.sub || 'unknown'
-  const studentId = getActiveRole(c.var.user) === 'student' ? by : (await c.req.json()).studentId || by
-  const { dueAt } = await c.req.json()
-  const b = await borrowBook(c.env.APP_DB, id, studentId, dueAt || null, { by })
-  await addAudit(c.env.APP_DB, studentId, { action: 'borrow', data: { bookId: id, by } })
-  return c.json({ success: true, borrowing: b })
+app.post('/api/school-library/loans', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = libraryTenant(c)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const person = await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE id = ? AND tenantId = ?`).bind(String(body.borrowerId || ''), tenantId).first() as Record<string, any> | null
+  if (!person) return c.json({ success: false, error: 'Choose a student or member of staff of this school.' }, 400)
+  try { return c.json({ success: true, loan: await lendBook(c.env.APP_DB, tenantId, { bookId: String(body.bookId || ''), borrower: { id: String(person.id), name: String(person.name || ''), role: String(person.role || '') }, dueOn: body.dueOn, days: body.days }, libraryActor(c)) }, 201) }
+  catch (error) { return libraryFailure(c, error, 'Could not lend the book.') }
 })
 
-app.post('/api/library/borrowings/:id/return', authenticate, async (c) => {
-  const { id } = c.req.param()
-  const by = c.var.user.name || c.var.user.sub || 'unknown'
-  const r = await returnBook(c.env.APP_DB, id)
-  await addAudit(c.env.APP_DB, by, { action: 'return', data: { borrowingId: id, by } }).catch(() => {})
-  return c.json({ success: true, returned: r })
+app.post('/api/school-library/loans/:id/return', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  try { return c.json({ success: true, loan: await closeLoan(c.env.APP_DB, libraryTenant(c), c.req.param('id'), await c.req.json().catch(() => ({})), libraryActor(c)) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not record the return.') }
 })
 
-app.get('/api/library/borrowings/mine', authenticate, async (c) => {
-  const by = c.var.user.name || c.var.user.sub || 'guest'
-  const list = await getBorrowingsForStudent(c.env.APP_DB, by)
-  return c.json({ success: true, borrowings: list })
+app.post('/api/school-library/loans/:id/charge-paid', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  try { return c.json({ success: true, loan: await markChargePaid(c.env.APP_DB, libraryTenant(c), c.req.param('id'), body.paid !== false) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not change the charge.') }
 })
 
-app.get('/api/library/borrowings', authenticate, async (c) => {
-  if (!hasRequiredRole(c.var.user.role, ['hos', 'owner', 'admin', 'librarian'])) return c.json({ error: 'forbidden' }, 403)
-  const all = await getAllBorrowings(c.env.APP_DB)
-  return c.json({ success: true, borrowings: all })
+app.get('/api/school-library/loans', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  const status = ['out', 'overdue', 'closed', 'charges'].includes(String(c.req.query('status'))) ? String(c.req.query('status')) as any : undefined
+  try { return c.json({ success: true, loans: await listLoans(c.env.APP_DB, libraryTenant(c), { status, borrowerId: c.req.query('borrowerId') || undefined }) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not load the loans.') }
+})
+
+app.get('/api/school-library/report', authenticate, async (c) => {
+  if (!isLibraryManager(c)) return c.json({ error: 'forbidden' }, 403)
+  try { return c.json({ success: true, report: await libraryReport(c.env.APP_DB, libraryTenant(c)) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not load the report.') }
+})
+
+/** A student or member of staff: their own loans. A parent: their children's. */
+app.get('/api/school-library/mine', authenticate, async (c) => {
+  const tenantId = libraryTenant(c)
+  if (!tenantId) return c.json({ success: true, loans: [] })
+  const me = await findUserByIdentifier(c.env.APP_DB, String(c.var.user?.id || c.var.user?.email || '')).catch(() => null)
+  const myId = String(me?.id || c.var.user?.id || '')
+  let ids = [myId]
+  if (String(getActiveRole(c.var.user) || '').toLowerCase() === 'parent') {
+    const children = ((await c.env.APP_DB.prepare(`SELECT DISTINCT student_id FROM parent_student_links WHERE tenant_id = ? AND parent_id = ? LIMIT 20`).bind(tenantId, myId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+    ids = children.map(row => String(row.student_id))
+  }
+  if (!ids.filter(Boolean).length) return c.json({ success: true, loans: [] })
+  try { return c.json({ success: true, loans: await listLoans(c.env.APP_DB, tenantId, { borrowerIds: ids.filter(Boolean), limit: 60 }) }) }
+  catch (error) { return libraryFailure(c, error, 'Could not load the loans.') }
 })
 
 // Save content
@@ -41598,11 +41637,15 @@ export default {
     }
     // The minute's jobs take turns: Workers Free allows 50 queries an invocation, and a fresh
     // Worker copy's first run (each job setting up its tables) used 91 with them all together.
-    //   even minutes — notifications and staff emails
-    //   odd minutes  — the job queues (imports, hand-ins, closures, the question bundle)
-    // Jobs set for an exact time (further down) run at that time whatever the minute.
+    //   even minutes          — notifications and staff emails
+    //   minutes 1, 5, 9, …    — the job queues (imports, hand-ins, closures, the question bundle)
+    //   minutes 3, 7, 11, …   — birthdays and the pass reminders
+    // (Measured fresh-copy costs: 37, 41 and about 35; together they reached 73.) Jobs set for an
+    // exact time (further down) run at that time whatever the minute.
     const minute = new Date(event?.scheduledTime || Date.now()).getUTCMinutes()
     const evenMinute = minute % 2 === 0
+    const queueMinute = minute % 4 === 1
+    const timedMinute = minute % 4 === 3
     if (evenMinute) {
       // Parent notifications: plan, send, settle; daily reminders and summaries per school.
       ctx.waitUntil(runCommunications(env).catch(error => console.error('Notifications failed', error)))
@@ -41610,15 +41653,15 @@ export default {
       ctx.waitUntil(runDueStaffEmails(env).catch(error => console.error('Staff emails failed', error)))
     }
     // Birthdays: each enabled school's day is checked every quarter hour (one indexed query when none are enabled).
-    if (minute % 15 === 1) ctx.waitUntil(runDueBirthdays(birthdayDeps(env)).catch(error => console.error('Birthdays failed', error)))
+    if (timedMinute && [3, 19, 35, 51].includes(minute)) ctx.waitUntil(runDueBirthdays(birthdayDeps(env)).catch(error => console.error('Birthdays failed', error)))
     // Background question work (harvester, night builder, subject check) runs only while Ami's
     // switch or schedule has it on (Ami → Question bank). A failed read counts as off.
     const questionsOn = await questionWorkActive(env.APP_DB).catch(() => false)
     // The question bundle, loaded by the server: 20 questions a minute from R2 until it is done (one read when idle).
-    if (!evenMinute) ctx.waitUntil(runBundleImportTick(env.APP_DB, env.UPLOADS).then(state => { if (state?.status === 'done') console.log('Question bundle loaded', state) }).catch(error => console.error('Question bundle import failed', error)))
+    if (queueMinute) ctx.waitUntil(runBundleImportTick(env.APP_DB, env.UPLOADS).then(state => { if (state?.status === 'done') console.log('Question bundle loaded', state) }).catch(error => console.error('Question bundle import failed', error)))
     // The harvester: new questions into the bank within a minute, a full sweep after midnight, Ndovera notes, answer keys.
     if (questionsOn) ctx.waitUntil(runHarvestTick(harvestDeps(env as any)).catch(error => console.error('Harvester failed', error)))
-    if (!evenMinute) {
+    if (queueMinute) {
       ctx.waitUntil(runDueBulkResultsJobs(env).catch(() => {}))
       // Scheduled class hand-ins (an indexed read that finds nothing when none are due).
       ctx.waitUntil(runDueScheduledHandIns(env.APP_DB).catch(error => console.error('Scheduled hand-ins failed', error)))
@@ -41631,12 +41674,13 @@ export default {
     // Term and session transitions turn on calendar dates, so checking once an
     // hour is ample. Running them on every minute-tick alongside the bulk jobs
     // put this invocation over its CPU budget.
-    if (new Date().getUTCMinutes() === 0) {
+    if (minute === 0) {
       ctx.waitUntil(runScheduledAcademicTransitions(env.APP_DB).catch(() => {}))
     }
     // The shared practice bank: subject counts rebuilt nightly (02:10 Lagos), then new subject
     // names matched by Ndovera AI (02:20). Also rebuilt within the hour if the counts are empty.
-    const at = new Date()
+    // The run's own time (Cloudflare's scheduled time; the same moment in production, and fixed in tests).
+    const at = new Date(event?.scheduledTime || Date.now())
     if (at.getUTCHours() === 1 && at.getUTCMinutes() === 10) {
       ctx.waitUntil(rebuildBankCounts(env.APP_DB).catch(error => console.error('Practice counts failed', error)))
       ctx.waitUntil(loadCustomExams(env.APP_DB).then(() => rebuildExamStock(env.APP_DB)).then(() => putReadyExamsOnSale(env)).catch(error => console.error('Exam stock failed', error)))
@@ -41652,7 +41696,7 @@ export default {
     if (at.getUTCHours() === 8 && at.getUTCMinutes() % 5 === 0 && at.getUTCMinutes() <= 30) ctx.waitUntil(runFortnightlyFeeReminders(env).then(result => { if (result) console.log('Fortnightly fee reminders', result) }).catch(error => console.error('Fortnightly fee reminders failed', error)))
     // Pass reminders: a few students a minute, 10:00–11:59 Lagos, until each school's month is done.
     // Once every school's month is done, this worker stops reading until the month changes.
-    if ((at.getUTCHours() === 9 || at.getUTCHours() === 10) && passNudgesFinished !== nudgeMonth(at)) {
+    if (timedMinute && (at.getUTCHours() === 9 || at.getUTCHours() === 10) && passNudgesFinished !== nudgeMonth(at)) {
       ctx.waitUntil(runPassNudgeTick(env, at).then(result => { if ((result as any).idle) passNudgesFinished = nudgeMonth(at) }).catch(error => console.error('Pass reminders failed', error)))
     }
     // Calendars and timetables uploaded today are read by Ndovera AI just after midnight (00:05–00:55 Lagos).

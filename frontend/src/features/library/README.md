@@ -1,15 +1,9 @@
-NDOVERA Library Feature
+# School library
 
-This folder implements the unified Library system with three locked tabs:
-- E-Books (digital library)
-- Offline Library (school-scoped physical inventory)
-- Book Studio (ND-BOOK creation/export)
+The physical library of one school (backend: `frontend/backend/src/schoolLibrary.ts`, routes `/api/school-library/*`).
 
-Security notes:
-- Downloads are packaged per-user (DRM simulation in `service/libraryService.js`).
-- AI review is simulated client-side; replace with server-side AI in production.
+- `AdminLibrary.jsx` — the desk (librarian, Owner, HoS, admin, ICT): books (add, change, archive; the same ISBN adds copies), lend to the school's own students and staff (3 books each, none while one is overdue), books out and overdue, returns (good, damaged or lost, with a charge), unpaid charges, and the report.
+- `StudentLibrary.jsx` — students, staff and parents: the shelf (search), the books on loan (a parent sees their children's) and unpaid charges.
+- `LibraryTab.jsx` — chooses between them by role (`LIBRARY_MANAGERS` in `libraryService.js`, the same list the server checks).
 
-Integration:
-- Import `src/features/library` and add to the main Sidebar/Routes where needed.
-
-Admin & Librarian panels are provided for local UI flows and should connect to secure back-end endpoints for audit logs and inventory management.
+Every list is bounded and read by index (see `test/school-library.test.mjs`).

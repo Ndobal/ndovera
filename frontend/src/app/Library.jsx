@@ -12,11 +12,11 @@ export default function Library(props) {
     <CommandPageShell
       section="Knowledge Grid"
       title="Library"
-      description="Browse NDOVERA and premium books, track your reading history, and access reference materials."
+      description="The school library: find a book, see the books you have out and when they are due."
       chips={[
-        { label: 'Catalog', accent: 'accent-indigo' },
-        { label: 'Reading Progress', accent: 'accent-emerald' },
-        { label: 'Due Soon', accent: 'accent-amber' },
+        { label: 'Books', accent: 'accent-indigo' },
+        { label: 'On loan', accent: 'accent-emerald' },
+        { label: 'Due back', accent: 'accent-amber' },
       ]}
     >
       <div className="mt-6">

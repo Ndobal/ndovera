@@ -134,10 +134,12 @@ export function questionWorkOnForTests(db) {
 
 /**
  * A cron time on an odd or even minute. The minute's jobs take turns (index.ts scheduled()):
- * job queues on odd minutes, notifications and staff emails on even ones.
+ * job queues on minutes 1, 5, 9 …, notifications and staff emails on even ones, birthdays and reminders on 3, 7, 11 ….
  */
 export function cronMinute(parity = 'odd') {
-  const minute = Math.floor(Date.now() / 60_000)
-  const want = parity === 'even' ? 0 : 1
-  return (minute % 2 === want ? minute : minute - 1) * 60_000 + 1_000
+  // Midday today (UTC): outside the night jobs' window, so a test never meets them by the clock.
+  const noon = new Date()
+  // 'odd' is a job-queue minute (1, 5, 9 … : 12:29), 'even' a notifications minute, 'timed' birthdays and reminders.
+  noon.setUTCHours(12, parity === 'even' ? 30 : parity === 'timed' ? 31 : 29, 1, 0)
+  return noon.getTime()
 }

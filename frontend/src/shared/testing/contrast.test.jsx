@@ -11,6 +11,9 @@ import AmiShareholdersPage from '../../features/ami/AmiShareholdersPage';
 import AmiPlatformAnalytics from '../../features/tenants/components/AmiPlatformAnalytics';
 import AmiTenantGovernance from '../../features/tenants/components/AmiTenantGovernance';
 import { AutoInvoiceCard, BankAccountCard, BillPayments, PaymentClaims } from '../../features/tenants/components/AmiInvoicePayments';
+import AdminLibrary from '../../features/library/AdminLibrary';
+import StudentLibrary from '../../features/library/StudentLibrary';
+import * as libraryMock from '../../features/library/libraryService';
 import * as tenantApiMock from '../../features/tenants/services/tenantApi';
 import AmiAuditsPage from '../../app/roles/ami/AmiAuditsPage';
 import AmiReportsPage from '../../app/roles/ami/AmiReportsPage';
@@ -99,6 +102,7 @@ jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.re
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('jspdf', () => ({ jsPDF: jest.fn() }));
 jest.mock('html2canvas', () => jest.fn());
+jest.mock('../../features/library/libraryService', () => ({ ...jest.requireActual('../../features/library/libraryService'), listBooks: jest.fn(), myLoans: jest.fn(), listLoans: jest.fn(), libraryReport: jest.fn(), findBorrowers: jest.fn() }));
 jest.mock('../hooks/useTenantPwaManifest', () => ({ getTenantPwaInfo: () => null }));
 jest.mock('../../features/submissions/StaffSubmissionPanel', () => () => null);
 jest.mock('../../features/tenants/components/SchoolAccessPanel', () => () => <div>School access</div>);
@@ -269,6 +273,22 @@ test('invoice payments are readable: the bank account, payments waiting to be co
   await waitFor(() => expect(screen.getByText(/Not received/)).toBeInTheDocument());
   await waitFor(() => expect(screen.getByText(/Automatic invoices: on/)).toBeInTheDocument());
   expectReadable(container, 'Invoice payments');
+});
+
+test('the school library is readable: the desk with a book out and overdue, and the view of a parent', async () => {
+  libraryMock.listBooks.mockResolvedValue({ books: [{ id: 'b1', title: 'Things Fall Apart', author: 'Chinua Achebe', category: 'Literature', copies: 2, out: 2, available: 0 }, { id: 'b2', title: 'New General Mathematics', copies: 3, out: 0, available: 3 }], nextOffset: null });
+  libraryMock.listLoans.mockResolvedValue({ loans: [{ id: 'l1', bookTitle: 'Things Fall Apart', borrowerName: 'Ada Obi', borrowerRole: 'student', borrowedOn: '2026-11-01', dueOn: '2026-11-15', status: 'out', overdueDays: 19, chargeCents: 0 }] });
+  libraryMock.myLoans.mockResolvedValue({ loans: [{ id: 'l1', bookTitle: 'Things Fall Apart', borrowerName: 'Ada Obi', dueOn: '2026-11-15', status: 'out', overdueDays: 19, chargeCents: 0 }, { id: 'l2', bookTitle: 'Atlas', borrowerName: 'Ada Obi', dueOn: '2026-10-01', status: 'lost', overdueDays: 0, chargeCents: 500000, chargePaid: false }] });
+  const desk = render(<AdminLibrary />);
+  await waitFor(() => expect(screen.getAllByText(/Things Fall Apart/).length).toBeGreaterThan(0));
+  expectReadable(desk.container, 'Library desk: books');
+  fireEvent.click(screen.getByRole('tab', { name: 'Out & overdue' }));
+  await waitFor(() => expect(screen.getByText('Overdue')).toBeInTheDocument());
+  expectReadable(desk.container, 'Library desk: out and overdue');
+  desk.unmount();
+  const parent = render(<StudentLibrary user={{ role: 'parent' }} />);
+  await waitFor(() => expect(screen.getByText(/Library charges to pay/)).toBeInTheDocument());
+  expectReadable(parent.container, 'Library for a parent');
 });
 
 test.each([

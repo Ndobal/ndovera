@@ -1,55 +1,32 @@
+// The school library: books, loans, returns and the report (backend: schoolLibrary.ts).
 import { getApiUrl } from '../../config/apiBase';
+import { getStoredAuth } from '../auth/services/authApi';
 
-function getAuthHeader() {
-  const t = (window.localStorage && window.localStorage.getItem('token')) || null;
-  return t ? { Authorization: `Bearer ${t}` } : {};
+/** Roles that run the library desk (the same list the server checks). */
+export const LIBRARY_MANAGERS = ['librarian', 'owner', 'hos', 'admin', 'ict'];
+
+async function req(path, { method = 'GET', body } = {}) {
+  const token = getStoredAuth()?.token;
+  const res = await fetch(getApiUrl(path), {
+    method,
+    credentials: 'include',
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) throw Object.assign(new Error(data.error || data.message || `Request failed (${res.status})`), { status: res.status });
+  return data;
 }
 
-export async function listBooks() {
-  const res = await fetch(getApiUrl('/api/library/books'), { headers: { ...getAuthHeader() } });
-  return res.json();
-}
+const query = params => new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== '' && value !== null)).toString();
 
-export async function getBook(id) {
-  const res = await fetch(getApiUrl(`/api/library/books/${id}`), { headers: { ...getAuthHeader() } });
-  return res.json();
-}
-
-export async function createOrUpdateBook(payload) {
-  const res = await fetch(getApiUrl('/api/library/books'), { method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() }, body: JSON.stringify(payload) });
-  return res.json();
-}
-
-export async function deleteBook(id) {
-  const res = await fetch(getApiUrl(`/api/library/books/${id}`), { method: 'DELETE', headers: { ...getAuthHeader() } });
-  return res.json();
-}
-
-export async function borrowBook(bookId, opts = {}) {
-  const res = await fetch(getApiUrl(`/api/library/books/${bookId}/borrow`), { method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() }, body: JSON.stringify(opts) });
-  return res.json();
-}
-
-export async function returnBorrowing(borrowingId) {
-  const res = await fetch(getApiUrl(`/api/library/borrowings/${borrowingId}/return`), { method: 'POST', headers: { ...getAuthHeader() } });
-  return res.json();
-}
-
-export async function myBorrowings() {
-  const res = await fetch(getApiUrl('/api/library/borrowings/mine'), { headers: { ...getAuthHeader() } });
-  return res.json();
-}
-
-export async function allBorrowings() {
-  const res = await fetch(getApiUrl('/api/library/borrowings'), { headers: { ...getAuthHeader() } });
-  return res.json();
-}
-
-export async function getAllAudits() {
-  const res = await fetch(getApiUrl('/api/audit'), { headers: { ...getAuthHeader() } });
-  return res.json();
-}
-
-const libraryService = { listBooks, getBook, createOrUpdateBook, deleteBook, borrowBook, returnBorrowing, myBorrowings, allBorrowings };
-
-export default libraryService;
+export const listBooks = ({ q = '', offset = 0, archived = false } = {}) => req(`/api/school-library/books?${query({ q, offset, archived: archived ? '1' : '' })}`);
+export const saveBook = book => req('/api/school-library/books', { method: 'POST', body: book });
+export const archiveBook = (id, archived = true) => req(`/api/school-library/books/${encodeURIComponent(id)}/archive`, { method: 'POST', body: { archived } });
+export const findBorrowers = q => req(`/api/school-library/borrowers?${query({ q })}`);
+export const lendBook = ({ bookId, borrowerId, days, dueOn }) => req('/api/school-library/loans', { method: 'POST', body: { bookId, borrowerId, days, dueOn } });
+export const returnLoan = (id, { condition = 'good', charge = '', note = '' } = {}) => req(`/api/school-library/loans/${encodeURIComponent(id)}/return`, { method: 'POST', body: { condition, charge, note } });
+export const markChargePaid = (id, paid = true) => req(`/api/school-library/loans/${encodeURIComponent(id)}/charge-paid`, { method: 'POST', body: { paid } });
+export const listLoans = (status = 'out') => req(`/api/school-library/loans?${query({ status })}`);
+export const libraryReport = () => req('/api/school-library/report');
+export const myLoans = () => req('/api/school-library/mine');

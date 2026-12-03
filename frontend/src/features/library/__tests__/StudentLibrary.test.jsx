@@ -1,27 +1,41 @@
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import StudentLibrary from '../StudentLibrary';
+import LibraryTab from '../LibraryTab';
+import * as service from '../libraryService';
 
-const SAMPLE_BOOKS = [
-  { id: 'b1', title: 'Book One', author: 'Author A', description: 'Desc A', metadata: { pages: 10 } },
-  { id: 'b2', title: 'Book Two', author: 'Author B', description: 'Desc B', metadata: { pages: 20 } },
-];
+jest.mock('../libraryService', () => ({
+  ...jest.requireActual('../libraryService'),
+  listBooks: jest.fn(),
+  myLoans: jest.fn(),
+  libraryReport: jest.fn(),
+  listLoans: jest.fn(),
+}));
+jest.mock('../../../shared/components/AppDialog', () => ({ askConfirm: jest.fn(), askText: jest.fn() }));
 
-const mockList = jest.fn(() => Promise.resolve({ success: true, books: SAMPLE_BOOKS }));
-const mockBorrow = jest.fn(() => Promise.resolve({ success: true, borrowing: { id: 'borrow-1' } }));
+beforeEach(() => {
+  service.listBooks.mockResolvedValue({ books: [{ id: 'b1', title: 'Things Fall Apart', author: 'Chinua Achebe', copies: 2, available: 0 }], nextOffset: null });
+  service.myLoans.mockResolvedValue({ loans: [
+    { id: 'l1', bookTitle: 'Things Fall Apart', borrowerName: 'Ada Obi', dueOn: '2026-12-01', status: 'out', overdueDays: 3, chargeCents: 0 },
+    { id: 'l2', bookTitle: 'New General Mathematics', borrowerName: 'Ada Obi', dueOn: '2026-11-01', status: 'damaged', overdueDays: 0, chargeCents: 200000, chargePaid: false },
+  ] });
+});
 
-afterEach(() => jest.resetAllMocks());
+test('a parent sees the child\'s books on loan, what is overdue, unpaid charges, and the shelf', async () => {
+  render(<StudentLibrary user={{ role: 'parent' }} />);
+  expect(await screen.findByText(/Your children's library books/)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByText(/3 days overdue/)).toBeInTheDocument());
+  expect(screen.getByText(/· Ada Obi/)).toBeInTheDocument();
+  expect(screen.getByText(/Library charges to pay: ₦2,000/)).toBeInTheDocument();
+  expect(await screen.findByText('All out')).toBeInTheDocument();
+});
 
-test('calls listBooks and borrowBook via provided service', async () => {
-  render(
-    <StudentLibrary
-      user={{ id: 'demo', name: 'Demo' }}
-      service={{ listBooks: mockList, borrowBook: mockBorrow }}
-    />
-  );
-
-  await waitFor(() => expect(mockList).toHaveBeenCalled());
-
-  // verify service was called
-  expect(mockList).toHaveBeenCalledTimes(1);
+test('the desk is for those who run the library; everyone else gets the shelf', async () => {
+  service.libraryReport.mockResolvedValue({ report: { titles: 1, copies: 2, popular: [] } });
+  const { unmount } = render(<LibraryTab user={{ role: 'librarian' }} />);
+  expect(await screen.findByRole('tab', { name: 'Out & overdue' })).toBeInTheDocument();
+  unmount();
+  render(<LibraryTab user={{ role: 'teacher' }} />);
+  expect(await screen.findByText(/Your library books/)).toBeInTheDocument();
+  expect(screen.queryByRole('tab', { name: 'Out & overdue' })).toBeNull();
 });
