@@ -119,13 +119,14 @@ function BundleImport({ onDone }) {
     setBusy(true); setError(''); setProgress('');
     try {
       const bundle = JSON.parse(await file.text());
-      const objectives = bundle.objectives || [];
+      // Class questions (by subject and class) first, then exam objectives: one import route takes both.
+      const objectives = [...(bundle.classQuestions || []), ...(bundle.objectives || [])];
       const papers = bundle.papers || [];
       let added = 0;
       for (let at = 0; at < objectives.length; at += 20) {
         const result = await call('/api/ami/question-bank/import-objectives', { method: 'POST', body: JSON.stringify({ questions: objectives.slice(at, at + 20) }) });
         added += result.added;
-        setProgress(`Objectives: ${Math.min(at + 20, objectives.length)} of ${objectives.length}`);
+        setProgress(`Questions: ${Math.min(at + 20, objectives.length)} of ${objectives.length}`);
       }
       let saved = 0;
       for (const [index, paper] of papers.entries()) {
@@ -133,7 +134,7 @@ function BundleImport({ onDone }) {
         if (result) saved += 1;
         setProgress(`Draft papers: ${index + 1} of ${papers.length}`);
       }
-      setProgress(`Done: ${added} new objective questions, waiting for the nightly check, and ${saved} new draft theory papers to read and publish.`);
+      setProgress(`Done: ${added} new questions in their subjects, and ${saved} new draft theory papers to read and publish.`);
       onDone();
     } catch (failure) {
       setError(`Stopped: ${failure.message} Nothing is lost. Choose the file again to carry on.`);

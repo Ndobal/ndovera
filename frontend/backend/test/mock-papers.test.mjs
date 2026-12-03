@@ -229,6 +229,60 @@ test('every paper and objective in the question bundle passes the checks it will
   }
 })
 
+test('class questions go to their own subject and class: objectives, and written ones with a model answer', async () => {
+  const { db, call } = await setup()
+  const send = questions => call('ami', 'POST', '/api/ami/question-bank/import-objectives', { questions })
+  const sent = await send([
+    { id: 'c1', subject: 'Intermediate Science', level: 'JSS 1', topic: 'Matter', type: 'mcq', prompt: 'Which of these is a liquid at room temperature?', options: ['Iron', 'Water', 'Oxygen', 'Salt'], answerIndex: 1, explanation: 'Water is liquid at room temperature.' },
+    { id: 'c2', subject: 'Nigerian History', level: 'JSS 1', topic: 'Origins', type: 'essay', prompt: 'Explain two reasons why oral tradition is a source of history.', modelAnswer: 'It passes down events; it keeps names and places.', markingPoints: ['Passes down events (1 mark)', 'Keeps names and places (1 mark)'] },
+    { id: 'c3', subject: 'Pre-vocational Studies', level: 'Primary 4', type: 'essay', prompt: 'Name two farm tools and say what each is used for.', modelAnswer: '', markingPoints: [] },
+    { id: 'c4', subject: 'Mathematics', level: 'Primary', type: 'mcq', prompt: 'What is 5 + 5?', options: ['9', '10', '11', '12'], answerIndex: 1 },
+    { id: 'c5', subject: 'Mathematics', level: 'Year 99', type: 'mcq', prompt: 'What is 6 + 6?', options: ['12', '13'], answerIndex: 0 },
+  ])
+  assert.equal(sent.status, 200, JSON.stringify(sent.body))
+  assert.deepEqual([sent.body.added, sent.body.refused], [3, 2], 'no model answer, and an unknown class, are refused')
+  const rows = Object.fromEntries(db.db.prepare(`SELECT origin_id, type, subject_key, section, level_rank, exam, playable, explanation FROM question_bank WHERE origin_type = 'question_data'`).all().map(row => [row.origin_id, row]))
+  assert.deepEqual([rows.c1.subject_key, rows.c1.section, rows.c1.level_rank, rows.c1.exam, rows.c1.playable], ['intermediate-science', 'junior', 7, null, 1])
+  assert.deepEqual([rows.c2.type, rows.c2.subject_key, rows.c2.level_rank, rows.c2.playable], ['essay', 'nigerian-history', 7, 1])
+  assert.match(rows.c2.explanation, /Marking points:\n• Passes down events/)
+  assert.deepEqual([rows.c4.section, rows.c4.level_rank], ['primary', null], 'a section alone places it across the section')
+})
+
+test('every class question in the bundle can be placed in a subject and class', async () => {
+  const { call } = await setup()
+  const bundle = JSON.parse(readFileSync(new URL('../../../question-data/build/ndovera-live-bundle.json', import.meta.url), 'utf8'))
+  assert.ok(bundle.classQuestions.length > 1000)
+  for (let at = 0; at < bundle.classQuestions.length; at += 20) {
+    const result = await call('ami', 'POST', '/api/ami/question-bank/import-objectives', { questions: bundle.classQuestions.slice(at, at + 20) })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    assert.equal(result.body.refused, 0, `batch at ${at}`)
+  }
+})
+
+test('the server loads a bundle from R2 by itself, 20 questions a minute, and stops when done', async () => {
+  const worker = (await import(`./build/worker.mjs?papers=${generation++}`)).default
+  const { db, call } = await setup()
+  const store = new Map()
+  const bucket = { get: async key => (store.has(key) ? { text: async () => store.get(key) } : null), put: async () => {} }
+  const items = Array.from({ length: 130 }, (_, index) => ({ id: `b${index}`, subject: 'Business Studies', level: 'JSS 1', type: 'mcq', prompt: `Business question number ${index} asks what?`, options: ['One', 'Two', 'Three', 'Four'], answerIndex: index % 4 }))
+  store.set('question-bank/bundles/test/part-0000.json', JSON.stringify(items.slice(0, 100)))
+  store.set('question-bank/bundles/test/part-0001.json', JSON.stringify(items.slice(100)))
+  assert.equal((await call('owner', 'POST', '/api/ami/question-bank/bundle-import', { prefix: 'question-bank/bundles/test', total: 130 })).status, 403)
+  assert.equal((await call('ami', 'POST', '/api/ami/question-bank/bundle-import', { prefix: '../secrets', total: 130 })).status, 400)
+  assert.equal((await call('ami', 'POST', '/api/ami/question-bank/bundle-import', { prefix: 'question-bank/bundles/test', total: 130 })).body.state.status, 'running')
+  const tick = async () => {
+    const pending = []
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: Date.now() }, { APP_DB: db, JWT_SECRET: SECRET, UPLOADS: bucket }, { waitUntil: promise => pending.push(promise), passThroughOnException() {} })
+    await Promise.allSettled(pending)
+  }
+  for (let minute = 0; minute < 7; minute += 1) await tick()
+  const state = (await call('ami', 'GET', '/api/ami/question-bank/bundle-import')).body.state
+  assert.deepEqual([state.status, state.cursor, state.added, state.refused], ['done', 130, 130, 0])
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM question_bank WHERE subject_key = 'business-studies' AND section = 'junior' AND level_rank = 7`).get().n, 130)
+  await tick()
+  assert.equal((await call('ami', 'GET', '/api/ami/question-bank/bundle-import')).body.state.cursor, 130, 'nothing more once done')
+})
+
 test('a paper needs its pass, and a device', async () => {
   const { db, call } = await setup()
   const id = await publishedPaper(call)

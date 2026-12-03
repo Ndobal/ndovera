@@ -13,7 +13,8 @@
 // Ndovera: the student compares their work with the model answer and marking points.
 
 import { GLOBAL_TENANT, ensurePracticeTables, upsertBankQuestions } from './practiceArena'
-import { subjectKeyOf } from './levels'
+import type { BankInput } from './practiceArena'
+import { levelOf, normalizeSection, subjectKeyOf } from './levels'
 import { EXAMS, PassError, normalizeExam } from './practicePasses'
 import type { ExamKey } from './practicePasses'
 import { examKeyOf, EXAM_RANK } from './practiceBuilder'
@@ -265,26 +266,108 @@ export async function deleteMockPaper(db: D1Database, id: string) {
 
 export const IMPORT_BATCH = 20
 
-/** One batch from the question bundle. The night's check still has to pass each before students see it. */
-export async function importMockObjectives(db: D1Database, items: unknown) {
-  if (!Array.isArray(items) || !items.length || items.length > IMPORT_BATCH) throw new PassError(`Send 1 to ${IMPORT_BATCH} questions at a time.`)
-  let refused = 0
-  const inputs = items.flatMap((item: any) => {
-    const exam = normalizeExam(item?.exam)
+/**
+ * One bundle item → a bank question, or null when it cannot be used. Exam objectives carry an
+ * `exam`; class-curriculum questions carry a `level` ("JSS 1", "Primary 4") and are objectives
+ * or written questions (self-marked against the model answer).
+ */
+export function bundleItemToBank(item: any): BankInput | null {
+  const prompt = text(item?.prompt)
+  const subject = text(item?.subject, 120)
+  if (!prompt || !subject) return null
+  const common = {
+    tenantId: GLOBAL_TENANT, prompt, passage: text(item.passage, 8000) || undefined, subject, subjectKey: subjectKeyOf(subject), topic: text(item.topic, 200),
+    originType: 'question_data', originId: text(item.id, 120), answerSource: 'ai', createdBy: 'Ndovera question bank', status: 'approved',
+  }
+  const objective = () => {
     const options = readOptions(item?.options)
     const answer = Number(item?.answerIndex)
-    const prompt = text(item?.prompt)
-    if (!exam || !prompt || !text(item?.subject) || options.length < 2 || !Number.isInteger(answer) || answer < 0 || answer >= options.length) { refused += 1; return [] }
+    return options.length >= 2 && Number.isInteger(answer) && answer >= 0 && answer < options.length ? { options, answer } : null
+  }
+  const exam = item?.exam ? normalizeExam(item.exam) : ''
+  if (exam) {
+    const picked = objective()
+    if (!picked) return null
     const section = EXAMS[exam].section
-    return [{
-      tenantId: GLOBAL_TENANT, type: 'mcq', prompt, options, answer, explanation: text(item.explanation, 4000), passage: text(item.passage, 8000) || undefined,
-      subject: text(item.subject, 120), subjectKey: subjectKeyOf(item.subject), section, rank: EXAM_RANK[section], topic: text(item.topic, 200), difficulty: 'external', exam,
-      originType: 'question_data', originId: text(item.id, 120), answerSource: 'ai', createdBy: 'Ndovera question bank', status: 'approved',
-    }]
-  })
+    return { ...common, type: 'mcq', ...picked, explanation: text(item.explanation, 4000), section, rank: EXAM_RANK[section], difficulty: 'external', exam }
+  }
+  if (item?.exam) return null
+  // Class practice: placed by its class, or across its section when only the section is named.
+  const level = levelOf(item?.level)
+  const section = level?.section || normalizeSection(item?.level)
+  if (!section) return null
+  const placed = { section, rank: level ? level.rank : null, classLevel: level ? level.label : '' }
+  if (item.type === 'mcq') {
+    const picked = objective()
+    return picked ? { ...common, ...placed, type: 'mcq', ...picked, explanation: text(item.explanation, 4000) } : null
+  }
+  if (item.type !== 'essay') return null
+  const points = (Array.isArray(item.markingPoints) ? item.markingPoints : []).map((point: unknown) => text(point, 500)).filter(Boolean)
+  const modelAnswer = text(item.modelAnswer, 4000)
+  if (!modelAnswer && !points.length) return null
+  const explanation = [text(item.explanation, 2000), points.length ? `Marking points:\n${points.map((point: string) => `• ${point}`).join('\n')}` : ''].filter(Boolean).join('\n\n')
+  return { ...common, ...placed, type: 'essay', answer: modelAnswer || points.join('\n'), explanation }
+}
+
+/** One batch from the question bundle (exam objectives and class questions alike). */
+export async function importMockObjectives(db: D1Database, items: unknown) {
+  if (!Array.isArray(items) || !items.length || items.length > IMPORT_BATCH) throw new PassError(`Send 1 to ${IMPORT_BATCH} questions at a time.`)
+  const inputs = items.map(bundleItemToBank).filter(Boolean) as BankInput[]
   await ensurePracticeTables(db)
   const saved = inputs.length ? await upsertBankQuestions(db, inputs) : { added: 0, updated: 0 }
-  return { added: saved.added, updated: saved.updated, refused }
+  return { added: saved.added, updated: saved.updated, refused: items.length - inputs.length }
+}
+
+// ─── The bundle, loaded by the server itself ─────────────────────────────────
+// The bundle is split into parts of BUNDLE_PART questions in R2 (scripts/split_question_bundle.mjs);
+// the cron imports IMPORT_BATCH a minute until it reaches the end, then stops. Its place is kept
+// in D1, so a missed minute or a new Worker copy carries on where it left off.
+
+export const BUNDLE_PART = 100
+export type BundleImport = { prefix: string, total: number, cursor: number, added: number, refused: number, status: 'running' | 'done' | 'failed', error?: string, startedAt: string, updatedAt: string }
+
+const bundleTableDbs = new WeakSet<object>()
+async function ensureBundleImportTable(db: D1Database) {
+  if (bundleTableDbs.has(db as object)) return
+  bundleTableDbs.add(db as object)
+  await db.prepare(`CREATE TABLE IF NOT EXISTS question_bundle_imports (id TEXT PRIMARY KEY, state_json TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL)`).run()
+}
+
+/** Start (or restart from the beginning) loading a bundle already in R2 under `prefix`. */
+export async function startBundleImport(db: D1Database, prefix: string, total: number) {
+  if (!/^question-bank\/bundles\/[A-Za-z0-9._-]+$/.test(prefix) || !Number.isInteger(total) || total < 1) throw new PassError('Unknown bundle.')
+  await ensureBundleImportTable(db)
+  const stamp = now()
+  const state: BundleImport = { prefix, total, cursor: 0, added: 0, refused: 0, status: 'running', startedAt: stamp, updatedAt: stamp }
+  await db.prepare(`INSERT OR REPLACE INTO question_bundle_imports (id, state_json, status, updated_at) VALUES ('live', ?, 'running', ?)`).bind(JSON.stringify(state), stamp).run()
+  return state
+}
+
+export async function bundleImportState(db: D1Database) {
+  await ensureBundleImportTable(db)
+  const row = await db.prepare(`SELECT state_json FROM question_bundle_imports WHERE id = 'live'`).first() as Record<string, any> | null
+  return row ? parse<BundleImport | null>(row.state_json, null) : null
+}
+
+/** One minute's share: IMPORT_BATCH questions from the current part. A no-op (one read) when nothing is running. */
+export async function runBundleImportTick(db: D1Database, bucket: { get(key: string): Promise<any> } | null | undefined) {
+  const state = await bundleImportState(db).catch(() => null)
+  if (!state || state.status !== 'running' || !bucket) return null
+  const save = (next: BundleImport) => db.prepare(`UPDATE question_bundle_imports SET state_json = ?, status = ?, updated_at = ? WHERE id = 'live'`).bind(JSON.stringify(next), next.status, next.updatedAt).run()
+  const part = Math.floor(state.cursor / BUNDLE_PART)
+  const object = await bucket.get(`${state.prefix}/part-${String(part).padStart(4, '0')}.json`)
+  if (!object) {
+    await save({ ...state, status: 'failed', error: `Part ${part} of the bundle is missing.`, updatedAt: now() })
+    return null
+  }
+  const items = JSON.parse(typeof object.text === 'function' ? await object.text() : String(object.body || '[]')) as unknown[]
+  const offset = state.cursor % BUNDLE_PART
+  const batch = items.slice(offset, offset + IMPORT_BATCH)
+  const result = batch.length ? await importMockObjectives(db, batch) : { added: 0, refused: 0 }
+  const cursor = batch.length ? state.cursor + batch.length : (part + 1) * BUNDLE_PART
+  const next: BundleImport = { ...state, cursor, added: state.added + result.added, refused: state.refused + result.refused, status: cursor >= state.total ? 'done' : 'running', updatedAt: now() }
+  await save(next)
+  return next
 }
 
 // ─── Sitting a paper ─────────────────────────────────────────────────────────

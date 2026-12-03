@@ -443,7 +443,7 @@ import { cancelCodeBatch, createCodeBatch, listCodeBatches, readCodeBatch, redee
 import { listReviews, listShowcaseSchools, myReview, publicShowcase, saveMyReview, setReviewStatus, setSchoolHidden, ShowcaseError } from './homeShowcase'
 import type { ExamKey } from './practicePasses'
 import { builderOverview, inBuildWindow, runBuilderTick, clearBuildFocus, saveBuildSettings, setBuildFocus, questionWorkActive, saveQuestionWork } from './practiceBuilder'
-import { deleteMockPaper, getMockPaper, importMockObjectives, listMockPapers, markMockPaper, mockPaperForStudent, parseMockPaper, readMockPaperPart, saveMockPaper, setMockPaperDiagram, setMockPaperStatus } from './mockPapers'
+import { deleteMockPaper, getMockPaper, importMockObjectives, listMockPapers, markMockPaper, mockPaperForStudent, parseMockPaper, readMockPaperPart, saveMockPaper, setMockPaperDiagram, setMockPaperStatus, runBundleImportTick, startBundleImport, bundleImportState } from './mockPapers'
 import { DIFFICULTIES as PRACTICE_DIFFICULTIES, GENERATION_LIMITS, generatePracticeQuestions, mapNewSubjects, offeredSubjects, rebuildBankCounts, subjectCanonicalizer } from './practiceBank'
 import { checkQuestionSubjects, reportQuestionSubject, takeNightBatch } from './subjectCheck'
 import { HarvestError, MAX_DOC_BYTES, ensureHarvestTables, getNote, listDocuments, listNotes, queueDocument, runDocumentStep, runHarvestTick, setDocumentStatus } from './harvester'
@@ -17406,6 +17406,18 @@ app.get('/api/ami/mock-papers/:id', authenticate, async (c) => {
     requireAmi(c)
     return c.json({ success: true, paper: await getMockPaper(c.env.APP_DB, c.req.param('id')) })
   } catch (error) { return practiceFailure(c, error, 'Could not open the paper.') }
+})
+
+/** Ami: the bundle the server is loading from R2 (started with { prefix, total } once its parts are uploaded). */
+app.get('/api/ami/question-bank/bundle-import', authenticate, async (c) => {
+  try { requireAmi(c); return c.json({ success: true, state: await bundleImportState(c.env.APP_DB) }) } catch (error) { return practiceFailure(c, error, 'Could not read the bundle import.') }
+})
+app.post('/api/ami/question-bank/bundle-import', authenticate, async (c) => {
+  try {
+    requireAmi(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    return c.json({ success: true, state: await startBundleImport(c.env.APP_DB, String(body.prefix || ''), Number(body.total)) })
+  } catch (error) { return practiceFailure(c, error, 'Could not start the bundle import.') }
 })
 
 /** One batch of objectives from the question bundle (Ami's import sends them a few at a time). */
@@ -41127,6 +41139,8 @@ export default {
     // Background question work (harvester, night builder, subject check) runs only while Ami's
     // switch or schedule has it on (Ami → Question bank). A failed read counts as off.
     const questionsOn = await questionWorkActive(env.APP_DB).catch(() => false)
+    // The question bundle, loaded by the server: 20 questions a minute from R2 until it is done (one read when idle).
+    ctx.waitUntil(runBundleImportTick(env.APP_DB, env.UPLOADS).then(state => { if (state?.status === 'done') console.log('Question bundle loaded', state) }).catch(error => console.error('Question bundle import failed', error)))
     // The harvester: new questions into the bank within a minute, a full sweep after midnight, Ndovera notes, answer keys.
     if (questionsOn) ctx.waitUntil(runHarvestTick(harvestDeps(env as any)).catch(error => console.error('Harvester failed', error)))
     ctx.waitUntil(runDueBulkResultsJobs(env).catch(() => {}))

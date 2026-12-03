@@ -5,6 +5,9 @@
 // second review here: they stay held unless their content checks out, and only a few of each
 // repeated template are kept. Objectives go to the bank, where the night's check must pass them
 // before students see them. Theory becomes draft mock papers for Ami to read and publish.
+// Class-curriculum questions (NERDC) go to class practice under their own subject and class:
+// objectives, and written questions a student can answer by typing (self-marked against the
+// model answer, so no AI). Tasks that need a performance or a drawing are held.
 // Everything else is counted as held, with its reason.
 //
 //   node frontend/backend/scripts/build_question_bundle.mjs
@@ -19,6 +22,10 @@ const THEORY_TYPES = new Set(['structured', 'essay', 'longanswer'])
 const THEORY_EXAMS = new Set(['waec', 'neco'])
 const THEORY_PER_PAPER = 6
 const THEORY_MINUTES = 120
+const CLASS_CURRICULA = new Set(['NERDC'])
+// Written tasks that cannot be done on a screen: singing, acting, drawing, making things, group work.
+const NOT_ON_SCREEN = /\b(perform|sing|song for the class|dance|act out|role[- ]?play|dramati[sz]e|demonstrate|draw|sketch|paint|colou?r in|mould|weave|sew|knit|cook|build a|make a|construct|model of|practical task|in (?:your |small )?groups?|to the class|record (?:a|an|yourself)|video|interview|visit|field ?trip|collect samples|observe and|bring)\b/i
+const SECTION_WORDS = /^(JSS|SS|SSS|Primary|Nursery)\s+/i
 const NEEDS_IMAGE = /\b(diagram|figure|graph below|shown below|shown above|table below)\b/i
 
 const audit = JSON.parse(readFileSync(join(root, 'audits/completion-dashboard.json'), 'utf8'))
@@ -106,6 +113,7 @@ function cleanPrompt(prompt) {
 }
 
 const objectives = []
+const classQuestions = []
 const theoryBySubject = new Map()
 const seen = new Set()
 let cleared = 0
@@ -113,6 +121,7 @@ for (const name of readdirSync(root).filter(file => file.endsWith('.json')).sort
   const { questions = [] } = JSON.parse(readFileSync(join(root, name), 'utf8'))
   for (const question of questions) {
     const exam = EXAM_KEYS[question.exam]
+    if (!exam && CLASS_CURRICULA.has(question.exam)) { addClassQuestion(question); continue }
     if (!exam) { hold(`no ${question.exam} practice in Ndovera yet`, question); continue }
     // Manual-review items are theory, which Ami reads before publishing; never objectives.
     if (question.requiresManualReview && question.type === 'mcq') { hold('marked for manual review', question); continue }
@@ -148,6 +157,38 @@ for (const name of readdirSync(root).filter(file => file.endsWith('.json')).sort
   }
 }
 
+/** A class-curriculum question → class practice, under its subject and class. */
+function addClassQuestion(question) {
+  const level = String(question.level || question.classLevel || '').trim()
+  if (!level) return hold('class question with no class', question)
+  // "Manual review" means a person marks the learner's written answer; practice has the student
+  // mark it against the model answer, so written questions may go in. An objective stays held.
+  if (question.requiresManualReview && question.type === 'mcq') return hold('marked for manual review', question)
+  if (!passed.has(question.id)) {
+    const reason = reviewHold(question)
+    if (reason) return hold(`class practice: ${reason}`, question)
+  }
+  if (NEEDS_IMAGE.test(question.prompt)) return hold('needs a diagram that has not been drawn', question)
+  const prompt = cleanPrompt(question.prompt)
+  const wording = prompt.toLowerCase().replace(/\s+/g, ' ').trim()
+  if (seen.has(wording)) return hold('repeats another question\'s wording', question)
+  const subject = String(question.subject || '').replace(SECTION_WORDS, '').trim()
+  const base = { id: question.id, subject, level, topic: question.topic || '', prompt, explanation: question.explanation || '', passage: question.passage || '', difficulty: question.difficulty || '' }
+  if (question.type === 'mcq') {
+    const answerIndex = (question.options || []).indexOf(question.answer)
+    if (answerIndex < 0) return hold('its answer is not one of its options', question)
+    seen.add(wording)
+    classQuestions.push({ ...base, type: 'mcq', options: question.options, answerIndex })
+    return
+  }
+  if (!THEORY_TYPES.has(question.type)) return hold(`${question.type} class questions have no place in practice yet`, question)
+  if (NOT_ON_SCREEN.test(prompt)) return hold('class practice: a task to perform or make, not to type', question)
+  const points = markingPoints(question.markingGuide)
+  if (!String(question.answer || '').trim() && !points.length) return hold('it has no model answer', question)
+  seen.add(wording)
+  classQuestions.push({ ...base, type: 'essay', modelAnswer: String(question.answer || ''), markingPoints: points })
+}
+
 const papers = []
 for (const [key, list] of theoryBySubject) {
   const [exam, subject] = key.split('|')
@@ -160,5 +201,7 @@ const counts = {}
 for (const item of objectives) counts[item.exam] = (counts[item.exam] || 0) + 1
 const output = join(root, 'build/ndovera-live-bundle.json')
 mkdirSync(dirname(output), { recursive: true })
-writeFileSync(output, `${JSON.stringify({ schemaVersion: 1, objectives, papers }, null, 0)}\n`)
-console.log(JSON.stringify({ clearedByReview: cleared, objectives: objectives.length, byExam: counts, draftTheoryPapers: papers.length, theoryQuestions: papers.reduce((sum, paper) => sum + paper.theory.length, 0), held }, null, 2))
+writeFileSync(output, `${JSON.stringify({ schemaVersion: 1, objectives, papers, classQuestions }, null, 0)}\n`)
+const byClass = {}
+for (const item of classQuestions) { const key = `${item.level} · ${item.subject}`; byClass[key] = (byClass[key] || 0) + 1 }
+console.log(JSON.stringify({ clearedByReview: cleared, objectives: objectives.length, byExam: counts, classQuestions: classQuestions.length, classObjectives: classQuestions.filter(item => item.type === 'mcq').length, byClass, draftTheoryPapers: papers.length, theoryQuestions: papers.reduce((sum, paper) => sum + paper.theory.length, 0), held }, null, 2))
