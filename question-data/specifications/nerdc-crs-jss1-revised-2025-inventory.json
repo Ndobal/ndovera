@@ -1,0 +1,514 @@
+{
+  "schemaVersion": 1,
+  "specificationId": "nerdc-crs-jss1-revised-2025-retrieved",
+  "exam": "NERDC",
+  "subject": "Christian Religious Studies",
+  "level": "JSS 1",
+  "documentDate": "September 2025",
+  "retrievedOn": "2026-11-07",
+  "source": "https://lmis.nerdcportals.com.ng/jss_1/necurrdc/7.pdf",
+  "tableOfContentsPdfPage": 12,
+  "topicCount": 16,
+  "topicLabels": "Author-normalised paraphrases, not verbatim source headings.",
+  "themes": {
+    "1": "God and creation",
+    "2": "Relationships with God and other people",
+    "3": "Divine calling",
+    "4": "Jesus' early years"
+  },
+  "adoptionEvidence": [
+    "nerdc-revised-bec-rollout-2025",
+    "fme-curriculum-review-implementation-2026"
+  ],
+  "mappingComplete": false,
+  "academicReviewStatus": "pending",
+  "questionsAdded": 58,
+  "scopeNotes": [
+    "National rollout evidence does not verify each school's implementation.",
+    "No term or learner-age allocation inferred.",
+    "Topic index is not a full performance-objective denominator.",
+    "Singing and making a model require actual performance and original practice rubrics, not MCQ substitutes.",
+    "Language-name spellings need specialist verification.",
+    "Printed p. 3 links marriage with prevention of infections; that causal claim is flagged, not used as factual teaching evidence.",
+    "All sixteen distinct topics have initial mappings for 61 printed objective entries. This is an initial location/paraphrase map, not an academically verified full syllabus. Detailed competency/evaluation reconciliation, source-text checks and school adoption remain open; performance criteria below are original classroom practice.",
+    "2026-11-08: fresh official PDF retrieval matches the recorded checksum (2189817 bytes). Batch 150 adds 24 original drafts across previously unrepresented initial objectives; two require actual spoken performance. No term, learner age or school adoption inferred.",
+    "PDF page 19 lists sexual orientation/identity categories alongside harmful friendship outcomes. This requires critical specialist review; no draft treats identity as evidence of bad friendship or claims friendship causes orientation.",
+    "PDF page 27 associates premarital virginity with freedom from STI/HIV and other adverse outcomes. These unsupported health/causal guarantees are excluded from this batch and remain for specialist review.",
+    "Source categories for disobedience, family and service are not fully enumerated; supplied working classifications in batch 150 are original practice scaffolds, not claimed official exhaustive taxonomies.",
+    "Genesis 1, Luke 15:11–32, Genesis 33:1–11 and Genesis 12:1–4 checked against passage text. Returning son reconciles with his father; gift discussion does not make Esau’s welcome conditional on payment.",
+    "Batch 151 adds thirteen drafts across ten previously unrepresented initial outcomes in topics 14–16. Forty-five questions now represent 42 of 61 initial objective entries, not full coverage. One task requires actual drama delivery; one requires a produced poster. No source-implied age, term or school adoption inferred.",
+    "Batch 152: official PDF freshly retrieved with unchanged 2189817-byte checksum. Thirteen written drafts add thirteen represented initial objectives, reaching 58 drafts and 55 of 61 initial objective entries. This does not measure full competency coverage. The service-challenge explanation now addresses favouritism for gifts, distinct from batch 140 logistical difficulties. Repeated obedience, disputed health/value claims, language-name spellings and civic-law evidence are not filled by superficial variants. Six initial objectives remain unrepresented."
+  ],
+  "topics": [
+    {
+      "topicNumber": 1,
+      "topic": "Understanding God",
+      "themeNumber": 1,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t01-po01-v1",
+        "nerdc-crs-jss1-2025-t01-po02-v1",
+        "nerdc-crs-jss1-2025-t01-po03-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-150-001",
+        "ndv-150-002"
+      ],
+      "contentsPrintedPage": 1,
+      "verifiedPrintedPage": 1,
+      "verifiedPdfPage": 13,
+      "focalCompetenceSummary": "Follow divine guidance.",
+      "assessmentModeSummary": "Discussion and presentation.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 2,
+      "topic": "Creation",
+      "themeNumber": 1,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t02-po01-v1",
+        "nerdc-crs-jss1-2025-t02-po02-v1",
+        "nerdc-crs-jss1-2025-t02-po03-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-140-001",
+        "ndv-150-003",
+        "ndv-150-004"
+      ],
+      "contentsPrintedPage": 2,
+      "verifiedPrintedPage": 2,
+      "verifiedPdfPage": 14,
+      "focalCompetenceSummary": "Care for natural resources.",
+      "assessmentModeSummary": "Narrative, song and drawing.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 3,
+      "topic": "Human creativity",
+      "themeNumber": 1,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t03-po01-v1",
+        "nerdc-crs-jss1-2025-t03-po02-v1",
+        "nerdc-crs-jss1-2025-t03-po03-v1",
+        "nerdc-crs-jss1-2025-t03-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-140-002",
+        "ndv-150-005"
+      ],
+      "contentsPrintedPage": 3,
+      "verifiedPrintedPage": 3,
+      "verifiedPdfPage": 15,
+      "focalCompetenceSummary": "Express creative abilities.",
+      "assessmentModeSummary": "Discussion and physical modelling.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 4,
+      "topic": "Disobeying God",
+      "themeNumber": 1,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t04-po01-v1",
+        "nerdc-crs-jss1-2025-t04-po02-v1",
+        "nerdc-crs-jss1-2025-t04-po03-v1",
+        "nerdc-crs-jss1-2025-t04-po04-v1",
+        "nerdc-crs-jss1-2025-t04-po05-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-150-006",
+        "ndv-150-007",
+        "ndv-150-008",
+        "ndv-152-001"
+      ],
+      "focalCompetenceSummary": "Avoid disobedience.",
+      "assessmentModeSummary": "Discussion and reflective writing.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme",
+      "contentsPrintedPage": 4,
+      "verifiedPrintedPage": 4,
+      "verifiedPdfPage": 16
+    },
+    {
+      "topicNumber": 5,
+      "topic": "Restoring relationships",
+      "themeNumber": 1,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t05-po01-v1",
+        "nerdc-crs-jss1-2025-t05-po02-v1",
+        "nerdc-crs-jss1-2025-t05-po03-v1",
+        "nerdc-crs-jss1-2025-t05-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-140-008",
+        "ndv-150-009",
+        "ndv-150-010",
+        "ndv-150-011"
+      ],
+      "focalCompetenceSummary": "Acknowledge wrongdoing honestly.",
+      "assessmentModeSummary": "Discussion and role-play.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme",
+      "contentsPrintedPage": 5,
+      "verifiedPrintedPage": 5,
+      "verifiedPdfPage": 17
+    },
+    {
+      "topicNumber": 6,
+      "topic": "Family relationships",
+      "themeNumber": 2,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t06-po01-v1",
+        "nerdc-crs-jss1-2025-t06-po02-v1",
+        "nerdc-crs-jss1-2025-t06-po03-v1",
+        "nerdc-crs-jss1-2025-t06-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-140-003",
+        "ndv-140-004",
+        "ndv-150-012",
+        "ndv-150-013"
+      ],
+      "focalCompetenceSummary": "Support family members.",
+      "assessmentModeSummary": "Discussion and family-tree drawing.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme",
+      "contentsPrintedPage": 6,
+      "verifiedPrintedPage": 6,
+      "verifiedPdfPage": 18
+    },
+    {
+      "topicNumber": 7,
+      "topic": "School relationships",
+      "themeNumber": 2,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t07-po01-v1",
+        "nerdc-crs-jss1-2025-t07-po02-v1",
+        "nerdc-crs-jss1-2025-t07-po03-v1",
+        "nerdc-crs-jss1-2025-t07-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-140-005",
+        "ndv-150-014",
+        "ndv-150-015",
+        "ndv-150-016"
+      ],
+      "focalCompetenceSummary": "Cooperate at school.",
+      "assessmentModeSummary": "Discussion and friendship evaluation.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme",
+      "contentsPrintedPage": 7,
+      "verifiedPrintedPage": 7,
+      "verifiedPdfPage": 19
+    },
+    {
+      "topicNumber": 8,
+      "topic": "Community and church relationships",
+      "themeNumber": 2,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t08-po01-v1",
+        "nerdc-crs-jss1-2025-t08-po02-v1",
+        "nerdc-crs-jss1-2025-t08-po03-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-140-006",
+        "ndv-150-017",
+        "ndv-150-018"
+      ],
+      "focalCompetenceSummary": "Participate in community service.",
+      "assessmentModeSummary": "Community and church participation.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme",
+      "contentsPrintedPage": 8,
+      "verifiedPrintedPage": 8,
+      "verifiedPdfPage": 20
+    },
+    {
+      "topicNumber": 9,
+      "topic": "Relating to God",
+      "themeNumber": 2,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t09-po01-v1",
+        "nerdc-crs-jss1-2025-t09-po02-v1",
+        "nerdc-crs-jss1-2025-t09-po03-v1",
+        "nerdc-crs-jss1-2025-t09-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-150-019",
+        "ndv-150-020",
+        "ndv-152-002",
+        "ndv-152-003"
+      ],
+      "focalCompetenceSummary": "Trust and obey God.",
+      "assessmentModeSummary": "Discussion and worship performance.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme",
+      "contentsPrintedPage": 9,
+      "verifiedPrintedPage": 9,
+      "verifiedPdfPage": 21
+    },
+    {
+      "topicNumber": 10,
+      "topic": "Responding with obedience",
+      "themeNumber": 3,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t10-po01-v1",
+        "nerdc-crs-jss1-2025-t10-po02-v1",
+        "nerdc-crs-jss1-2025-t10-po03-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-150-021",
+        "ndv-152-004"
+      ],
+      "contentsPrintedPage": 10,
+      "verifiedPrintedPage": 10,
+      "verifiedPdfPage": 22,
+      "focalCompetenceSummary": "Practise Christian obedience.",
+      "assessmentModeSummary": "Narrative and discussion.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 11,
+      "topic": "Responding to freedom",
+      "themeNumber": 3,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t11-po01-v1",
+        "nerdc-crs-jss1-2025-t11-po02-v1",
+        "nerdc-crs-jss1-2025-t11-po03-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-150-022",
+        "ndv-152-005",
+        "ndv-152-006"
+      ],
+      "contentsPrintedPage": 11,
+      "verifiedPrintedPage": 12,
+      "verifiedPdfPage": 24,
+      "focalCompetenceSummary": "Express faith with courage.",
+      "assessmentModeSummary": "Narrative and discussion.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 12,
+      "topic": "Responding through service",
+      "themeNumber": 3,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t12-po01-v1",
+        "nerdc-crs-jss1-2025-t12-po02-v1",
+        "nerdc-crs-jss1-2025-t12-po03-v1",
+        "nerdc-crs-jss1-2025-t12-po04-v1",
+        "nerdc-crs-jss1-2025-t12-po05-v1",
+        "nerdc-crs-jss1-2025-t12-po06-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-140-007",
+        "ndv-150-023",
+        "ndv-152-007",
+        "ndv-152-008",
+        "ndv-152-009",
+        "ndv-152-010"
+      ],
+      "contentsPrintedPage": 12,
+      "verifiedPrintedPage": 13,
+      "verifiedPdfPage": 25,
+      "focalCompetenceSummary": "Volunteer in everyday settings.",
+      "assessmentModeSummary": "Comparison and applied service.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 13,
+      "topic": "Responding with repentance",
+      "themeNumber": 3,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t13-po01-v1",
+        "nerdc-crs-jss1-2025-t13-po02-v1",
+        "nerdc-crs-jss1-2025-t13-po03-v1",
+        "nerdc-crs-jss1-2025-t13-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-150-024",
+        "ndv-152-011",
+        "ndv-152-012",
+        "ndv-152-013"
+      ],
+      "contentsPrintedPage": 13,
+      "verifiedPrintedPage": 14,
+      "verifiedPdfPage": 26,
+      "focalCompetenceSummary": "Honour God through conduct.",
+      "assessmentModeSummary": "Comparison and interpretation.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 14,
+      "topic": "Jesus' birth",
+      "themeNumber": 4,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t14-po01-v1",
+        "nerdc-crs-jss1-2025-t14-po02-v1",
+        "nerdc-crs-jss1-2025-t14-po03-v1",
+        "nerdc-crs-jss1-2025-t14-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-151-001",
+        "ndv-151-002",
+        "ndv-151-003",
+        "ndv-151-004",
+        "ndv-151-005"
+      ],
+      "contentsPrintedPage": 14,
+      "verifiedPrintedPage": 15,
+      "verifiedPdfPage": 27,
+      "focalCompetenceSummary": "Learn from Jesus.",
+      "assessmentModeSummary": "Narrative and values discussion.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 15,
+      "topic": "Jesus' temple presentation",
+      "themeNumber": 4,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t15-po01-v1",
+        "nerdc-crs-jss1-2025-t15-po02-v1",
+        "nerdc-crs-jss1-2025-t15-po03-v1",
+        "nerdc-crs-jss1-2025-t15-po04-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-151-006",
+        "ndv-151-007",
+        "ndv-151-008",
+        "ndv-151-009",
+        "ndv-151-010"
+      ],
+      "contentsPrintedPage": 15,
+      "verifiedPrintedPage": 16,
+      "verifiedPdfPage": 28,
+      "focalCompetenceSummary": "Recognise Christian messianic teaching.",
+      "assessmentModeSummary": "Narrative and interpretation.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    },
+    {
+      "topicNumber": 16,
+      "topic": "Jesus' family life",
+      "themeNumber": 4,
+      "sourceLocatorStatus": "direct_pdf_page_verified",
+      "objectiveIds": [
+        "nerdc-crs-jss1-2025-t16-po01-v1",
+        "nerdc-crs-jss1-2025-t16-po02-v1",
+        "nerdc-crs-jss1-2025-t16-po03-v1"
+      ],
+      "mappingStatus": "initial_performance_objectives_mapped",
+      "draftQuestionIds": [
+        "ndv-151-011",
+        "ndv-151-012",
+        "ndv-151-013"
+      ],
+      "contentsPrintedPage": 16,
+      "verifiedPrintedPage": 17,
+      "verifiedPdfPage": 29,
+      "focalCompetenceSummary": "Respect parents and siblings.",
+      "assessmentModeSummary": "Discussion and practical examples.",
+      "assessmentSummaryStatus": "partial_author_summary_not_official_marking_scheme"
+    }
+  ],
+  "lastCheckedOn": "2026-11-08",
+  "sourceSha256": "6c465aa9d01935c6956ac897fd91066aa112a6e94b9e926e9e6c3a91b2995f2b",
+  "sourceBytes": 2189817,
+  "sourcePdfPages": 30,
+  "mappedTopicCount": 16,
+  "initialObjectiveCount": 61,
+  "sourceIssues": [
+    {
+      "pdfPages": [
+        22,
+        23
+      ],
+      "printedPages": [
+        10,
+        11
+      ],
+      "issue": "Repeated obedience table; source table text repeats while footer changes.",
+      "treatment": "Map topic 10 once; do not create a seventeenth topic. Use verified page locators for subsequent topics."
+    },
+    {
+      "pdfPages": [
+        16
+      ],
+      "issue": "Performance objective 2 classifies disobedience, while evaluation item 2 refers to obedience.",
+      "treatment": "Keep source-specific objective mapping and flag evaluation discrepancy for academic review."
+    },
+    {
+      "pdfPages": [
+        17
+      ],
+      "issue": "Content cell describes the returning son reconciling with his son.",
+      "treatment": "Flag apparent wording error; verify Luke 15 before drafting."
+    },
+    {
+      "pdfPages": [
+        15
+      ],
+      "issue": "Marriage/health causal claim requires specialist verification.",
+      "treatment": "Not adopted as factual teaching content."
+    },
+    {
+      "pdfPages": [
+        25
+      ],
+      "issue": "Service objectives 3 and 4 address the same challenges at different response demands.",
+      "treatment": "Preserve both source ordinals; do not treat them as two unrelated content objectives or inflate novelty."
+    },
+    {
+      "pdfPages": [
+        29
+      ],
+      "issue": "Matthew reference printed as 12:4, 6–50; Ephesians reference printed as 6.1:3.",
+      "treatment": "Matthew 12:46–50 checked directly as an author-proposed repair for family teaching; retain original malformed reference and pending academic adjudication. Ephesians not used in batch 151."
+    },
+    {
+      "pdfPages": [
+        28
+      ],
+      "issue": "Source labels Anna’s message a prophecy; Luke 2:38 records thanksgiving and speaking about Jesus but no full direct speech.",
+      "treatment": "Assess the reported message and redemption audience without inventing an exact quotation."
+    },
+    {
+      "pdfPages": [
+        27
+      ],
+      "issue": "Unqualified health/causal guarantees attached to premarital virginity.",
+      "treatment": "No question added against t14-po04. Do not teach these guarantees as medical fact; specialist reconciliation remains open."
+    },
+    {
+      "pdfPages": [
+        26
+      ],
+      "issue": "John the Baptist content lists Matthew 1:1–12, a genealogy passage, alongside Luke 3:1–14.",
+      "treatment": "Use the directly verified Luke 3:7–14 for the task; retain the Matthew mismatch for academic adjudication rather than silently asserting a corrected official reference."
+    }
+  ],
+  "performanceObjectiveMappingComplete": true,
+  "lastRecheckedOn": "2026-11-08",
+  "lastRecheckSha256": "6c465aa9d01935c6956ac897fd91066aa112a6e94b9e926e9e6c3a91b2995f2b"
+}

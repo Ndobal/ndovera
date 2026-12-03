@@ -1,30 +1,31 @@
 exam,subject,level,qualificationCode,target,raw,validDrafts,reviewed,remaining,mappedObjectives,representedObjectives,coverage,scopeStatus
-BECE,Arabic Language,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Basic Science and Technology,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Business Studies,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Christian Religious Studies,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Cultural and Creative Arts,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,English Studies,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,French Language,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Hausa (L1),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
+BECE,Arabic Language,JSS 3,,1000,8,8,0,992,2,2,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Basic Science and Technology,JSS 3,,1000,11,11,0,989,11,11,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Business Studies,JSS 3,,1000,12,12,0,988,12,12,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Christian Religious Studies,JSS 3,,1000,12,12,0,988,3,3,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Cultural and Creative Arts,JSS 3,,1000,12,12,0,988,12,12,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,English Studies,JSS 3,,1000,12,12,0,988,12,12,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,French Language,JSS 3,,1000,12,12,0,988,4,4,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Hausa (L1),JSS 3,,1000,8,8,0,992,2,2,partial_objective_register,official_2026_formats_provisional_historical_topics
 BECE,Hausa (L2),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,History,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Igbo (L1),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Igbo (L2),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Islamic Studies,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
+BECE,History,JSS 3,,1000,12,12,0,988,12,12,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Igbo (L1),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_formats_historical_reference_route_assignment_unresolved
+BECE,Igbo (L2),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_formats_historical_reference_route_assignment_unresolved
+BECE,Islamic Studies,JSS 3,,1000,10,10,0,990,3,3,partial_objective_register,official_2026_formats_provisional_historical_topics
 BECE,Mathematics,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,National Values Education,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Pre-Vocational Studies,JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-BECE,Yoruba (L1),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
+BECE,National Values Education,JSS 3,,1000,12,12,0,988,4,4,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Pre-Vocational Studies,JSS 3,,1000,24,24,0,976,8,8,partial_objective_register,official_2026_formats_provisional_historical_topics
+BECE,Yoruba (L1),JSS 3,,1000,8,8,0,992,2,2,partial_objective_register,official_2026_formats_provisional_historical_topics
 BECE,Yoruba (L2),JSS 3,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_timetable_subject_and_formats_verified_objectives_missing
-IELTS,Listening,,,1000,0,0,0,1000,0,0,specification_unresolved,official_skill_structure_seen_version_or_variant_mapping_pending
-IELTS,Reading,,,1000,68,62,0,938,10,10,partial_objective_register,academic_and_general_training_formats_verified_partial_coverage
-IELTS,Speaking,,,1000,4,4,0,996,1,1,partial_objective_register,official_skill_structure_seen_version_or_variant_mapping_pending
-IELTS,Writing,,,1000,9,6,0,994,3,3,partial_objective_register,official_skill_structure_seen_version_or_variant_mapping_pending
-IGCSE,Biology,,0610,1000,54,50,0,950,10,10,partial_objective_register,selected_qualification_code_current_source_retrieved
-IGCSE,Chemistry,,0620,1000,52,50,0,950,9,9,partial_objective_register,selected_qualification_code_current_source_retrieved
+IELTS,Listening,,,1000,40,40,0,960,36,36,partial_objective_register,official_part_1_format_mapped_live_delivery
+IELTS,Reading,,,1000,126,120,0,880,22,22,partial_objective_register,academic_and_general_training_formats_verified_partial_coverage
+IELTS,Speaking,,,1000,34,34,0,966,6,6,partial_objective_register,official_skill_structure_seen_version_or_variant_mapping_pending
+IELTS,Writing,,,1000,21,18,0,982,15,15,partial_objective_register,official_skill_structure_seen_version_or_variant_mapping_pending
+IGCSE,Biology,,0610,1000,78,74,0,926,16,16,partial_objective_register,selected_qualification_code_current_source_retrieved
+IGCSE,Chemistry,,0620,1000,93,91,0,909,32,32,partial_objective_register,selected_qualification_code_current_source_retrieved
+IGCSE,Economics,,0455,1000,89,89,0,911,44,44,partial_objective_register,official_2026_and_2027_2029_syllabuses_partial_objective_register
 IGCSE,Mathematics,,,1000,26,12,0,988,3,3,partial_objective_register,observed_only_specification_unresolved
-IGCSE,Physics,,,1000,11,10,0,990,3,3,partial_objective_register,observed_only_specification_unresolved
+IGCSE,Physics,,0625,1000,78,77,0,923,52,52,partial_objective_register,selected_qualification_code_current_source_retrieved
 JAMB,Agricultural Science,,,1000,25,25,0,975,8,7,partial_objective_register,candidate_from_supplied_compilation
 JAMB,Arabic,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 JAMB,Biology,,,1000,38,20,0,980,8,8,partial_objective_register,candidate_from_supplied_compilation
@@ -51,43 +52,76 @@ JAMB,Physics,,,1000,18,15,0,985,8,8,partial_objective_register,candidate_from_su
 JAMB,Use of English,,,1000,28,25,0,975,6,5,partial_objective_register,candidate_from_supplied_compilation
 JAMB,Yoruba,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 NCEE,Basic Science,,,1000,3,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
-NCEE,Basic Science and Technology,,,1000,25,25,0,975,4,4,partial_objective_register,official_2026_paper_components_topic_specification_pending
-NCEE,English Studies,,,1000,28,25,0,975,2,2,partial_objective_register,official_2026_paper_components_topic_specification_pending
+NCEE,Basic Science and Technology,,,1000,53,53,0,947,11,11,partial_objective_register,official_2026_paper_components_topic_specification_pending
+NCEE,English Studies,,,1000,76,73,0,927,12,12,partial_objective_register,official_2026_paper_components_topic_specification_pending
 NCEE,Mathematics,,,1000,35,20,0,980,4,4,partial_objective_register,official_2026_component_with_provisional_primary_six_reference
-NCEE,National Values Education,,,1000,12,12,0,988,3,3,partial_objective_register,official_2026_component_with_provisional_primary_six_reference
+NCEE,National Values Education,,,1000,48,48,0,952,10,10,partial_objective_register,official_2026_component_with_provisional_primary_six_reference
 NCEE,Quantitative Reasoning,,,1000,5,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
-NCEE,Quantitative and Vocational Aptitude,,,1000,12,12,0,988,2,2,partial_objective_register,official_2026_component_with_provisional_primary_six_reference
-NCEE,Verbal Aptitude,,,1000,12,12,0,988,2,2,partial_objective_register,official_2026_component_with_provisional_primary_six_reference
+NCEE,Quantitative and Vocational Aptitude,,,1000,56,56,0,944,9,9,partial_objective_register,official_2026_component_with_provisional_primary_six_reference
+NCEE,Verbal Aptitude,,,1000,48,48,0,952,3,3,partial_objective_register,official_2026_component_with_provisional_primary_six_reference
 NCEE,Verbal Reasoning,,,1000,3,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
-NECO,Agricultural Science,,,1000,3,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
-NECO,Biology,,,1000,2,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
-NECO,Chemistry,,,1000,4,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
-NECO,Civic Education,,,1000,2,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
-NECO,Commerce,,,1000,2,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
+NECO,Agricultural Science,,,1000,15,12,0,988,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Arabic,,,1000,8,8,0,992,4,4,partial_objective_register,official_2026_internal_formats_provisional_composition_objectives
+NECO,Beauty and Cosmetology,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Biology,,,1000,14,12,0,988,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Catering Craft,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Chemistry,,,1000,16,12,0,988,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Christian Religious Studies,,,1000,16,16,0,984,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Civic Education,,,1000,24,22,0,978,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Commerce,,,1000,24,22,0,978,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Computer Hardware and GSM Repairs,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Computer Studies,,,1000,16,16,0,984,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
 NECO,Economics,,,1000,21,20,0,980,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
-NECO,English Language,,,1000,1,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
+NECO,English Language,,,1000,25,24,0,976,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Fashion Design and Garment Making,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
 NECO,Financial Accounting,,,1000,21,20,0,980,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
-NECO,Geography,,,1000,1,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
-NECO,Government,,,1000,1,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
-NECO,Mathematics,,,1000,14,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
-NECO,Physics,,,1000,3,0,0,1000,0,0,specification_unresolved,official_2026_internal_paper_formats_verified_objectives_missing
+NECO,Foods and Nutrition,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,French,,,1000,10,10,0,990,4,4,partial_objective_register,official_2026_internal_formats_provisional_written_objectives
+NECO,Further Mathematics,,,1000,8,8,0,992,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Geography,,,1000,19,18,0,982,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Government,,,1000,23,22,0,978,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Hausa,,,1000,10,10,0,990,2,2,partial_objective_register,official_2026_internal_formats_provisional_composition_objectives
+NECO,Health Education,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Home Management,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Igbo,,,1000,8,8,0,992,4,4,partial_objective_register,official_2026_internal_formats_provisional_composition_objectives
+NECO,Islamic Studies,,,1000,14,14,0,986,3,3,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Literature in English,,,1000,0,0,0,1000,0,0,specification_unresolved,official_2026_internal_format_objectives_unresolved
+NECO,Livestock Farming,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Marketing,,,1000,27,27,0,973,3,3,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Mathematics,,,1000,56,42,0,958,6,6,partial_objective_register,official_2026_internal_paper_formats_verified_objectives_missing
+NECO,Music,,,1000,12,12,0,988,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Nigerian History,,,1000,16,16,0,984,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Physical Education,,,1000,14,14,0,986,4,4,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Physics,,,1000,15,12,0,988,2,2,partial_objective_register,official_2026_internal_format_provisional_cross_board_topic_reference
+NECO,Technical Drawing,,,1000,16,16,0,984,7,7,partial_objective_register,official_internal_formats_provisional_cross_board_topics
+NECO,Visual Arts,,,1000,16,16,0,984,7,7,partial_objective_register,official_internal_formats_provisional_cross_board_topics
+NECO,Yoruba,,,1000,8,8,0,992,4,4,partial_objective_register,official_2026_internal_formats_provisional_composition_objectives
+NERDC,Basic Digital Literacy,Primary 4,,1000,168,168,0,832,80,80,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Basic Science,JSS 2,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Basic Science,Nursery,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Basic Science,Primary,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Basic Science,Primary 2,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Basic Science,Primary 5,,1000,2,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Basic Technology,JSS 2,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Business Studies,JSS 1,,1000,194,194,0,806,194,194,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Chemistry,SS 2,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Christian Religious Studies,JSS 1,,1000,58,58,0,942,61,55,partial_objective_register,revised_2025_exact_class_national_rollout_evidenced_partial_mapping
+NERDC,Christian Religious Studies,Primary 4,,1000,56,56,0,944,41,41,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Computer Studies,JSS,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Cultural and Creative Arts,JSS 1,,1000,123,123,0,877,119,119,partial_objective_register,revised_2025_exact_class_national_rollout_evidenced_partial_mapping
+NERDC,Digital Technologies,JSS 1,,1000,144,144,0,856,144,144,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Economics,SS 1,,1000,2,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,English,Primary,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
-NERDC,English Studies,JSS 1,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,English Studies,JSS 1,,1000,56,55,0,945,36,36,partial_objective_register,revised_2025_exact_class_national_rollout_evidenced_partial_mapping
 NERDC,English Studies,Primary 3,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
-NERDC,English Studies,Primary 4,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,English Studies,Primary 4,,1000,111,110,0,890,57,57,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Financial Accounting,SS,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Igbo Language,Primary 4,,1000,99,99,0,901,53,53,partial_objective_register,official_revised_exact_class_source_partial_draft_mapping_pending_review
+NERDC,Intermediate Science,JSS 1,,1000,124,124,0,876,124,124,partial_objective_register,official_revised_exact_class_partial_mapping
+NERDC,Islamic Studies,Primary 4,,1000,46,46,0,954,27,27,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Literacy,Nursery,,1000,3,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Mathematics,JSS,,1000,2,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
-NERDC,Mathematics,JSS 1,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Mathematics,JSS 1,,1000,106,105,0,895,105,105,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Mathematics,JSS 2,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Mathematics,JSS 3,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Mathematics,Primary,,1000,2,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
@@ -96,8 +130,14 @@ NERDC,Mathematics,Primary 2,,1000,1,0,0,1000,0,0,specification_unresolved,observ
 NERDC,Mathematics,Primary 3,,1000,20,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Mathematics,Primary 4,,1000,11,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
 NERDC,Mathematics,Primary 6,,1000,2,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Nigerian History,JSS 1,,1000,46,46,0,954,28,28,partial_objective_register,revised_2025_exact_class_national_rollout_evidenced_partial_mapping
 NERDC,Numeracy,Nursery,,1000,3,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Physical and Health Education,JSS 1,,1000,51,51,0,949,51,51,partial_objective_register,official_revised_exact_class_partial_mapping
+NERDC,Physical and Health Education,Primary 4,,1000,53,53,0,947,19,19,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,Physics,SS 3,,1000,1,0,0,1000,0,0,specification_unresolved,observed_only_specification_unresolved
+NERDC,Pre-vocational Studies,Primary 4,,1000,109,109,0,891,43,43,partial_objective_register,official_revised_exact_class_partial_mapping
+NERDC,Social and Citizenship Studies,JSS 1,,1000,117,117,0,883,57,57,partial_objective_register,revised_2025_exact_class_national_rollout_evidenced_partial_mapping
+NERDC,Social and Citizenship Studies,Primary 4,,1000,166,166,0,834,77,77,partial_objective_register,official_revised_exact_class_partial_mapping
 NERDC,[subject list unresolved],JSS 1,,,0,0,0,,0,0,specification_unresolved,application_class_supported_curriculum_not_in_repository
 NERDC,[subject list unresolved],JSS 2,,,0,0,0,,0,0,specification_unresolved,application_class_supported_curriculum_not_in_repository
 NERDC,[subject list unresolved],JSS 3,,,0,0,0,,0,0,specification_unresolved,application_class_supported_curriculum_not_in_repository
@@ -115,14 +155,14 @@ NERDC,[subject list unresolved],SS 1,,,0,0,0,,0,0,specification_unresolved,appli
 NERDC,[subject list unresolved],SS 2,,,0,0,0,,0,0,specification_unresolved,application_class_supported_curriculum_not_in_repository
 NERDC,[subject list unresolved],SS 3,,,0,0,0,,0,0,specification_unresolved,application_class_supported_curriculum_not_in_repository
 SAT,Mathematics,,,1000,31,25,0,975,4,4,partial_objective_register,official_current_section_domains_seen
-SAT,Reading and Writing,,,1000,28,25,0,975,4,4,partial_objective_register,official_current_section_domains_seen
-TOEFL,Listening,,,1000,0,0,0,1000,0,0,specification_unresolved,official_skill_structure_seen_version_or_variant_mapping_pending
-TOEFL,Reading,,,1000,27,21,0,979,3,3,partial_objective_register,post_january_2026_ibt_task_families_verified_partial_coverage
-TOEFL,Speaking,,,1000,16,16,0,984,4,4,partial_objective_register,post_january_2026_interview_mapped_listen_and_repeat_audio_pending
-TOEFL,Writing,,,1000,13,10,0,990,3,3,partial_objective_register,official_skill_structure_seen_version_or_variant_mapping_pending
+SAT,Reading and Writing,,,1000,78,75,0,925,16,16,partial_objective_register,official_current_section_domains_seen
+TOEFL,Listening,,,1000,48,48,0,952,48,48,partial_objective_register,post_january_2026_all_four_task_families_initial_live_practice
+TOEFL,Reading,,,1000,94,88,0,912,3,3,partial_objective_register,post_january_2026_ibt_task_families_verified_partial_coverage
+TOEFL,Speaking,,,1000,38,38,0,962,8,8,partial_objective_register,post_january_2026_interview_mapped_listen_and_repeat_audio_pending
+TOEFL,Writing,,,1000,67,64,0,936,3,3,partial_objective_register,official_skill_structure_seen_version_or_variant_mapping_pending
 WAEC,Agricultural Science,,,1000,25,25,0,975,8,7,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Animal Husbandry,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
-WAEC,Arabic,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
+WAEC,Arabic,,,1000,4,4,0,996,4,4,partial_objective_register,official_2026_2030_prescribed_text_source_full_specification_pending
 WAEC,Beauty and Cosmetology,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
 WAEC,Biology,,,1000,23,20,0,980,8,8,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Book Keeping,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
@@ -131,29 +171,32 @@ WAEC,Chemistry,,,1000,21,15,0,985,8,8,partial_objective_register,candidate_from_
 WAEC,Christian Religious Knowledge (CRK),,,1000,25,25,0,975,6,6,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Citizenship and Heritage Studies,,,,0,0,0,,0,0,specification_unresolved,future_2028_not_current_exam_target
 WAEC,Civic Education,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
-WAEC,Commerce,,,1000,25,25,0,975,8,8,partial_objective_register,candidate_from_supplied_compilation
+WAEC,Commerce,,,1000,35,35,0,965,18,18,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Computer Hardware and GSM Repairs,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
 WAEC,Computer Studies,,,1000,25,25,0,975,6,6,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Data Processing,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 WAEC,Digital Technologies,,,,0,0,0,,0,0,specification_unresolved,future_2028_not_current_exam_target
 WAEC,Economics,,,1000,29,25,0,975,11,11,partial_objective_register,candidate_from_supplied_compilation
+WAEC,Edo,,,1000,4,4,0,996,4,4,partial_objective_register,official_2026_2030_prescribed_text_source_full_specification_pending
+WAEC,Efik,,,1000,4,4,0,996,4,4,partial_objective_register,official_2026_2030_prescribed_text_source_full_specification_pending
 WAEC,English Language,,,1000,28,25,0,975,7,7,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Fashion Design and Garment Making,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
 WAEC,Financial Accounting,,,1000,29,25,0,975,8,7,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Food and Nutrition,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 WAEC,French,,,1000,25,25,0,975,4,3,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Further Mathematics,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
-WAEC,Geography,,,1000,27,25,0,975,7,7,partial_objective_register,candidate_from_supplied_compilation
+WAEC,Geography,,,1000,35,33,0,967,8,8,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Government,,,1000,27,25,0,975,7,7,partial_objective_register,candidate_from_supplied_compilation
-WAEC,Hausa,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
+WAEC,Hausa,,,1000,4,4,0,996,4,4,partial_objective_register,official_2026_2030_prescribed_text_source_full_specification_pending
 WAEC,Health Education,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
 WAEC,History,,,1000,25,25,0,975,5,5,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Home Management,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 WAEC,Horticulture and Crop Production,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
-WAEC,Igbo,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
+WAEC,Ibibio,,,1000,3,3,0,997,3,3,partial_objective_register,official_2026_2030_prescribed_text_source_full_specification_pending
+WAEC,Igbo,,,1000,4,4,0,996,4,4,partial_objective_register,official_2026_2030_prescribed_text_source_full_specification_pending
 WAEC,Insurance,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 WAEC,Islamic Religious Knowledge (IRK),,,1000,25,25,0,975,6,6,partial_objective_register,candidate_from_supplied_compilation
-WAEC,Literature in English,,,1000,75,75,0,925,11,10,partial_objective_register,candidate_from_supplied_compilation
+WAEC,Literature in English,,,1000,133,133,0,867,30,29,partial_objective_register,candidate_from_supplied_compilation
 WAEC,Livestock Farming,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
 WAEC,Marketing,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 WAEC,Mathematics,,,1000,769,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
@@ -163,4 +206,4 @@ WAEC,Physics,,,1000,21,15,0,985,8,8,partial_objective_register,candidate_from_su
 WAEC,Solar Photovoltaic Installation and Maintenance,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
 WAEC,Technical Drawing,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
 WAEC,Visual Art,,,1000,0,0,0,1000,0,0,specification_unresolved,official_catalogue_seen_subject_specification_pending
-WAEC,Yoruba,,,1000,0,0,0,1000,0,0,specification_unresolved,candidate_from_supplied_compilation
+WAEC,Yoruba,,,1000,4,4,0,996,4,4,partial_objective_register,official_2026_2030_prescribed_text_source_full_specification_pending

@@ -59,10 +59,21 @@
       "authorAsPrinted": "Pede Hollist",
       "titleAsPrinted": "So the Path Does not Die",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_excerpt_theory_draft",
+      "linkedQuestionIds": [
+        "ndv-067-001",
+        "ndv-067-002",
+        "ndv-067-003",
+        "ndv-067-004",
+        "ndv-067-005",
+        "ndv-067-006",
+        "ndv-067-007",
+        "ndv-067-008"
+      ],
+      "contentSourceId": "waec-literature-hollist-prose-excerpt-2026-2030",
+      "editionStatus": "Narrative Landscape Press edition credited in published excerpt. Whole novel and examination edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-03",
@@ -73,7 +84,8 @@
       "objectiveMappingStatus": "pending",
       "academicReviewStatus": "pending",
       "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "linkedQuestionIds": [],
+      "sourceAccessNote": "Cotton Tree Press links to the official Redemption Road site for a free excerpt. Direct web retrieval timed out on 2026-11-04. Text and edition remain unverified."
     },
     {
       "textId": "waec-lit-2026-04",
@@ -81,12 +93,22 @@
       "authorAsPrinted": "Harper Lee",
       "titleAsPrinted": "To Kill a Mocking Bird",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": [],
-      "bibliographicCheckRequired": true,
-      "note": "Spelling or author initials transcribed as printed in official list; verify bibliographic identity before text-specific authoring."
+      "developmentStatus": "partial_excerpt_theory_draft",
+      "linkedQuestionIds": [
+        "ndv-068-001",
+        "ndv-068-002",
+        "ndv-068-003",
+        "ndv-068-004",
+        "ndv-068-005",
+        "ndv-068-006"
+      ],
+      "bibliographicCheckRequired": false,
+      "note": "WAEC’s printed title is preserved in the inventory. The DBE primary-text extracts identify the work as To Kill a Mockingbird by Harper Lee.",
+      "verifiedTitle": "To Kill a Mockingbird",
+      "contentSourceId": "waec-literature-mockingbird-prose-excerpt-2026-2030",
+      "editionStatus": "Chapter 6 and 9 extracts checked in the DBE paper. Edition equivalence and whole-novel coverage unverified."
     },
     {
       "textId": "waec-lit-2026-05",
@@ -127,12 +149,24 @@
       "authorAsPrinted": "J. D. Priestley",
       "titleAsPrinted": "An Inspector Calls",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": [],
-      "bibliographicCheckRequired": true,
-      "note": "Spelling or author initials transcribed as printed in official list; verify bibliographic identity before text-specific authoring."
+      "developmentStatus": "partial_excerpt_theory_draft",
+      "linkedQuestionIds": [
+        "ndv-069-001",
+        "ndv-069-002",
+        "ndv-069-003",
+        "ndv-069-004",
+        "ndv-069-005",
+        "ndv-069-006",
+        "ndv-069-007",
+        "ndv-069-008"
+      ],
+      "bibliographicCheckRequired": false,
+      "note": "The page-one initials are retained as printed. Pearson identifies the playwright as J. B. Priestley.",
+      "verifiedAuthor": "J. B. Priestley",
+      "contentSourceId": "waec-literature-inspector-drama-extracts-2026-2030",
+      "editionStatus": "Two Pearson-hosted play extracts checked. Full play and examination edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-09",
@@ -151,10 +185,16 @@
       "authorAsPrinted": "Gabriel Okara",
       "titleAsPrinted": "Once Upon a Time",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-064-001",
+        "ndv-064-002",
+        "ndv-064-003"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 2–3); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-11",
@@ -162,10 +202,16 @@
       "authorAsPrinted": "Elizabeth L. A. Kamara",
       "titleAsPrinted": "New Tongue",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-066-001",
+        "ndv-066-002",
+        "ndv-066-003"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 3–4); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-12",
@@ -173,10 +219,16 @@
       "authorAsPrinted": "Wole Soyinka",
       "titleAsPrinted": "Night",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-066-004",
+        "ndv-066-005",
+        "ndv-066-006"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (p. 4); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-13",
@@ -184,10 +236,16 @@
       "authorAsPrinted": "Niyi Osundare",
       "titleAsPrinted": "Not my Business",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-064-004",
+        "ndv-064-005",
+        "ndv-064-006"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 4–5); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-14",
@@ -195,10 +253,16 @@
       "authorAsPrinted": "S.O.H. Afriyie-Vidza",
       "titleAsPrinted": "Hearty Garlands",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-066-007",
+        "ndv-066-008",
+        "ndv-066-009"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 5–6); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-15",
@@ -206,10 +270,16 @@
       "authorAsPrinted": "Syl Cheney-Coker",
       "titleAsPrinted": "The Breast of The Sea",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-066-010",
+        "ndv-066-011",
+        "ndv-066-012"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (p. 6); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-16",
@@ -217,10 +287,17 @@
       "authorAsPrinted": "Lord Byron",
       "titleAsPrinted": "She Walks in Beauty",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-064-007",
+        "ndv-064-008",
+        "ndv-064-009"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (p. 7); commercial edition equivalence unverified.",
+      "editionCrossCheck": "Hebrew Melodies (1815) transcription, https://en.wikisource.org/wiki/Hebrew_Melodies_(Byron,_1815)/She_walks_in_beauty"
     },
     {
       "textId": "waec-lit-2026-17",
@@ -228,10 +305,17 @@
       "authorAsPrinted": "Geoffrey Chaucer",
       "titleAsPrinted": "The Nun’s Priest’s Tale (shortened)",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-065-001",
+        "ndv-065-002",
+        "ndv-065-003"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 7–8); commercial edition equivalence unverified.",
+      "note": "Questions use only the opening selection printed on pp. 7–8, ending with the narrator’s account of speaking and singing animals. Later events in the full tale are outside this mapping. The translator is not credited in the consulted selection."
     },
     {
       "textId": "waec-lit-2026-18",
@@ -239,10 +323,16 @@
       "authorAsPrinted": "Seamus Heaney",
       "titleAsPrinted": "Digging",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-065-004",
+        "ndv-065-005",
+        "ndv-065-006"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (p. 9); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-19",
@@ -250,10 +340,16 @@
       "authorAsPrinted": "Maya Angelou",
       "titleAsPrinted": "Still I Rise",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-065-007",
+        "ndv-065-008",
+        "ndv-065-009"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 9–10); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-20",
@@ -261,10 +357,16 @@
       "authorAsPrinted": "Fleur Adcock",
       "titleAsPrinted": "The Telephone Call",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": []
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-065-010",
+        "ndv-065-011",
+        "ndv-065-012"
+      ],
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 11–12); commercial edition equivalence unverified."
     },
     {
       "textId": "waec-lit-2026-21",
@@ -272,12 +374,20 @@
       "authorAsPrinted": "Wilfred Wilson Gipson",
       "titleAsPrinted": "The Stone",
       "sourcePage": 1,
-      "objectiveMappingStatus": "pending",
+      "objectiveMappingStatus": "author_proposed_pending_academic_review",
       "academicReviewStatus": "pending",
-      "developmentStatus": "not_started",
-      "linkedQuestionIds": [],
-      "bibliographicCheckRequired": true,
-      "note": "Spelling or author initials transcribed as printed in official list; verify bibliographic identity before text-specific authoring."
+      "developmentStatus": "partial_theory_objectives_draft",
+      "linkedQuestionIds": [
+        "ndv-064-010",
+        "ndv-064-011",
+        "ndv-064-012"
+      ],
+      "bibliographicCheckRequired": false,
+      "note": "The page-one spelling is preserved. The heading on page 12 and the 1912 Fires title page support the corrected bibliographic name.",
+      "contentSourceId": "waec-literature-prescribed-poetry-theory-2026-2030",
+      "editionStatus": "Version in official prescribed-text PDF checked (pp. 12–14); commercial edition equivalence unverified.",
+      "editionCrossCheck": "Fires, Book I (1912), Project Gutenberg eBook 42677, https://www.gutenberg.org/ebooks/42677",
+      "verifiedAuthor": "Wilfrid Wilson Gibson"
     }
   ]
 }
