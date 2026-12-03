@@ -114,9 +114,33 @@ export async function getAssignments(classId) {
   return requestJson(`/api/classrooms/${classId}/assignments`, { headers: getAuthHeaders() });
 }
 
-export async function createAssignment(classId, payload) {
-  const res = await apiFetch(`/api/classrooms/${classId}/assignments`, { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(payload) });
+async function postAssignment(classId, body) {
+  const res = await apiFetch(`/api/classrooms/${classId}/assignments`, { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(body) });
+  if (isServerUnavailable(res.status) || res.status >= 500) throw Object.assign(new Error('Ndovera is very busy right now.'), { status: res.status });
   return readJsonResponse(res);
+}
+
+// Sent from the outbox when Ndovera is back. The request id makes a repeat harmless (the server
+// returns the assignment it already made).
+registerSender('assignment-create', async ({ classId, body }) => {
+  const result = await postAssignment(classId, body);
+  if (result && result.success === false) throw Object.assign(new Error(result.message || 'Ndovera could not accept this assignment.'), { status: 422 });
+  return result;
+});
+
+/**
+ * Create an assignment. When Ndovera cannot be reached — no network, or the server or its
+ * database is down — it is kept on this device and posted by itself when Ndovera is back.
+ */
+export async function createAssignment(classId, payload) {
+  const body = { ...payload, clientRequestId: payload?.clientRequestId || `asg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}` };
+  try {
+    return await postAssignment(classId, body);
+  } catch (error) {
+    if (!isRetryable(error)) throw error;
+    await enqueue('assignment-create', { classId, body }, { label: `Assignment: ${body.title || 'new'}` });
+    return { success: true, queued: true, message: 'Ndovera cannot be reached right now, so this assignment is saved on this device. It is posted by itself when Ndovera is back.' };
+  }
 }
 
 export async function updateAssignment(classId, assignmentId, payload) {

@@ -29,7 +29,7 @@ test('repeated rows and same names are left out before upload, and bad parent em
   expect(rows[6].skip).toBe(true);
   expect(rows[6].problems[0]).toMatch(/same name as row 7/);
   expect(rows[2].skip).toBe(false);
-  expect(rows[2].problems[0]).toMatch(/not an email/);
+  expect(rows[2].problems[0]).toMatch(/not an email — skipped; the parent signs in with their phone/);
   expect(nameKey('ENEOJO SAMUEL')).toBe(nameKey('Eneojo  Samuel'));
   expect(nameKey('Prince-Amber Samuel')).toBe(nameKey('Prince Amber Samuel'));
 });

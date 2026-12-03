@@ -92,10 +92,14 @@ test('a sheet goes in one person per request, inside the 50-query limit, with cl
   // One parent for both children.
   const parent = db.db.prepare(`SELECT id FROM users WHERE email = 'olayinkasam28@p.test'`).get()
   assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM parent_student_links WHERE parent_id = ?').get(parent.id).n, 2)
-  // "Wuba bakassi" is not an email: the child is added, the parent is not.
+  // "Wuba bakassi" is not an email: it is skipped, and the parent is made to sign in with the phone.
   assert.ok(settingsOf('arome.gabriel@cotters.test').classId)
   assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM users WHERE lower(email) = 'wuba bakassi'`).get().n, 0)
-  assert.ok(job.errors.some(entry => /not an email address/.test(entry.error)))
+  const phoneParent = db.db.prepare(`SELECT p.user_id FROM login_phones p WHERE p.phone = '2349136659155'`).get()
+  assert.ok(phoneParent, 'the parent signs in with 09136659155')
+  const arome = db.db.prepare(`SELECT id FROM users WHERE email = 'arome.gabriel@cotters.test'`).get()
+  assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM parent_student_links WHERE parent_id = ? AND student_id = ?').get(phoneParent.user_id, arome.id).n, 1)
+  assert.ok(job.errors.some(entry => entry.warning && /skipped — the parent signs in with/.test(entry.error)))
   // "Eneojo  Samuel" is "ENEOJO SAMUEL" with other capitals and spacing: refused.
   assert.ok(job.errors.some(entry => entry.email === 'eneojo2@cotters.test' && /already has this name/.test(entry.error)))
   // "Nurse" is not one of the school's classes: the student is not added without a class.
@@ -109,6 +113,24 @@ test('a sheet goes in one person per request, inside the 50-query limit, with cl
   assert.deepEqual([second.status, second.failed], ['done', 0], JSON.stringify(second))
   assert.equal(JSON.parse(db.db.prepare(`SELECT payload FROM settings WHERE studentId = 'zion.uyigue@cotters.test'`).get().payload).classId, 'n2')
   assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM parent_student_links l JOIN users u ON u.id = l.parent_id WHERE u.email = 'osa@p.test'`).get().n, 1)
+})
+
+test('a parent with no email signs in by phone, and a brother or sister finds the same parent by that phone', async () => {
+  const { db, call } = await setup()
+  const sent = await call('POST', '/api/people/bulk-upload', { rows: [
+    ROW('Leo George', 'leo.george@cotters.test', 'Grade 2', { name: 'Tari George', phone: '08077820316 / 07031134277', email: '' }),
+    ROW('Mildred George', 'mildred.george@cotters.test', 'Grade 5', { name: 'Tari George', phone: '0807 782 0316', email: 'not-an-email' }),
+    ROW('Sunday Jethro', 'sunday.jethro@cotters.test', 'Nursery 2', { name: 'Danlami Sunday', phone: 'none', email: 'Nill' }),
+  ] })
+  let job
+  for (let step = 0; step < 10 && job?.status !== 'done'; step += 1) job = (await call('POST', `/api/people/bulk-jobs/${sent.body.jobId}/step`)).body.job
+  assert.deepEqual([job.status, job.created, job.failed], ['done', 3, 0], JSON.stringify(job))
+  const holder = db.db.prepare(`SELECT user_id FROM login_phones WHERE phone = '2348077820316'`).get()
+  assert.ok(holder)
+  assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM parent_student_links WHERE parent_id = ?').get(holder.user_id).n, 2, 'one parent for both children')
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'parent' AND name = 'Tari George'`).get().n, 1)
+  // No email and no phone that works: the student is in, the parent is not, and the reason is given.
+  assert.ok(job.errors.some(entry => entry.email === 'sunday.jethro@cotters.test' && /no email address or phone number that works/.test(entry.error)))
 })
 
 test('adding one person refuses a name another person in the school already has, however it is written', async () => {

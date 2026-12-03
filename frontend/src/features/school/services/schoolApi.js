@@ -2,7 +2,7 @@ import { getApiUrl } from '../../../config/apiBase';
 import { shrinkForUpload } from '../../../shared/images/shrinkImage';
 import { getStoredAuth, clearStoredAuth, getSignedOutRedirectPath, rememberTenantSiteUrl, syncRefreshedToken, buildSelectedRoleHeader } from '../../auth/services/authApi';
 import { storeTenantPwaInfo } from '../../../shared/hooks/useTenantPwaManifest';
-import { registerSender } from '../../../shared/offline/outbox';
+import { enqueue, isRetryable, registerSender } from '../../../shared/offline/outbox';
 
 const API_RESPONSE_CACHE_PREFIX = 'ndovera:api-cache:';
 const API_RESPONSE_CACHE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -469,7 +469,19 @@ export const getStudentAttendance = (dateOrFilters, classId) => {
   const query = params.toString();
   return req(`/api/school/student-attendance${query ? `?${query}` : ''}`);
 };
-export const markStudentAttendance = (data) => req('/api/school/student-attendance', { method: 'POST', body: data });
+const postStudentAttendance = (data) => req('/api/school/student-attendance', { method: 'POST', body: data });
+// The register marks the same student and day once (a repeat overwrites), so a queued mark is safe to send again.
+registerSender('student-attendance', data => postStudentAttendance(data));
+/** Mark the class register. When Ndovera cannot be reached, the marks are kept on this device and sent when it is back. */
+export const markStudentAttendance = async (data) => {
+  try {
+    return await postStudentAttendance(data);
+  } catch (error) {
+    if (!isRetryable(error)) throw error;
+    await enqueue('student-attendance', data, { label: 'Class register' });
+    return { success: true, queued: true, message: 'Ndovera cannot be reached right now, so the register is saved on this device and sent by itself when Ndovera is back.' };
+  }
+};
 export const getAttendanceMonthlyReport = (params = {}) => req(`/api/school/attendance/monthly-report${buildQuery(params)}`);
 export const runAttendanceAI = (payload = {}) => req('/api/school/attendance/ai-analysis', { method: 'POST', body: payload });
 

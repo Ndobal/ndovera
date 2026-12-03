@@ -49,7 +49,13 @@ export function parseCsv(text) {
     else if (name && seenName.has(name)) problems.push(`same name as row ${seenName.get(name)} — left out; give each person a different name`);
     if (email && !seenEmail.has(email)) seenEmail.set(email, index + 2);
     if (name && !seenName.has(name)) seenName.set(name, index + 2);
-    if (row.parentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.parentEmail)) problems.push(`parent email "${row.parentEmail}" is not an email — the parent will not be added`);
+    // Parents sign in by phone too: a bad email is skipped and the phone used instead.
+    const hasPhone = String(row.parentPhone || '').replace(/\D/g, '').length >= 10;
+    if (row.parentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.parentEmail)) {
+      problems.push(hasPhone
+        ? `parent email "${row.parentEmail}" is not an email — skipped; the parent signs in with their phone`
+        : `parent email "${row.parentEmail}" is not an email and there is no phone — the student is added, the parent is not`);
+    }
     return { ...row, line: index + 2, problems, skip: problems.some(problem => problem.endsWith('left out') || problem.includes('left out;')) };
   }).filter(row => row.name || row.email);
 }

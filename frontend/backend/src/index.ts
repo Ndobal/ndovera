@@ -10229,6 +10229,8 @@ app.get('/api/schools/:schoolId/website', async (c) => {
 // school's fee and chat look-ups scanned every school's rows. Also in d1/read-indexes.sql.
 // Created from the minute cron, once per isolate; IF NOT EXISTS makes a repeat free.
 const READ_INDEXES = [
+  // A class's assignments (the class page, and the repeat check when a queued assignment is sent again).
+  `CREATE INDEX IF NOT EXISTS idx_assignments_class ON assignments(classId)`,
   // A class's published results for the term (download all results as a ZIP).
   `CREATE INDEX IF NOT EXISTS idx_result_publications_batch ON result_publications(batch_id, student_id)`,
   // The term's approved classes ("Publish all approved") and the term's batches.
@@ -11669,6 +11671,13 @@ app.post('/api/classrooms/:classroomId/assignments', authenticate, async (c) => 
   const classroomId = c.req.param('classroomId')
   try {
     const payload = await c.req.json().catch(() => ({})) as Record<string, any>
+    // Sent again from a teacher's device after an outage: the same request makes no second assignment.
+    const clientRequestId = String(payload.clientRequestId || '').trim().slice(0, 80)
+    if (clientRequestId) {
+      const already = await c.env.APP_DB.prepare(`SELECT id FROM assignments WHERE classId = ? AND json_extract(metadata, '$.clientRequestId') = ? LIMIT 1`).bind(classroomId, clientRequestId).first().catch(() => null) as Record<string, any> | null
+      if (already) return c.json({ success: true, duplicate: true, assignment: { id: already.id } })
+      payload.metadata = { ...(payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}), clientRequestId }
+    }
     const { title, description, dueAt, subjectId, format, questions, metadata, topic } = payload
     if (!title || !subjectId) {
       return c.json({ success: false, message: 'Title and subject are required' }, 400)
@@ -22149,6 +22158,8 @@ async function ensureBulkPeopleJobsTable(db: D1Database) {
   if (_bulkJobsReady) return
   _bulkJobsReady = true
   await db.prepare(BULK_PEOPLE_JOBS_DDL).run()
+  // A row whose student was added in one request and whose new parent follows in the next.
+  await db.prepare(`ALTER TABLE bulk_people_jobs ADD COLUMN resume_row INTEGER`).run().catch(() => null)
 }
 // Workers Free stops a request at 50 database queries; adding one person with a parent takes
 // about 40. So an import goes one row per request: the People page steps through it while open
@@ -22176,7 +22187,7 @@ const sameNameMessage = (found: Record<string, any>) => `${found.name} (${found.
 
 // Create or skip a person, and create/link the parent. Skips re-creating an
 // existing person but still ensures the parent link (second-upload behaviour).
-async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, schoolClasses: SchoolClass[]): Promise<{ created: boolean; linked: boolean; placed?: boolean; classWarning?: string }> {
+async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, schoolClasses: SchoolClass[]): Promise<{ created: boolean; linked: boolean; placed?: boolean; classWarning?: string; parentNext?: boolean }> {
   const name = tidyPersonName(row?.name)
   const email = String(row?.email || '').trim().toLowerCase()
   if (!name || !email) throw new Error('name and email are required')
@@ -22235,43 +22246,70 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
   }
 
   let linked = false
-  const parentEmail = String(row?.parentEmail || '').trim().toLowerCase()
+  const notes: string[] = classWarning ? [classWarning] : []
+  const finish = () => ({ created: isNew, linked, placed, ...(notes.length ? { classWarning: notes.join(' ') } : {}) })
+  const rawParentEmail = String(row?.parentEmail || '').trim().toLowerCase()
   const parentName = tidyPersonName(row?.parentName)
-  // A parent column that is not an email address ("Nill", "Wuba bakassi") is left out, never made into an account.
-  const parentEmailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parentEmail)
-  if (normalizedRole === 'student' && parentEmail && parentName && !parentEmailOk) {
-    return { created: isNew, linked: false, placed, classWarning: [classWarning, `${name}: parent not added — "${row?.parentEmail}" is not an email address.`].filter(Boolean).join(' ') }
+  // Parents sign in by phone too, so an email is not needed. A column that is not an email
+  // ("Nill", "Wuba bakassi") is skipped and the phone is used; the email can be added later.
+  const parentEmailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawParentEmail)
+  // "0807 782 0316 / 0703 113 4277": the first number that is a real phone number signs them in.
+  const parentPhone = String(row?.parentPhone || '').split(/[\/,;]|\bor\b/i).map(part => normalizeLoginPhone(part.trim())).find(Boolean) || ''
+  const parentGiven = Boolean(parentName || rawParentEmail || row?.parentPhone)
+  if (normalizedRole !== 'student' || !parentGiven || !actualUserId) return finish()
+  if (!parentEmailOk && !parentPhone) {
+    notes.push(`${name}: added; parent not added — no email address or phone number that works (${[row?.parentEmail, row?.parentPhone].filter(Boolean).map(value => `"${value}"`).join(', ') || 'none given'}). Add the parent from the student's page.`)
+    return finish()
   }
-  if (normalizedRole === 'student' && parentEmail && parentName && actualUserId) {
-    await ensureParentStudentLinksTable(env.APP_DB)
-    let parentId = String(((await env.APP_DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(parentEmail).first()) as any)?.id || '')
-    if (!parentId) {
-      const sameName = await findSameNamedPerson(env.APP_DB, tenantId, parentName, parentEmail)
-      if (sameName) return { created: isNew, linked: false, placed, classWarning: [classWarning, `${name}: parent not added — ${sameNameMessage(sameName)}`].filter(Boolean).join(' ') }
-      const parentUserId = createUserId()
-      const existingParentSettings = await getSettings(env.APP_DB, parentEmail).catch(() => null)
-      const parentDisplayId = existingParentSettings?.displayId || await generateDisplayId(env.APP_DB, getDisplayIdConfig('parent'))
-      const parentSettings = await withHashedPassword({
-        ...(existingParentSettings || {}), email: parentEmail, name: parentName, role: 'parent', primaryRole: 'parent',
-        tenantId, schoolId: tenantId, status: 'active', mustChangePassword: true, displayId: parentDisplayId,
-        phone: row?.parentPhone || null, employmentCategory: deriveEmploymentCategory('parent'),
-      }, 'abcABC@123')
-      await env.APP_DB.prepare(
-        `INSERT INTO users (id, email, name, role, primary_role, employment_category, tenantId, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET name=excluded.name, status='active'`,
-      ).bind(parentUserId, parentEmail, parentName, 'parent', 'parent', deriveEmploymentCategory('parent'), tenantId, 'active', new Date().toISOString()).run()
-      await upsertSettings(env.APP_DB, parentEmail, parentSettings)
-      parentId = String(((await env.APP_DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(parentEmail).first()) as any)?.id || parentUserId)
-      await syncUserRoleRecords(env.APP_DB, { tenantId, userId: parentId, primaryRole: 'parent', roles: ['parent'] })
-    }
-    if (parentId) {
-      // Once per parent and child: a retried row or a sheet uploaded again must not link them twice.
-      await env.APP_DB.prepare(`INSERT INTO parent_student_links (id, parent_id, student_id, tenant_id, created_at)
-        SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM parent_student_links WHERE parent_id = ? AND student_id = ?)`)
-        .bind(`link_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, parentId, actualUserId, tenantId, new Date().toISOString(), parentId, actualUserId).run()
-      linked = true
-    }
+  if (rawParentEmail && !parentEmailOk) notes.push(`${name}: parent's email "${row?.parentEmail}" is not an email, so it was skipped — the parent signs in with ${parentPhone}. Add the email later if needed.`)
+  await ensureParentStudentLinksTable(env.APP_DB)
+  // The same parent for brothers and sisters: found by email, or by the phone they sign in with.
+  let parentId = parentEmailOk ? String(((await env.APP_DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(rawParentEmail).first()) as any)?.id || '') : ''
+  if (!parentId && parentPhone) {
+    const holder = await env.APP_DB.prepare(`SELECT user_id, tenant_id FROM login_phones WHERE phone = ?`).bind(parentPhone).first().catch(() => null) as Record<string, any> | null
+    if (holder && String(holder.tenant_id) === String(tenantId)) parentId = String(holder.user_id)
   }
-  return { created: isNew, linked, placed, ...(classWarning ? { classWarning } : {}) }
+  // A new student and a new parent do not both fit in one request's 50 queries: the parent
+  // is added in the next request (the row runs again; the student is then already here).
+  if (!parentId && isNew) return { ...finish(), parentNext: true }
+  if (!parentId) {
+    const accountEmail = parentEmailOk ? rawParentEmail : placeholderEmail('parent')
+    const shownName = parentName || 'Parent'
+    const sameName = parentName ? await findSameNamedPerson(env.APP_DB, tenantId, parentName, accountEmail) : null
+    if (sameName) {
+      notes.push(`${name}: added; parent not added — ${sameNameMessage(sameName)}`)
+      return finish()
+    }
+    const parentUserId = createUserId()
+    const existingParentSettings = parentEmailOk ? await getSettings(env.APP_DB, accountEmail).catch(() => null) : null
+    const parentDisplayId = existingParentSettings?.displayId || await generateDisplayId(env.APP_DB, getDisplayIdConfig('parent'))
+    const parentSettings = await withHashedPassword({
+      ...(existingParentSettings || {}), email: accountEmail, name: shownName, role: 'parent', primaryRole: 'parent',
+      tenantId, schoolId: tenantId, status: 'active', mustChangePassword: true, displayId: parentDisplayId,
+      phone: parentPhone || row?.parentPhone || null, employmentCategory: deriveEmploymentCategory('parent'),
+    }, 'abcABC@123')
+    await env.APP_DB.prepare(
+      `INSERT INTO users (id, email, name, role, primary_role, employment_category, tenantId, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET name=excluded.name, status='active'`,
+    ).bind(parentUserId, accountEmail, shownName, 'parent', 'parent', deriveEmploymentCategory('parent'), tenantId, 'active', new Date().toISOString()).run()
+    await upsertSettings(env.APP_DB, accountEmail, parentSettings)
+    parentId = String(((await env.APP_DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(accountEmail).first()) as any)?.id || parentUserId)
+    // The number signs them in. A number someone else already holds is left for the school to sort out.
+    if (parentPhone) {
+      await registerLoginPhone(env.APP_DB, { phone: parentPhone, userId: parentId, settingsKey: accountEmail, tenantId }).catch(error => {
+        if (error instanceof PhoneTakenError) notes.push(`${name}: parent added, but ${parentPhone} already signs in someone else — they sign in with their parent ID.`)
+        else throw error
+      })
+    }
+    await syncUserRoleRecords(env.APP_DB, { tenantId, userId: parentId, primaryRole: 'parent', roles: ['parent'] })
+  }
+  if (parentId) {
+    // Once per parent and child: a retried row or a sheet uploaded again must not link them twice.
+    await env.APP_DB.prepare(`INSERT INTO parent_student_links (id, parent_id, student_id, tenant_id, created_at)
+      SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM parent_student_links WHERE parent_id = ? AND student_id = ?)`)
+      .bind(`link_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, parentId, actualUserId, tenantId, new Date().toISOString(), parentId, actualUserId).run()
+    linked = true
+  }
+  return finish()
 }
 
 // Process one chunk of a job; returns the updated job row.
@@ -22298,10 +22336,14 @@ async function runBulkPeopleJobChunk(env: Bindings, job: any): Promise<any> {
   let withoutClass = errors.filter(entry => entry?.warning).length
 
   let reached = end
+  let resumeRow: number | null = job.resume_row === null || job.resume_row === undefined ? null : Number(job.resume_row)
   for (let i = start; i < end; i += 1) {
     try {
       const r = await processBulkPeopleRow(env, tenantId, rows[i], schoolClasses)
-      if (r.created) created += 1; else skipped += 1
+      // The student went in now and the parent follows next request: count the student once, as added.
+      if (r.parentNext) { created += 1; resumeRow = i; reached = i; break }
+      if (resumeRow === i) resumeRow = null
+      else if (r.created) created += 1; else skipped += 1
       if (r.linked) linked += 1
       if (r.placed) placedExisting += 1
       if (r.classWarning) { withoutClass += 1; if (errors.length < 200) errors.push({ row: i, email: rows[i]?.email || '', error: r.classWarning, warning: true }) }
@@ -22319,9 +22361,9 @@ async function runBulkPeopleJobChunk(env: Bindings, job: any): Promise<any> {
   const message = done
     ? `Import complete: ${created} added, ${skipped} already here (those without a class were placed in the sheet's class), ${linked} parents linked, ${failed} failed.${withoutClass ? ` ${withoutClass} student(s) have no class — their class on the sheet did not match; assign them in Settings → Class Register.` : ''}`
     : `Importing… ${reached}/${rows.length}`
-  await env.APP_DB.prepare(`UPDATE bulk_people_jobs SET status=?, cursor=?, created_count=?, skipped_count=?, linked_count=?, failed_count=?, errors_json=?, message=?, updated_at=? WHERE id=?`)
-    .bind(status, reached, created, skipped, linked, failed, JSON.stringify(errors.slice(0, 200)), message, new Date().toISOString(), job.id).run()
-  return { ...job, status, cursor: reached, created_count: created, skipped_count: skipped, linked_count: linked, failed_count: failed, errors_json: JSON.stringify(errors) }
+  await env.APP_DB.prepare(`UPDATE bulk_people_jobs SET status=?, cursor=?, created_count=?, skipped_count=?, linked_count=?, failed_count=?, errors_json=?, message=?, resume_row=?, updated_at=? WHERE id=?`)
+    .bind(status, reached, created, skipped, linked, failed, JSON.stringify(errors.slice(0, 200)), message, resumeRow, new Date().toISOString(), job.id).run()
+  return { ...job, resume_row: resumeRow, status, cursor: reached, created_count: created, skipped_count: skipped, linked_count: linked, failed_count: failed, errors_json: JSON.stringify(errors) }
 }
 
 async function runDueBulkPeopleJobs(env: Bindings) {
