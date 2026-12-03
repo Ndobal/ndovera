@@ -10,7 +10,7 @@ import AmiProfitLossPage from '../../features/ami/AmiProfitLossPage';
 import AmiShareholdersPage from '../../features/ami/AmiShareholdersPage';
 import AmiPlatformAnalytics from '../../features/tenants/components/AmiPlatformAnalytics';
 import AmiTenantGovernance from '../../features/tenants/components/AmiTenantGovernance';
-import { BankAccountCard, BillPayments, PaymentClaims } from '../../features/tenants/components/AmiInvoicePayments';
+import { AutoInvoiceCard, BankAccountCard, BillPayments, PaymentClaims } from '../../features/tenants/components/AmiInvoicePayments';
 import * as tenantApiMock from '../../features/tenants/services/tenantApi';
 import AmiAuditsPage from '../../app/roles/ami/AmiAuditsPage';
 import AmiReportsPage from '../../app/roles/ami/AmiReportsPage';
@@ -263,9 +263,11 @@ test('invoice payments are readable: the bank account, payments waiting to be co
     { id: 'p1', amountCents: 2000000, method: 'bank_transfer', paidOn: '2026-11-20', status: 'confirmed', recordedBy: 'Ami', decidedBy: 'Ami', reference: 'TRF-1' },
     { id: 'p2', amountCents: 500000, method: 'cash', paidOn: '2026-11-25', status: 'rejected', rejectReason: 'Not received', recordedBy: 'School' },
   ] });
-  const { container } = render(<div><BankAccountCard /><PaymentClaims schoolName={() => 'Genesis International School'} /><BillPayments bill={{ id: 'b1', amountCents: 5150000, paidCents: 2000000, status: 'unpaid' }} /></div>);
-  await waitFor(() => expect(screen.getByText(/Genesis International School/)).toBeInTheDocument());
+  tenantApiMock.getAutoInvoices.mockResolvedValue({ settings: { enabled: true, extraAfterPaid: 10 }, recent: [{ tenantId: 't1', checkedOn: '2026-12-04', result: { action: 'raised', added: 2, to: 'school@a.test' } }, { tenantId: 't2', checkedOn: '2026-12-04', result: { action: 'skipped', reason: 'no current session and term' } }] });
+  const { container } = render(<div><AutoInvoiceCard schoolName={() => 'Genesis International School'} /><BankAccountCard /><PaymentClaims schoolName={() => 'Genesis International School'} /><BillPayments bill={{ id: 'b1', amountCents: 5150000, paidCents: 2000000, status: 'unpaid' }} /></div>);
+  await waitFor(() => expect(screen.getAllByText(/Genesis International School/).length).toBeGreaterThan(1));
   await waitFor(() => expect(screen.getByText(/Not received/)).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText(/Automatic invoices: on/)).toBeInTheDocument());
   expectReadable(container, 'Invoice payments');
 });
 

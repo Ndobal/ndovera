@@ -140,6 +140,25 @@ export async function recordInvoicePayment(db: D1Database, bill: BillRef, input:
   return { id: recorded ? id : null, duplicate: !recorded, ...totals }
 }
 
+/**
+ * A bill marked paid before payments were recorded one by one has no payment rows. Before it is
+ * changed (reopened for new students), its earlier payment is written as one, on its own date,
+ * so the balance and the accounts keep it.
+ */
+export async function keepLegacyPayment(db: D1Database, bill: { id: string, tenantId: string, amountCents: number, status: string, paidAt?: string | null, paidReference?: string | null, paidBy?: string | null }) {
+  await ensureInvoicePaymentTables(db)
+  if (bill.status !== 'paid') return false
+  const rows = await db.prepare(`SELECT COUNT(*) AS n FROM platform_invoice_payments WHERE bill_id = ?`).bind(bill.id).first() as Record<string, any>
+  if (Number(rows?.n || 0) > 0) return false
+  const stamp = now()
+  await db.prepare(`INSERT INTO platform_invoice_payments (id, bill_id, tenant_id, amount_cents, method, reference, paid_on, note, status, source, payer_name, recorded_by, decided_by, decided_at, created_at, receipt_sent_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'Paid before payments were recorded one by one', 'confirmed', 'ami', '', ?, ?, ?, ?, ?)`)
+    .bind(newId(), bill.id, bill.tenantId, bill.amountCents, /flutterwave/i.test(String(bill.paidReference || '')) ? 'flutterwave' : 'other', String(bill.paidReference || '').slice(0, 120),
+      String(bill.paidAt || stamp).slice(0, 10), String(bill.paidBy || 'Ndovera'), String(bill.paidBy || 'Ndovera'), stamp, stamp, stamp).run()
+  await db.prepare(`UPDATE tenant_term_bills SET paid_cents = ? WHERE id = ?`).bind(bill.amountCents, bill.id).run()
+  return true
+}
+
 /** The school says it paid (by transfer, usually). Nothing counts until Ami confirms it. */
 export async function claimInvoicePayment(db: D1Database, bill: BillRef, input: { amount: unknown, method?: string, reference?: string, paidOn?: string, payerName?: string, note?: string }) {
   await ensureInvoicePaymentTables(db)

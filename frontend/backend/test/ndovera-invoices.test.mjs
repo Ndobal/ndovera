@@ -265,3 +265,48 @@ test('Ami resets a shareholder password: a new temporary one, changed on first s
   const login = await call(null, 'POST', '/api/auth/login', { email: 'ada@share.test', password: reset.body.temporaryPassword })
   assert.equal(login.status, 200, JSON.stringify(login.body))
 })
+
+test('invoices prepare and send themselves; new students raise them until paid; more than 10 new students after payment reopen them', async () => {
+  const { call, db, emails } = await setup()
+  db.db.exec(`CREATE TABLE IF NOT EXISTS school_sessions (id TEXT PRIMARY KEY, tenantId TEXT, session TEXT, term TEXT, startDate TEXT, endDate TEXT, createdAt TEXT)`)
+  const addStudents = (from, count) => { for (let i = from; i < from + count; i += 1) db.db.prepare('INSERT INTO users (id, email, name, role, tenantId, status) VALUES (?, ?, ?, ?, ?, ?)').run(`new${i}`, `new${i}@a.test`, `New ${i}`, 'student', 'school-a', 'active') }
+  const auto = async () => (await call('ami', 'POST', '/api/ami/tenants/school-a/auto-invoice')).body.result
+  const bill = () => db.db.prepare(`SELECT * FROM tenant_term_bills WHERE tenant_id = 'school-a' AND term = 'First Term'`).get()
+
+  // Not ready: no current term yet.
+  assert.equal((await auto()).reason, 'no current session and term')
+  db.db.exec(`INSERT INTO school_sessions (id, tenantId, session, term, createdAt) VALUES ('ss1', 'school-a', '2026/2027', 'First Term', '${new Date().toISOString()}')`)
+
+  // Ready: prepared and sent without Ami — 3 students × ₦500, 30 days to pay.
+  const first = await auto()
+  assert.equal(first.action, 'sent', JSON.stringify(first))
+  assert.deepEqual([bill().status, bill().billable_users, bill().amount_cents], ['unpaid', 3, 150000])
+  assert.ok(bill().grace_until)
+  assert.match(emails.at(-1).subject, /Ndovera invoice/)
+  const dueAt = bill().due_at
+
+  // Before payment: new students raise the invoice, the school gets the update, the date stays.
+  addStudents(0, 2)
+  const raised = await auto()
+  assert.deepEqual([raised.action, raised.added], ['raised', 2])
+  assert.deepEqual([bill().billable_users, bill().amount_cents, bill().due_at], [5, 250000, dueAt])
+  assert.match(emails.at(-1).subject, /^Updated: .*new students added/)
+  assert.equal((await auto()).action, 'unchanged', 'no new students, nothing sent')
+
+  // Paid in full. Ten more students: nothing yet. One more (11 in all): reopened for the balance.
+  await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill().id}/mark-paid`)
+  assert.equal(bill().status, 'paid')
+  addStudents(2, 10)
+  assert.deepEqual(await auto(), { action: 'unchanged', waiting: 10 })
+  addStudents(12, 1)
+  const reopened = await auto()
+  assert.deepEqual([reopened.action, reopened.added], ['reopened', 11])
+  assert.deepEqual([bill().status, bill().billable_users, bill().amount_cents, bill().paid_cents], ['unpaid', 16, 800000, 250000])
+  assert.match(emails.at(-1).subject, /^Updated: /)
+  const page = await call(null, 'GET', `/api/public/invoices/${bill().pay_token}`)
+  assert.equal(page.body.invoice.amountCents - page.body.invoice.paidCents, 550000, 'the balance is the 11 new students')
+
+  // Ami can switch it off; the morning run then does nothing.
+  assert.equal((await call('ami', 'PUT', '/api/ami/auto-invoices', { enabled: false })).body.settings.enabled, false)
+  assert.equal((await call('ami', 'GET', '/api/ami/auto-invoices')).body.settings.enabled, false)
+})

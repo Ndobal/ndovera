@@ -160,4 +160,10 @@ test('every cron run stays inside the 50 queries Workers Free allows, even in a 
   const used = { odd: await run('* * * * *', base + 60_000), even: await run('* * * * *', base + 120_000), imports: await run('*/2 * * * *', base + 120_000) }
   for (const [name, count] of Object.entries(used)) assert.ok(count <= 45, `${name} run used ${count} queries (fresh copy); keep a margin under 50`)
   assert.ok(await run('* * * * *', base + 180_000) <= 10, 'a settled minute is a handful of reads')
+  // A morning import run that also checks a school's invoice (07:30 Lagos) stays inside the limit.
+  db.db.exec(`INSERT INTO tenants (id, school_name) VALUES ('t-1', 'School One')`)
+  try { db.db.exec(`ALTER TABLE tenants ADD COLUMN status TEXT`) } catch {}
+  db.db.exec(`UPDATE tenants SET status = 'active'`)
+  const morning = await run('*/2 * * * *', Date.parse('2026-12-04T06:30:00Z'))
+  assert.ok(morning <= 45, `the morning import run used ${morning} queries`)
 })

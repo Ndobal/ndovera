@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { decideInvoicePayment, getInvoicePaymentClaims, getInvoicePayments, getPlatformBankAccount, recordInvoicePayment, savePlatformBankAccount } from '../services/tenantApi';
+import { decideInvoicePayment, getAutoInvoices, getInvoicePaymentClaims, getInvoicePayments, getPlatformBankAccount, recordInvoicePayment, saveAutoInvoices, savePlatformBankAccount } from '../services/tenantApi';
 import { askText } from '../../../shared/components/AppDialog';
 
 // Ami's side of paying Ndovera's invoices: the bank account schools pay into, payments schools
@@ -149,3 +149,40 @@ export function BillPayments({ bill, onChanged = () => {} }) {
     </div>
   );
 }
+
+const AUTO_RESULT = {
+  sent: 'Invoice sent', raised: 'Invoice raised for new students', reopened: 'Reopened for new students', unchanged: 'Up to date', skipped: 'Not ready', failed: 'Failed', checking: 'Checking',
+};
+
+/** Invoices that prepare, send and update themselves: the switch, the rule after payment, and each school's last check. */
+export function AutoInvoiceCard({ schoolName = () => 'School' }) {
+  const [data, setData] = useState(null);
+  const [message, setMessage] = useState('');
+  const load = useCallback(() => getAutoInvoices().then(setData).catch(error => setMessage(error.message)), []);
+  useEffect(() => { load(); }, [load]);
+  async function save(next) {
+    setMessage('');
+    try { await saveAutoInvoices(next); load(); setMessage('Saved.'); } catch (error) { setMessage(error.message); }
+  }
+  if (!data) return message ? <p className="text-xs text-[#800000] dark:text-rose-300">{message}</p> : null;
+  return (
+    <div className="rounded-2xl border border-[#c9a96e]/40 bg-white/70 p-4 text-[#191970] dark:border-white/10 dark:bg-slate-900/40 dark:text-slate-100" aria-label="Automatic invoices">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-black">Automatic invoices: {data.settings.enabled ? 'on' : 'off'}</p>
+        <button type="button" className={data.settings.enabled ? SECONDARY : PRIMARY} onClick={() => save({ enabled: !data.settings.enabled })}>{data.settings.enabled ? 'Turn off' : 'Turn on'}</button>
+      </div>
+      <p className="mt-1 text-xs">Each morning (7–11 am) every school with a current term, students and a price is checked once. Its term invoice is prepared and emailed; until it is paid, new students raise it and the school gets the update; once paid, more than
+        {' '}<input aria-label="New students that reopen a paid invoice" type="number" min="1" className="mx-1 w-14 rounded border border-[#c9a96e]/60 bg-white px-1 text-[#191970] dark:bg-slate-900 dark:text-slate-100" defaultValue={data.settings.extraAfterPaid} onBlur={event => Number(event.target.value) !== data.settings.extraAfterPaid && save({ extraAfterPaid: Number(event.target.value) })} />
+        new students reopen it for the balance. Students leaving never lower an invoice.</p>
+      {(data.recent || []).length ? (
+        <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs">
+          {data.recent.slice(0, 30).map(row => (
+            <li key={row.tenantId}>{row.checkedOn} · <b>{schoolName(row.tenantId)}</b> · {AUTO_RESULT[row.result?.action] || row.result?.action || '—'}{row.result?.reason ? ` (${row.result.reason})` : ''}{row.result?.added ? ` · ${row.result.added} new students` : ''}{row.result?.to ? ` · to ${row.result.to}` : ''}</li>
+          ))}
+        </ul>
+      ) : <p className="mt-2 text-xs">No school checked yet.</p>}
+      {message ? <p role="status" className="mt-1 text-xs font-semibold">{message}</p> : null}
+    </div>
+  );
+}
+

@@ -477,7 +477,7 @@ import { AI_PAY_START, AiPayError, chargeGeneration, kindOfAssessment, kindOfMat
 import type { ChargeInput } from './aiPay'
 import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
-import { InvoicePaymentError, METHOD_LABELS, assignPaymentReceipt, claimInvoicePayment, decideInvoiceClaim, ensureInvoicePaymentTables, koboOf, listBillPayments, listInvoicePayments, normalizeBankAccount, recordInvoicePayment, withdrawInvoicePayment } from './invoicePayments'
+import { InvoicePaymentError, METHOD_LABELS, assignPaymentReceipt, claimInvoicePayment, keepLegacyPayment, decideInvoiceClaim, ensureInvoicePaymentTables, koboOf, listBillPayments, listInvoicePayments, normalizeBankAccount, recordInvoicePayment, withdrawInvoicePayment } from './invoicePayments'
 import {
   TransportError, archiveRoute, assignStudents, board, boardingsFor, driverTrips, expectedForRun, getRun, lagosClock, lagosDate, listAssignments, listRoutes,
   markRun, normalizeDirection, openRun, passQrText, pickupsFor, runsOn, savePickup, saveRoute, setDriverTrips, unassignStudent,
@@ -9556,6 +9556,151 @@ app.post('/api/ami/tenants/term-bills/:billId/send', authenticate, async (c) => 
   await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: first ? 'invoiceSent' : 'invoiceReminderSent', data: { by: c.var.user.id || 'ami', billId: bill.id, to, delivered: result.sent.length > 0 } }).catch(() => {})
   if (!result.sent.length) return c.json({ success: false, error: `The email to ${to} could not be delivered. The bill is marked as sent; try again.`, bill }, 502)
   return c.json({ success: true, bill, sentTo: to, payUrl: invoicePayUrl(c, bill.payToken), dueAt })
+})
+
+// ─── Invoices that prepare, send and update themselves ───────────────────────
+// Once a school is ready (active, a current session and term, students and a price per student,
+// an email to write to), its term invoice is prepared and sent without Ami. Until it is paid, new
+// students raise it (at the rate already on it) and the school gets the updated invoice. Once paid,
+// more than AUTO_INVOICE_EXTRA_AFTER_PAID new students reopen it for the balance. Students who
+// leave never lower an invoice. Ami can switch it off (Billing & Pricing).
+
+const AUTO_INVOICE_SETTINGS_KEY = 'system:auto-invoices'
+const AUTO_INVOICE_EXTRA_AFTER_PAID = 10
+
+async function autoInvoiceSettings(db: D1Database) {
+  const saved = await getSettings(db, AUTO_INVOICE_SETTINGS_KEY).catch(() => null)
+  return { enabled: saved?.enabled !== false, extraAfterPaid: Math.max(1, Math.floor(Number(saved?.extraAfterPaid) || AUTO_INVOICE_EXTRA_AFTER_PAID)) }
+}
+
+/** Email the invoice (new, or updated with new students) and start its 30 days when asked. */
+async function emailTermInvoice(env: Bindings, billId: string, options: { restartDue: boolean, updated: boolean, actor: string }) {
+  const db = env.APP_DB
+  const bill = await getTermBill(db, 'id', billId)
+  if (!bill) return { sent: false, reason: 'bill not found' }
+  const tenant = await getTenantById(db, bill.tenantId)
+  const to = schoolContactEmail(tenant)
+  if (!to) return { sent: false, reason: 'no email for the school' }
+  const nowIso = new Date().toISOString()
+  const dueAt = options.restartDue || !bill.dueAt ? new Date(Date.now() + INVOICE_PAY_DAYS * 86400000).toISOString() : (bill.graceUntil || bill.dueAt)
+  await db.prepare(`UPDATE tenant_term_bills SET status = CASE WHEN status = 'paid' THEN status ELSE 'unpaid' END, sent_to = ?, sent_at = COALESCE(sent_at, ?), due_at = ?, grace_until = ?,
+      invoice_no = COALESCE(NULLIF(invoice_no, ''), ?), pay_token = COALESCE(NULLIF(pay_token, ''), ?), updated_at = ? WHERE id = ?`)
+    .bind(to, nowIso, dueAt, dueAt, documentNumber('INV'), crypto.randomUUID().replace(/-/g, ''), nowIso, bill.id).run()
+  const fresh = await getTermBill(db, 'id', bill.id)
+  if (!fresh || !env.ZOHO_MAIL_ACCOUNT_ID) return { sent: false, reason: 'email is not set up' }
+  const email = invoiceEmail(billViewOf(fresh, tenant, await ndoveraBankAccount(db)), invoicePayUrl({ env }, fresh.payToken))
+  const subject = options.updated ? `Updated: ${email.subject} (new students added)` : email.subject
+  const result = await sendZohoEmail(env, { to: [to], subject, html: email.html })
+  await addAudit(db, `tenant:${bill.tenantId}`, { action: options.updated ? 'invoiceUpdatedSent' : 'invoiceSent', data: { by: options.actor, billId: bill.id, to, amountCents: fresh.amountCents, delivered: result.sent.length > 0 } }).catch(() => {})
+  return { sent: result.sent.length > 0, to }
+}
+
+/** One school's term invoice: prepare and send, or raise it for new students. Returns what was done. */
+async function autoInvoiceSchool(env: Bindings, tenant: Record<string, any>, extraAfterPaid: number) {
+  const db = env.APP_DB
+  if (String(tenant.status || '') !== 'active') return { action: 'skipped', reason: 'not active' }
+  if (!schoolContactEmail(tenant)) return { action: 'skipped', reason: 'no email' }
+  const snapshot = await getCurrentSchoolSessionSnapshot(db, tenant.id).catch(() => ({ sessionName: '', termName: '' })) as Record<string, any>
+  const session = String(snapshot.sessionName || '').trim()
+  const term = String(snapshot.termName || '').trim()
+  if (!session || !term) return { action: 'skipped', reason: 'no current session and term' }
+  const { plans } = await getTenantPricingState(db)
+  const quote = await buildTenantQuoteForTenant(db, tenant, null, plans)
+  const students = Number(quote.billableUserCount || 0)
+  const existing = await db.prepare(`SELECT * FROM tenant_term_bills WHERE tenant_id = ? AND session = ? AND term = ?`).bind(tenant.id, session, term).first()
+  const nowIso = new Date().toISOString()
+  if (!existing) {
+    const rateCents = Number(quote.studentFeeCents || 0)
+    if (students <= 0 || rateCents <= 0) return { action: 'skipped', reason: 'no students or no price' }
+    const lines = billLines({ onboardingCents: 0, students, rateCents, term, session })
+    const amountCents = lines.reduce((sum, line) => sum + line.amountCents, 0)
+    const id = `bill_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    await db.prepare(`INSERT OR IGNORE INTO tenant_term_bills (id, tenant_id, session, term, billable_users, rate_cents, amount_cents, status, term_started_at, due_at, grace_until, created_at, updated_at, onboarding_cents, lines, invoice_no, pay_token)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, NULL, NULL, ?, ?, 0, ?, ?, ?)`)
+      .bind(id, tenant.id, session, term, students, rateCents, amountCents, nowIso, nowIso, nowIso, JSON.stringify(lines), documentNumber('INV'), crypto.randomUUID().replace(/-/g, '')).run()
+    await addAudit(db, `tenant:${tenant.id}`, { action: 'invoicePrepared', data: { by: 'Ndovera (automatic)', billId: id, amountCents } }).catch(() => {})
+    const sent = await emailTermInvoice(env, id, { restartDue: true, updated: false, actor: 'Ndovera (automatic)' })
+    return { action: 'sent', billId: id, students, ...sent }
+  }
+  const bill = mapTermBillRow(existing)
+  const rateCents = Number((existing as any).rate_cents || quote.studentFeeCents || 0)
+  const added = students - bill.billableUsers
+  const raise = async () => {
+    const lines = billLines({ onboardingCents: bill.onboardingCents, students, rateCents, term, session })
+    const amountCents = lines.reduce((sum, line) => sum + line.amountCents, 0)
+    await db.prepare(`UPDATE tenant_term_bills SET billable_users = ?, rate_cents = ?, amount_cents = ?, lines = ?, updated_at = ? WHERE id = ?`).bind(students, rateCents, amountCents, JSON.stringify(lines), nowIso, bill.id).run()
+    await addAudit(db, `tenant:${tenant.id}`, { action: 'invoiceRaisedForNewStudents', data: { by: 'Ndovera (automatic)', billId: bill.id, from: bill.billableUsers, to: students, amountCents } }).catch(() => {})
+    return amountCents
+  }
+  if (bill.status === 'draft') {
+    if (rateCents <= 0 || students <= 0) return { action: 'skipped', reason: 'no students or no price' }
+    if (added !== 0) await raise()
+    const sent = await emailTermInvoice(env, bill.id, { restartDue: true, updated: false, actor: 'Ndovera (automatic)' })
+    return { action: 'sent', billId: bill.id, students, ...sent }
+  }
+  if (added <= 0 || rateCents <= 0) return { action: 'unchanged' }
+  if (bill.status !== 'paid') {
+    await raise()
+    const sent = await emailTermInvoice(env, bill.id, { restartDue: false, updated: true, actor: 'Ndovera (automatic)' })
+    return { action: 'raised', billId: bill.id, added, ...sent }
+  }
+  // Paid: only more than extraAfterPaid new students reopen it, for the balance, with 30 days.
+  if (added <= extraAfterPaid) return { action: 'unchanged', waiting: added }
+  await keepLegacyPayment(db, { id: bill.id, tenantId: bill.tenantId, amountCents: bill.amountCents, status: bill.status, paidAt: bill.paidAt, paidReference: bill.paidReference, paidBy: bill.paidBy })
+  await raise()
+  await db.prepare(`UPDATE tenant_term_bills SET status = 'unpaid', paid_at = NULL, updated_at = ? WHERE id = ?`).bind(nowIso, bill.id).run()
+  const sent = await emailTermInvoice(env, bill.id, { restartDue: true, updated: true, actor: 'Ndovera (automatic)' })
+  return { action: 'reopened', billId: bill.id, added, ...sent }
+}
+
+/**
+ * Each morning (07:00–10:59 Lagos, on the import schedule's own query budget) one school a run is
+ * checked (about 25 queries), each once a day, the least recently checked first: about 120 a day.
+ */
+async function runAutoInvoices(env: Bindings, at = new Date()) {
+  const db = env.APP_DB
+  const lagosHour = (at.getUTCHours() + 1) % 24
+  if (lagosHour < 7 || lagosHour > 10) return null
+  const settings = await autoInvoiceSettings(db)
+  if (!settings.enabled) return null
+  await ensureTermBillsTable(db)
+  await db.prepare(`CREATE TABLE IF NOT EXISTS auto_invoice_checks (tenant_id TEXT PRIMARY KEY, checked_on TEXT NOT NULL, result TEXT)`).run()
+  const day = new Date(at.getTime() + 3600_000).toISOString().slice(0, 10)
+  const due = ((await db.prepare(`SELECT t.id AS id FROM tenants t LEFT JOIN auto_invoice_checks a ON a.tenant_id = t.id
+    WHERE t.status = 'active' AND (a.checked_on IS NULL OR a.checked_on != ?) ORDER BY a.checked_on IS NOT NULL, a.checked_on, t.id LIMIT 1`).bind(day).all()).results || []) as Record<string, any>[]
+  const results: Array<Record<string, any>> = []
+  for (const row of due) {
+    // Marked first: a school that fails is not retried all morning.
+    await db.prepare(`INSERT INTO auto_invoice_checks (tenant_id, checked_on, result) VALUES (?, ?, 'checking') ON CONFLICT(tenant_id) DO UPDATE SET checked_on = excluded.checked_on, result = excluded.result`).bind(row.id, day).run()
+    const tenant = await getTenantById(db, String(row.id))
+    const result = tenant ? await autoInvoiceSchool(env, tenant, settings.extraAfterPaid).catch(error => ({ action: 'failed', reason: error instanceof Error ? error.message : 'error' })) : { action: 'skipped', reason: 'not found' }
+    await db.prepare(`UPDATE auto_invoice_checks SET result = ? WHERE tenant_id = ?`).bind(JSON.stringify(result).slice(0, 500), row.id).run()
+    results.push({ tenantId: row.id, ...result })
+  }
+  return results
+}
+
+app.get('/api/ami/auto-invoices', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  await c.env.APP_DB.prepare(`CREATE TABLE IF NOT EXISTS auto_invoice_checks (tenant_id TEXT PRIMARY KEY, checked_on TEXT NOT NULL, result TEXT)`).run()
+  const recent = ((await c.env.APP_DB.prepare(`SELECT tenant_id, checked_on, result FROM auto_invoice_checks ORDER BY checked_on DESC LIMIT 200`).all()).results || []) as Record<string, any>[]
+  return c.json({ success: true, settings: await autoInvoiceSettings(c.env.APP_DB), recent: recent.map(row => ({ tenantId: row.tenant_id, checkedOn: row.checked_on, result: (() => { try { return JSON.parse(String(row.result || '{}')) } catch { return {} } })() })) })
+})
+app.put('/api/ami/auto-invoices', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const current = await autoInvoiceSettings(c.env.APP_DB)
+  const next = { enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled, extraAfterPaid: Math.max(1, Math.floor(Number(body.extraAfterPaid ?? current.extraAfterPaid)) || current.extraAfterPaid) }
+  await upsertSettings(c.env.APP_DB, AUTO_INVOICE_SETTINGS_KEY, { ...next, updatedBy: amiActorName(c), updatedAt: new Date().toISOString() })
+  return c.json({ success: true, settings: next })
+})
+/** Ami: check one school now (the same rules as the morning run). */
+app.post('/api/ami/tenants/:tenantId/auto-invoice', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const tenant = await getTenantById(c.env.APP_DB, String(c.req.param('tenantId') || ''))
+  if (!tenant) return c.json({ error: 'School not found.' }, 404)
+  await ensureTermBillsTable(c.env.APP_DB)
+  return c.json({ success: true, result: await autoInvoiceSchool(c.env, tenant, (await autoInvoiceSettings(c.env.APP_DB)).extraAfterPaid) })
 })
 
 // ─── A school's communication email ──────────────────────────────────────────
@@ -41447,6 +41592,8 @@ export default {
       // run is otherwise nearly empty; a person caught short of queries is retried next time.
       ctx.waitUntil(claimMaintenanceRun(env.APP_DB, `read-indexes:${READ_INDEXES.length}`, 24 * 3600_000).then(due => (due ? ensureReadIndexes(env.APP_DB) : null)).catch(error => console.error('Read indexes failed', error)))
       ctx.waitUntil(runDueBulkPeopleJobs(env).catch(error => console.error('People import failed', error)))
+      // School invoices that prepare, send and update themselves (mornings, two schools a run).
+      ctx.waitUntil(runAutoInvoices(env, new Date(event?.scheduledTime || Date.now())).then(results => { if (results?.length) console.log('Automatic invoices', results) }).catch(error => console.error('Automatic invoices failed', error)))
       return
     }
     // The minute's jobs take turns: Workers Free allows 50 queries an invocation, and a fresh

@@ -248,6 +248,16 @@ export function getInvoicePaymentClaims() {
 export function decideInvoicePayment(paymentId, decision, payload = {}) {
   return requestJson(`/api/ami/invoice-payments/${encodeURIComponent(paymentId)}/${decision}`, { method: 'POST', body: payload });
 }
+/** Invoices that prepare, send and update themselves: settings and each school's last check. */
+export function getAutoInvoices() {
+  return requestJson('/api/ami/auto-invoices');
+}
+export function saveAutoInvoices(payload) {
+  return requestJson('/api/ami/auto-invoices', { method: 'PUT', body: payload });
+}
+export function runAutoInvoiceFor(tenantId) {
+  return requestJson(`/api/ami/tenants/${encodeURIComponent(tenantId)}/auto-invoice`, { method: 'POST', body: {} });
+}
 export function getPlatformBankAccount() {
   return requestJson('/api/ami/platform-bank-account');
 }

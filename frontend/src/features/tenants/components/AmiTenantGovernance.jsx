@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BankAccountCard, BillPayments, PaymentClaims } from './AmiInvoicePayments';
+import { AutoInvoiceCard, BankAccountCard, BillPayments, PaymentClaims } from './AmiInvoicePayments';
 import { useLocation } from 'react-router-dom';
 import AmiPlatformAnalytics from './AmiPlatformAnalytics';
 import SchoolAccessPanel from './SchoolAccessPanel';
@@ -974,6 +974,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
             ) : null}
 
             <div className="mt-4 space-y-3">
+              <AutoInvoiceCard schoolName={tenantId => tenants.find(tenant => tenant.id === tenantId)?.schoolName || 'School'} />
               <BankAccountCard />
               <PaymentClaims schoolName={tenantId => tenants.find(tenant => tenant.id === tenantId)?.schoolName || 'School'} onChanged={loadTermBills} />
             </div>
