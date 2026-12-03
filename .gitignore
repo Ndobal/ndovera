@@ -46,3 +46,6 @@ my_port_result.txt
 
 # The pre-migration monorepo. Live code is frontend/ and ndovera_app/.
 packages/
+
+# Split question bundle parts (rebuilt by scripts/split_question_bundle.mjs)
+question-data/build/parts/
