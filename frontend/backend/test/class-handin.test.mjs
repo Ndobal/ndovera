@@ -323,3 +323,45 @@ test('report-card details fill themselves from the class register, the date of b
   const extra = (await call(db, 'hos', 'GET', '/api/results/preview?classId=jss1&studentId=s-1')).body.publications[0].payload.extra
   assert.deepEqual([extra.timesOpened, extra.daysPresent, extra.daysAbsent], ['3', '2', '0'])
 })
+
+test('the HoS or Owner approves a handed-in class, and "publish all approved" sends only approved classes', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  const approve = (person, classId, approveIt = true) => call(db, person, 'POST', '/api/results/approve', { classId, approve: approveIt })
+
+  // Nothing handed in yet: nothing to approve, and nothing to publish.
+  assert.equal((await approve('hos', 'jss1')).status, 409)
+  const nothing = await call(db, 'hos', 'POST', '/api/results/bulk-publish', {})
+  assert.equal(nothing.status, 400)
+  assert.match(nothing.body.error, /No class has approved results/)
+
+  // JSS 1 is handed in, complete.
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 12, 10, 40]]))
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('e1', [['s-1', 12, 12, 40], ['s-2', 11, 9, 35]]))
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+
+  // Only the HoS or Owner approves.
+  assert.equal((await approve('classTeacher', 'jss1')).status, 403)
+  assert.equal((await approve('ict', 'jss1')).status, 403)
+  const approved = await approve('hos', 'jss1')
+  assert.equal(approved.status, 200, JSON.stringify(approved.body))
+  assert.ok(approved.body.batch.approvedAt)
+  assert.equal(approved.body.batch.approvedBy, 'Head of School')
+  const approvedAt = () => db.db.prepare(`SELECT approved_at FROM result_batches WHERE class_id = 'jss1'`).get().approved_at
+  assert.ok(approvedAt())
+
+  // Withdrawn, then approved by the Owner; reopening the batch clears the approval.
+  assert.equal((await approve('owner', 'jss1', false)).body.batch.approvedAt, null)
+  assert.ok((await approve('owner', 'jss1')).body.batch.approvedAt)
+  assert.equal((await call(db, 'hos', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'draft' })).status, 200)
+  assert.equal(approvedAt(), null)
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+  await approve('hos', 'jss1')
+
+  // One click publishes the approved class only (SS 1 A was never handed in).
+  const published = await call(db, 'hos', 'POST', '/api/results/bulk-publish', {})
+  assert.equal(published.status, 201, JSON.stringify(published.body))
+  assert.equal(published.body.total, 1)
+  const job = db.db.prepare(`SELECT class_ids_json FROM bulk_results_jobs WHERE id = ?`).get(published.body.jobId)
+  assert.deepEqual(JSON.parse(job.class_ids_json), ['jss1'])
+})

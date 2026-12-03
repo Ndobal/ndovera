@@ -191,8 +191,7 @@ import {
   saveCustomSubjectGroup,
   deleteCustomSubjectGroup,
   subjectGroupKey as subjectGroupKeyOf,
-  subjectGroupKey,
-} from './results'
+  subjectGroupKey, setResultBatchApproval, listApprovedResultClassIds, ResultApprovalError } from './results'
 import {
   AcademicError,
   FEE_ADMIN_ROLES,
@@ -10230,6 +10229,8 @@ app.get('/api/schools/:schoolId/website', async (c) => {
 // school's fee and chat look-ups scanned every school's rows. Also in d1/read-indexes.sql.
 // Created from the minute cron, once per isolate; IF NOT EXISTS makes a repeat free.
 const READ_INDEXES = [
+  // The term's approved classes ("Publish all approved") and the term's batches.
+  `CREATE INDEX IF NOT EXISTS idx_result_batches_tenant_term ON result_batches(tenant_id, session_name, term_name, status)`,
   // Parent ⇄ child links had no index: every parent's dashboard and every import row read the whole table.
   `CREATE INDEX IF NOT EXISTS idx_parent_links_parent ON parent_student_links(parent_id, tenant_id, student_id)`,
   `CREATE INDEX IF NOT EXISTS idx_parent_links_tenant_student ON parent_student_links(tenant_id, student_id)`,
@@ -29794,17 +29795,43 @@ app.post('/api/results/bulk-publish', authenticate, async (c) => {
   await ensureBulkResultsJobsTable(c.env.APP_DB)
   const body = await c.req.json().catch(() => ({}))
   let classIds: string[] = Array.isArray(body?.classIds) ? body.classIds.map((v: any) => String(v || '').trim()).filter(Boolean) : []
+  // "Publish all approved": only classes handed in and approved for the term. It used to publish
+  // every class, drafts included, so unfinished results could reach parents.
   if (!classIds.length) {
-    const rows = ((await c.env.APP_DB.prepare(`SELECT id FROM classes WHERE tenantId = ?`).bind(tenantId).all()).results || []) as any[]
-    classIds = rows.map(r => String(r.id))
+    const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''))
+    classIds = await listApprovedResultClassIds(c.env.APP_DB, tenantId, period.sessionName, period.termName)
+    if (!classIds.length) return c.json({ error: `No class has approved results for ${period.termName}, ${period.sessionName}. Approve each handed-in class first.` }, 400)
+    body.session = period.sessionName
+    body.term = period.termName
   }
-  if (!classIds.length) return c.json({ error: 'No classes to publish.' }, 400)
   const jobId = `brj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   const now = new Date().toISOString()
   await c.env.APP_DB.prepare(`INSERT INTO bulk_results_jobs (id, tenant_id, session_name, term_name, class_ids_json, status, total, cursor, published_count, failed_count, errors_json, message, actor_name, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, 0, 0, 0, '[]', 'Queued — distributing results in the background.', ?, ?, ?, ?)`)
     .bind(jobId, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''), JSON.stringify(classIds), classIds.length, String(c.var.user?.name || ''), String(c.var.user?.name || ''), now, now).run()
   c.executionCtx?.waitUntil?.(runDueBulkResultsJobs(c.env).catch(() => {}))
   return c.json({ success: true, jobId, total: classIds.length, message: 'Results are being distributed to students in the background — you can leave this page.' }, 201)
+})
+
+/** The HoS or Owner approves a class's handed-in results for the term, or withdraws the approval. */
+app.post('/api/results/approve', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, RESULT_APPROVER_ROLES)) return c.json({ error: 'Only the Head of School or the Owner approves results.' }, 403)
+  const tenantId = c.var.user?.tenantId
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const classId = String(body.classId || '').trim()
+  if (!classId) return c.json({ error: 'Choose a class.' }, 400)
+  const classRow = await c.env.APP_DB.prepare(`SELECT id, name, arm FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first() as Record<string, any> | null
+  if (!classRow) return c.json({ error: 'Class not found.' }, 404)
+  const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, String(body.sessionName || body.session || ''), String(body.termName || body.term || ''))
+  try {
+    const approve = body.approve !== false
+    const batch = await setResultBatchApproval(c.env.APP_DB, { tenantId, classId, sessionName: period.sessionName, termName: period.termName, actorId: String(c.var.user?.name || c.var.user?.id || ''), approve })
+    await addAudit(c.env.APP_DB, tenantId, { action: approve ? 'classResultsApproved' : 'classResultsApprovalWithdrawn', data: { classId, className: `${classRow.name}${classRow.arm ? ` ${classRow.arm}` : ''}`, by: c.var.user?.name || '', session: period.sessionName, term: period.termName } }).catch(() => null)
+    return c.json({ success: true, batch })
+  } catch (error) {
+    if (error instanceof ResultApprovalError) return c.json({ error: error.message }, error.status as any)
+    throw error
+  }
 })
 
 app.get('/api/results/bulk-jobs', authenticate, async (c) => {

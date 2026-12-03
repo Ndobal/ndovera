@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { getApiBase } from '../../../config/apiBase';
 import MaterialViewer from '../../classroom/materials/MaterialViewer';
@@ -6,6 +6,7 @@ import Flipbook from '../../classroom/materials/Flipbook';
 import ResultReportCard from './ResultReportCard';
 import ProgressReportCard from './ProgressReportCard';
 import { askConfirm } from '../../../shared/components/AppDialog';
+import { printElement } from '../../../shared/print/printElement';
 
 // Result sheets are printed documents: they stay white with dark text in both themes,
 // so these use fixed colours the dark theme does not remap.
@@ -155,8 +156,11 @@ export default function ResultRecordViewer({
     };
   }, [verificationUrl]);
 
+  // Only the result is printed (every page of it), not the app around it.
+  const cardRef = useRef(null);
   function handlePrint() {
-    window.print();
+    const name = String(selectedRecord?.payload?.student?.name || selectedRecord?.studentName || '').trim();
+    printElement(cardRef.current, { title: [name, selectedRecord?.label].filter(Boolean).join(' — ') || 'Result' });
   }
 
   return (
@@ -274,6 +278,7 @@ export default function ResultRecordViewer({
             </button>
           </div>
 
+          <div ref={cardRef}>
           {selectedRecord.payload?.templateLayout ? (
             <ProgressReportCard record={selectedRecord} branding={branding} scoreModel={scoreModel} qrDataUrl={qrDataUrl} isPreview={isPreview} isPractice={isPractice} />
           ) : <ResultReportCard
@@ -285,6 +290,7 @@ export default function ResultRecordViewer({
             isPreview={isPreview}
             isPractice={isPractice}
           />}
+          </div>
         </>
       )}
 

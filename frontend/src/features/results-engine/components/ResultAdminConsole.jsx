@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { getClasses, getSession, getResultsUnpublished } from '../../school/services/schoolApi';
+import { getClasses, getSession, getResultsUnpublished, approveClassResults } from '../../school/services/schoolApi';
 import {
   approvePublishedResults,
   getHoSResultAnalytics,
@@ -319,6 +319,23 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
     }
   }
 
+  // The HoS or Owner approves a handed-in class (or withdraws it); "Publish all approved" then sends them.
+  async function handleApproval(approve) {
+    if (!selectedBatch) return;
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      await approveClassResults({ classId: selectedBatch.classId, sessionName: selectedBatch.sessionName, termName: selectedBatch.termName, approve });
+      setMessage(approve ? `${selectedBatch.className || 'This class'} approved. Publish it now, or with every approved class from "Publish all approved results".` : 'Approval withdrawn.');
+      await loadConsole(selectedBatchKey, classMap);
+    } catch (approvalError) {
+      setError(approvalError.message || 'Unable to change the approval.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleUploadDocuments() {
     if (!selectedBatch || files.length === 0) return;
     setUploading(true);
@@ -429,7 +446,12 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
         </div>
       </section>}
 
-      {(!view || view === 'administration') && <ResultsDistributeBanner session={selectedBatch?.sessionName || ''} term={selectedBatch?.termName || ''} />}
+      {(!view || view === 'administration') && <ResultsDistributeBanner
+        session={selectedBatch?.sessionName || ''}
+        term={selectedBatch?.termName || ''}
+        approvedCount={(data?.batches || []).filter(batch => batch.status === 'submitted' && batch.approvedAt && batch.sessionName === selectedBatch?.sessionName && batch.termName === selectedBatch?.termName).length}
+        waitingCount={(data?.batches || []).filter(batch => batch.status === 'submitted' && !batch.approvedAt && batch.sessionName === selectedBatch?.sessionName && batch.termName === selectedBatch?.termName).length}
+      />}
 
       {view === 'analysis' && data && (
         <section className={`${RESULT_SURFACE} flex flex-wrap items-center gap-3 p-4`}>
@@ -604,6 +626,22 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
 
           {selectedBatch && (
             <div className="flex flex-wrap gap-2">
+              {data?.canPublish && String(selectedBatch.status || '') === 'submitted' && (
+                <button
+                  type="button"
+                  onClick={() => handleApproval(!selectedBatch.approvedAt)}
+                  disabled={saving}
+                  className={selectedBatch.approvedAt ? RESULT_SECONDARY_BUTTON : RESULT_BUTTON}
+                >
+                  {selectedBatch.approvedAt ? 'Withdraw approval' : '✓ Approve results'}
+                </button>
+              )}
+              {data?.canPublish && String(selectedBatch.status || '') === 'submitted' && selectedBatch.approvedAt && (
+                <span className={`self-center text-xs font-semibold ${RESULT_BODY}`}>Approved{selectedBatch.approvedBy ? ` by ${selectedBatch.approvedBy}` : ''} · {new Date(selectedBatch.approvedAt).toLocaleString()}</span>
+              )}
+              {data?.canPublish && String(selectedBatch.status || '') === 'draft' && (
+                <span className={`self-center text-xs font-semibold ${RESULT_BODY}`}>Not handed in yet: the class teacher hands in before you can approve.</span>
+              )}
               {data?.canPublish && String(selectedBatch.status || '') !== 'published' && (
                 <button
                   type="button"

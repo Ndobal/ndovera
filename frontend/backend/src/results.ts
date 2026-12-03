@@ -749,6 +749,37 @@ export async function listResultStudentProfiles(db: D1Database, batchId: string)
   }))
 }
 
+export class ResultApprovalError extends Error {
+  status: number
+  constructor(message: string, status = 409) { super(message); this.status = status }
+}
+
+/**
+ * The HoS or Owner approves a class's handed-in results for the term (or withdraws the
+ * approval). Approved classes are what "Publish all approved" sends out. Handing in again or
+ * reopening the batch clears the approval (updateResultBatchStatus sets it only on publish).
+ */
+export async function setResultBatchApproval(db: D1Database, params: { tenantId: string, classId: string, sessionName: string, termName: string, actorId: string, approve: boolean }) {
+  await ensureResultsTables(db)
+  const row = await db.prepare('SELECT status FROM result_batches WHERE tenant_id = ? AND class_id = ? AND session_name = ? AND term_name = ?')
+    .bind(params.tenantId, params.classId, params.sessionName, params.termName).first() as Record<string, any> | null
+  const status = String(row?.status || 'draft')
+  if (status === 'published') throw new ResultApprovalError('These results are already published.')
+  if (status !== 'submitted') throw new ResultApprovalError('The class teacher has not handed in these results yet.')
+  const now = new Date().toISOString()
+  await db.prepare('UPDATE result_batches SET approved_by = ?, approved_at = ?, updated_at = ? WHERE tenant_id = ? AND class_id = ? AND session_name = ? AND term_name = ?')
+    .bind(params.approve ? params.actorId : null, params.approve ? now : null, now, params.tenantId, params.classId, params.sessionName, params.termName).run()
+  return getResultBatch(db, params.tenantId, params.classId, params.sessionName, params.termName)
+}
+
+/** The classes whose results for the term are handed in and approved, waiting to be published. */
+export async function listApprovedResultClassIds(db: D1Database, tenantId: string, sessionName: string, termName: string) {
+  await ensureResultsTables(db)
+  const rows = await db.prepare(`SELECT class_id FROM result_batches WHERE tenant_id = ? AND session_name = ? AND term_name = ? AND status = 'submitted' AND approved_at IS NOT NULL LIMIT 500`)
+    .bind(tenantId, sessionName, termName).all()
+  return ((rows.results || []) as Record<string, any>[]).map(row => String(row.class_id))
+}
+
 export async function updateResultBatchStatus(db: D1Database, params: { tenantId: string, classId: string, sessionName: string, termName: string, actorId: string, status: 'draft' | 'submitted' | 'published', templateKey?: string, settingsSnapshot?: Record<string, any> }) {
   await ensureResultsTables(db)
   const batchId = await ensureBatchRow(db, params.tenantId, params.classId, params.sessionName, params.termName, params.actorId, params.templateKey, params.settingsSnapshot, { sessionId: (params as any).sessionId, termId: (params as any).termId })

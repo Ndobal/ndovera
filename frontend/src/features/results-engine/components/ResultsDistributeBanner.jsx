@@ -2,9 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { bulkPublishResults, getResultsBulkJobs, retryResultsBulkJob } from '../../school/services/schoolApi';
 import { askConfirm } from '../../../shared/components/AppDialog';
 
-// "Distribute all results" trigger + persistent background-job status. Publishes
-// every class's results to students in the background (survives leaving the page).
-export default function ResultsDistributeBanner({ session = '', term = '' }) {
+// "Publish all approved results": one click publishes every class whose handed-in results
+// the HoS or Owner approved for the term, in the background (it survives leaving the page).
+// Classes not approved (or not handed in) are left alone.
+export default function ResultsDistributeBanner({ session = '', term = '', approvedCount = 0, waitingCount = 0 }) {
   const [jobs, setJobs] = useState([]);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
@@ -25,7 +26,7 @@ export default function ResultsDistributeBanner({ session = '', term = '' }) {
   }, []);
 
   async function distributeAll() {
-    if (!await askConfirm('Distribute results for ALL classes to students now? This runs in the background.')) return;
+    if (!await askConfirm(`Publish the approved results of ${approvedCount} class${approvedCount === 1 ? '' : 'es'} for ${term || 'this term'} to students and parents now? It runs in the background.`)) return;
     setStarting(true); setError('');
     try { await bulkPublishResults({ session, term }); }
     catch (e) { setError(e.message || 'Could not start distribution.'); }
@@ -43,11 +44,11 @@ export default function ResultsDistributeBanner({ session = '', term = '' }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#c9a96e]/40 bg-[#b5e3f4] p-4 dark:border-white/10 dark:bg-slate-900/40">
         <div>
-          <p className="text-sm font-black text-[#191970] dark:text-slate-100">Distribute results to students</p>
-          <p className="text-xs text-[#4a5578] dark:text-slate-400">Publishes every class's results in the background — it keeps going after you leave or go offline.</p>
+          <p className="text-sm font-black text-[#191970] dark:text-slate-100">Publish all approved results{term ? ` · ${term}` : ''}</p>
+          <p className="text-xs text-[#191970] dark:text-slate-300">{approvedCount} class{approvedCount === 1 ? '' : 'es'} approved and ready{waitingCount ? ` · ${waitingCount} handed in, waiting for your approval` : ''}. Only approved classes are published; it keeps going after you leave or go offline.</p>
         </div>
-        <button type="button" onClick={distributeAll} disabled={starting} className="shrink-0 rounded-2xl bg-[#1a5c38] px-5 py-2.5 text-sm font-bold text-[#b5e3f4] transition hover:bg-[#154a2e] disabled:opacity-60">
-          {starting ? 'Starting…' : 'Distribute all results'}
+        <button type="button" onClick={distributeAll} disabled={starting || !approvedCount} className="shrink-0 rounded-2xl bg-[#1a5c38] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#154a2e] disabled:opacity-60">
+          {starting ? 'Starting…' : `Publish ${approvedCount} approved`}
         </button>
       </div>
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
