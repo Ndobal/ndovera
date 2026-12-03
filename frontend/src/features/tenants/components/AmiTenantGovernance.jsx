@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { BankAccountCard, BillPayments, PaymentClaims } from './AmiInvoicePayments';
 import { useLocation } from 'react-router-dom';
 import AmiPlatformAnalytics from './AmiPlatformAnalytics';
 import SchoolAccessPanel from './SchoolAccessPanel';
@@ -315,6 +316,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
     });
   };
 
+  const [openPayments, setOpenPayments] = useState('');
   const loadTermBills = async () => {
     try {
       const result = await getAmiTermBills();
@@ -971,6 +973,11 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
               </div>
             ) : null}
 
+            <div className="mt-4 space-y-3">
+              <BankAccountCard />
+              <PaymentClaims schoolName={tenantId => tenants.find(tenant => tenant.id === tenantId)?.schoolName || 'School'} onChanged={loadTermBills} />
+            </div>
+
             <div className="mt-4 space-y-2">
               {termBills.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-400">No term bills raised yet.</p> : null}
               {termBills.slice(0, 12).map(bill => {
@@ -981,6 +988,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
                       <div>
                         <p className="font-semibold text-slate-800 dark:text-slate-100">{tenants.find(tenant => tenant.id === bill.tenantId)?.schoolName || 'School'} • {bill.session} {bill.term} • {currencyFormatter.format(bill.amount)}</p>
                         {bill.invoiceNo ? <p className="text-xs text-slate-600 dark:text-slate-400">{bill.invoiceNo}{bill.onboardingCents ? ` • includes onboarding ${currencyFormatter.format(bill.onboardingCents / 100)}` : ''}{bill.sentAt ? ` • sent ${new Date(bill.sentAt).toLocaleDateString()} to ${bill.sentTo}` : ' • not sent'}{bill.receiptNo ? ` • receipt ${bill.receiptNo}` : ''}</p> : null}
+                        {bill.status !== 'paid' && Number(bill.paidCents || 0) > 0 ? <p className="text-xs font-bold text-[#1a5c38] dark:text-emerald-300">Paid {currencyFormatter.format(bill.paidCents / 100)} · balance {currencyFormatter.format((bill.amountCents - bill.paidCents) / 100)}</p> : null}
                         <p className="text-xs text-slate-600 dark:text-slate-400">
                           {bill.billableUsers} users × {currencyFormatter.format(bill.ratePerUser)}
                           {bill.graceUntil ? ` • grace to ${new Date(bill.graceUntil).toLocaleDateString()}` : ''}
@@ -1001,6 +1009,10 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
                         {bill.payToken && bill.sentAt && bill.status !== 'paid' ? (
                           <button type="button" onClick={() => handleCopyPayLink(bill)} className="rounded-xl bg-[#c9a96e] px-3 py-2 text-xs font-bold text-[#191970]">Copy pay link</button>
                         ) : null}
+                        <button type="button" onClick={() => setOpenPayments(current => (current === bill.id ? '' : bill.id))}
+                          className="rounded-xl border border-[#191970] px-3 py-2 text-xs font-bold text-[#191970] dark:border-slate-300 dark:text-slate-100">
+                          {openPayments === bill.id ? 'Hide payments' : 'Payments'}
+                        </button>
                         {bill.status !== 'paid' ? (
                           <button type="button" onClick={() => handleMarkBillPaid(bill)} disabled={busyAction === `bill-${bill.id}`}
                             className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 disabled:opacity-60">
@@ -1009,6 +1021,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
                         ) : null}
                       </div>
                     </div>
+                    {openPayments === bill.id ? <BillPayments bill={bill} onChanged={loadTermBills} /> : null}
                   </div>
                 );
               })}

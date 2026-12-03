@@ -38,6 +38,9 @@ export type BillRow = {
   paidReference: string | null, paidBy?: string | null, receiptNo: string | null, graceUntil: string | null, dueAt: string | null,
   sentAt: string | null, onboardingCents: number, createdAt: string | null,
 }
+/** A confirmed payment against a bill (part or whole), counted on its own date. */
+export type InvoicePaymentRow = { id: string, billId: string, tenantId: string, amountCents: number, paidOn: string, method: string, reference: string, recordedBy: string }
+const PAYMENT_METHOD_NAMES: Record<string, string> = { bank_transfer: 'Bank transfer', cash: 'Cash', pos: 'POS', cheque: 'Cheque', flutterwave: 'Flutterwave', other: 'Other' }
 export type OnboardingPayment = { id: string, tenantId: string, txRef: string, amountCents: number, status: string, paidAt: string | null, createdAt: string | null, initiatedBy?: string | null }
 export type Payout = { id: string, partnerName: string, amount: number, status: string, reference: string, createdAt: string }
 export type RecurringRow = { id: string, category: string, description: string, amountCents: number, startMonth: string, endMonth: string | null }
@@ -87,8 +90,17 @@ export function buildFinanceReport(input: {
   now: Date, schools: School[], bills: BillRow[], onboarding: OnboardingPayment[], payouts: Payout[], ledger: LedgerRow[],
   reminders: Array<{ tenantId: string, channel: string, sentAt: string, sentBy: string }>,
   recurring?: RecurringRow[],
+  invoicePayments?: InvoicePaymentRow[],
 }) {
   const nowIso = input.now.toISOString()
+  // Bills paid in parts (or recorded payment by payment) are counted from their payments, each
+  // on its own date; a bill marked paid before payments were recorded counts as before.
+  const invoicePayments = input.invoicePayments || []
+  const paidOnBill = new Map<string, number>()
+  for (const payment of invoicePayments) paidOnBill.set(payment.billId, (paidOnBill.get(payment.billId) || 0) + payment.amountCents)
+  const paymentCount = new Map<string, number>()
+  for (const payment of invoicePayments) paymentCount.set(payment.billId, (paymentCount.get(payment.billId) || 0) + 1)
+  const paidCentsOf = (bill: BillRow) => paidOnBill.has(bill.id) ? Math.min(paidOnBill.get(bill.id) || 0, bill.amountCents) : (bill.status === 'paid' ? bill.amountCents : 0)
   const recurring = input.recurring || []
   const runningCostOf = (month: string) => month > monthOf(nowIso) ? 0
     : recurring.filter(cost => cost.startMonth <= month && (!cost.endMonth || cost.endMonth >= month)).reduce((sum, cost) => sum + naira(cost.amountCents), 0)
@@ -97,8 +109,23 @@ export function buildFinanceReport(input: {
 
   // ── Money in ──
   const payments: Array<{ id: string, at: string, tenantId: string, schoolName: string, amount: number, onboarding: number, kind: string, period: string, method: string, reference: string, recordedBy: string, receiptNo: string }> = []
+  const billById = new Map(input.bills.map(bill => [bill.id, bill]))
+  const onboardingLeft = new Map<string, number>()
+  for (const payment of [...invoicePayments].sort((a, b) => String(a.paidOn).localeCompare(String(b.paidOn)))) {
+    const bill = billById.get(payment.billId)
+    // The onboarding fee is counted from the first money in, up to its amount.
+    const left = onboardingLeft.has(payment.billId) ? onboardingLeft.get(payment.billId) || 0 : Math.min(bill?.onboardingCents || 0, bill?.amountCents || 0)
+    const onboardingCents = Math.min(left, payment.amountCents)
+    onboardingLeft.set(payment.billId, left - onboardingCents)
+    payments.push({
+      id: payment.id, at: `${payment.paidOn}T12:00:00.000Z`, tenantId: payment.tenantId, schoolName: nameOf(payment.tenantId), amount: naira(payment.amountCents), onboarding: naira(onboardingCents),
+      kind: (paymentCount.get(payment.billId) || 0) > 1 || (paidOnBill.get(payment.billId) || 0) < (bill?.amountCents || 0) ? 'Part payment' : (bill?.onboardingCents ? 'Onboarding + term' : 'Term fee'),
+      period: bill ? [bill.term, bill.session].filter(Boolean).join(', ') : '',
+      method: PAYMENT_METHOD_NAMES[payment.method] || 'Other', reference: payment.reference, recordedBy: payment.recordedBy, receiptNo: bill?.receiptNo || '',
+    })
+  }
   for (const bill of input.bills) {
-    if (bill.status !== 'paid' || !bill.paidAt) continue
+    if (bill.status !== 'paid' || !bill.paidAt || paidOnBill.has(bill.id)) continue
     payments.push({
       id: bill.id, at: bill.paidAt, tenantId: bill.tenantId, schoolName: nameOf(bill.tenantId), amount: naira(bill.amountCents), onboarding: naira(Math.min(bill.onboardingCents || 0, bill.amountCents)),
       kind: bill.onboardingCents ? 'Onboarding + term' : 'Term fee', period: [bill.term, bill.session].filter(Boolean).join(', '),
@@ -121,11 +148,12 @@ export function buildFinanceReport(input: {
   const schools = input.schools.map(school => {
     const own = input.bills.filter(bill => bill.tenantId === school.id && bill.status !== 'draft')
     const billed = own.reduce((sum, bill) => sum + bill.amountCents, 0)
-    const paidCents = own.filter(bill => bill.status === 'paid').reduce((sum, bill) => sum + bill.amountCents, 0)
+    const paidCents = own.reduce((sum, bill) => sum + paidCentsOf(bill), 0)
       + input.onboarding.filter(payment => payment.tenantId === school.id && PAID_ONBOARDING.has(String(payment.status || '').toLowerCase())).reduce((sum, payment) => sum + payment.amountCents, 0)
     const owedBills = open.filter(bill => bill.tenantId === school.id)
-    const outstanding = owedBills.reduce((sum, bill) => sum + bill.amountCents, 0)
-    const overdue = owedBills.filter(bill => bill.graceUntil && bill.graceUntil <= nowIso).reduce((sum, bill) => sum + bill.amountCents, 0)
+    // What is still owed: each open bill's balance after the payments made against it.
+    const outstanding = owedBills.reduce((sum, bill) => sum + bill.amountCents - paidCentsOf(bill), 0)
+    const overdue = owedBills.filter(bill => bill.graceUntil && bill.graceUntil <= nowIso).reduce((sum, bill) => sum + bill.amountCents - paidCentsOf(bill), 0)
     const last = payments.find(payment => payment.tenantId === school.id) || null
     const lastReminder = input.reminders.filter(reminder => reminder.tenantId === school.id).sort((a, b) => b.sentAt.localeCompare(a.sentAt))[0] || null
     const oldestDue = owedBills.map(bill => bill.graceUntil || bill.dueAt || '').filter(Boolean).sort()[0] || null

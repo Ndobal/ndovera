@@ -176,3 +176,92 @@ test('a new term reads as not paid until its own bill is paid: onboarding never 
   assert.equal(marked.body.currentTermFee.status, 'paid')
   assert.equal((await call('owner', 'GET', '/api/tenants/term-bills')).body.currentTerm.status, 'paid')
 })
+
+test('part payments: Ami records one, the school reports a transfer, Ami confirms it, the bill is paid and the accounts show each payment', async () => {
+  const { call, db, emails } = await setup()
+  // Ndovera's bank account is shown on the invoice so the school can pay by transfer.
+  assert.equal((await call('ami', 'PUT', '/api/ami/platform-bank-account', { bankName: 'Zenith Bank', accountName: 'Ndovera Ltd', accountNumber: '12AB' })).status, 400)
+  assert.equal((await call('owner', 'PUT', '/api/ami/platform-bank-account', { bankName: 'Zenith Bank', accountName: 'Ndovera Ltd', accountNumber: '1234567890' })).status, 403)
+  assert.equal((await call('ami', 'PUT', '/api/ami/platform-bank-account', { bankName: 'Zenith Bank', accountName: 'Ndovera Ltd', accountNumber: '1234567890' })).status, 200)
+
+  const prepared = await call('ami', 'POST', '/api/ami/tenants/school-a/invoices', { onboardingFee: 50000, session: '2026/2027', term: 'First Term' })
+  const bill = prepared.body.bill
+  assert.equal((await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/payments`, { amount: 1000, method: 'cash' })).status, 409, 'not before it is sent')
+  await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/send`)
+  assert.match(emails.at(-1).content, /Zenith Bank/)
+  assert.match(emails.at(-1).content, /1234567890/)
+
+  // Ami records ₦20,000 by bank transfer: it counts at once.
+  assert.equal((await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/payments`, { amount: '2,000,000', method: 'bank_transfer' })).status, 400, 'not more than the balance')
+  const first = await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/payments`, { amount: '20,000', method: 'bank_transfer', reference: 'TRF-1', paidOn: '2026-11-20' })
+  assert.equal(first.status, 200, JSON.stringify(first.body))
+  assert.deepEqual([first.body.paidCents, first.body.fullyPaid], [2000000, false])
+  // Its own receipt goes to the school by email at once: amount received and the balance.
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const partReceipt = emails.find(email => /received from/.test(email.subject))
+  assert.ok(partReceipt, JSON.stringify(emails.map(email => email.subject)))
+  assert.match(partReceipt.subject, /₦20,000(\.00)? received .*balance ₦31,500/)
+  assert.match(partReceipt.content, /Amount received/)
+
+  // The school sees the balance and the bank account, and reports a transfer.
+  const page = await call(null, 'GET', `/api/public/invoices/${bill.payToken}`)
+  assert.equal(page.body.invoice.paidCents, 2000000)
+  assert.equal(page.body.invoice.bank.accountNumber, '1234567890')
+  assert.equal(page.body.invoice.payments[0].status, 'confirmed')
+  assert.equal((await call(null, 'POST', `/api/public/invoices/${bill.payToken}/payments`, { amount: 31500 })).status, 400, 'the payer name is needed')
+  const claim = await call(null, 'POST', `/api/public/invoices/${bill.payToken}/payments`, { amount: '31,500', payerName: 'Genesis Int. School', reference: 'TRF-2', paidOn: '2026-12-02' })
+  assert.equal(claim.status, 201, JSON.stringify(claim.body))
+  assert.equal(db.db.prepare(`SELECT status FROM tenant_term_bills WHERE id = ?`).get(bill.id).status, 'unpaid', 'a claim alone does not count')
+
+  // Ami sees it waiting, confirms the ₦31,500 actually received: the bill is paid, the receipt goes out.
+  const claims = await call('ami', 'GET', '/api/ami/invoice-payments/claims')
+  assert.equal(claims.body.claims.length, 1)
+  assert.equal((await call('owner', 'POST', `/api/ami/invoice-payments/${claim.body.payment.id}/confirm`, {})).status, 403)
+  assert.equal((await call('ami', 'POST', `/api/ami/invoice-payments/${claim.body.payment.id}/reject`, {})).status, 400, 'a rejection needs a reason')
+  const confirmed = await call('ami', 'POST', `/api/ami/invoice-payments/${claim.body.payment.id}/confirm`, {})
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body))
+  assert.equal(confirmed.body.fullyPaid, true)
+  const row = db.db.prepare(`SELECT status, paid_cents, receipt_no, paid_at FROM tenant_term_bills WHERE id = ?`).get(bill.id)
+  assert.deepEqual([row.status, row.paid_cents], ['paid', 5150000])
+  assert.ok(row.receipt_no)
+  assert.equal(row.paid_at.slice(0, 10), '2026-12-02')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const receipts = emails.filter(email => /received from/.test(email.subject))
+  assert.equal(receipts.length, 2, 'one receipt per confirmed payment')
+  assert.match(receipts[1].subject, /paid in full/)
+
+  // Ami sends the same receipt by WhatsApp or SMS by hand: each payment carries its message.
+  const listed = await call('ami', 'GET', `/api/ami/tenants/term-bills/${bill.id}/payments`)
+  const texts = listed.body.payments.filter(payment => payment.status === 'confirmed').map(payment => payment.receiptText)
+  assert.match(texts[0], /balance ₦31,500/)
+  assert.match(texts[1], /paid in full/)
+  assert.ok(listed.body.payments.every(payment => payment.status !== 'confirmed' || payment.receiptNo))
+
+  // The accounts: two payments, each on its own date; the onboarding fee counted from the first money in.
+  const finance = await call('ami', 'GET', '/api/platform/finance')
+  assert.equal(finance.status, 200, JSON.stringify(finance.body))
+  const mine = finance.body.payments.filter(payment => payment.tenantId === 'school-a')
+  assert.deepEqual(mine.map(payment => [payment.at.slice(0, 10), payment.amount, payment.onboarding, payment.method]).sort(), [['2026-11-20', 20000, 20000, 'Bank transfer'], ['2026-12-02', 31500, 30000, 'Bank transfer']])
+  const school = finance.body.schools.find(entry => entry.tenantId === 'school-a')
+  assert.deepEqual([school.paid, school.outstanding], [51500, 0])
+
+  // A payment recorded by mistake is withdrawn: the bill opens again with its balance.
+  const firstId = (await call('ami', 'GET', `/api/ami/tenants/term-bills/${bill.id}/payments`)).body.payments.find(payment => payment.reference === 'TRF-1').id
+  assert.equal((await call('ami', 'POST', `/api/ami/invoice-payments/${firstId}/withdraw`, { reason: 'Recorded twice' })).status, 200)
+  assert.deepEqual(Object.values(db.db.prepare(`SELECT status, paid_cents FROM tenant_term_bills WHERE id = ?`).get(bill.id)), ['unpaid', 3150000])
+})
+
+test('Ami resets a shareholder password: a new temporary one, changed on first sign-in', async () => {
+  const { call, db } = await setup()
+  const added = await call('ami', 'POST', '/api/ami/shareholders', { name: 'Ada Share', email: 'ada@share.test' })
+  assert.equal(added.status, 200, JSON.stringify(added.body))
+  assert.equal((await call('owner', 'POST', '/api/ami/shareholders/ada%40share.test/reset-password')).status, 403)
+  assert.equal((await call('ami', 'POST', '/api/ami/shareholders/nobody%40share.test/reset-password')).status, 404)
+  const reset = await call('ami', 'POST', '/api/ami/shareholders/ada%40share.test/reset-password')
+  assert.equal(reset.status, 200, JSON.stringify(reset.body))
+  assert.ok(reset.body.temporaryPassword && reset.body.temporaryPassword !== added.body.temporaryPassword)
+  const settings = JSON.parse(db.db.prepare(`SELECT payload FROM settings WHERE studentId = 'ada@share.test'`).get().payload)
+  assert.equal(settings.mustChangePassword, true)
+  const login = await call(null, 'POST', '/api/auth/login', { email: 'ada@share.test', password: reset.body.temporaryPassword })
+  assert.equal(login.status, 200, JSON.stringify(login.body))
+})

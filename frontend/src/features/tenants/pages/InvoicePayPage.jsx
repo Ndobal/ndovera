@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { localMoney } from '../../../shared/pricing/localPrice';
 import { useLocation, useParams } from 'react-router-dom';
-import { confirmInvoicePayment, getPublicInvoice, startInvoiceCheckout } from '../services/tenantApi';
+import { confirmInvoicePayment, getPublicInvoice, reportInvoicePayment, startInvoiceCheckout } from '../services/tenantApi';
 
 // Ndovera's letterhead, as on the emailed invoice and receipt.
 const LETTERHEAD = { email: 'support@ndovera.com', phone: '+234 812 888 2800', website: 'ndovera.com' };
@@ -97,6 +97,12 @@ export function NdoveraBillDocument({ invoice }) {
           </table>
         </div>
         {invoice.pricing?.foreign ? null : <p className="border-l-4 border-[#c9a96e] bg-[#f3fafd] px-3 py-2 text-xs italic">Amount in words: <b>{amountInWords(invoice.amountCents)}</b></p>}
+        {!paid && Number(invoice.paidCents || 0) > 0 ? (
+          <div className="grid grid-cols-2 gap-2 rounded-2xl border border-[#c9a96e] p-3 text-sm">
+            <p>Paid so far</p><p className="text-right font-black text-[#1a5c38]">{naira(invoice.paidCents)}</p>
+            <p className="font-black">Balance due</p><p className="text-right font-black text-[#800000]">{naira(invoice.amountCents - invoice.paidCents)}</p>
+          </div>
+        ) : null}
       </div>
       <div className="border-t-2 border-[#c9a96e] bg-[#fff8ef] px-5 py-3 text-center text-[11px] text-slate-600">
         Questions? Email {LETTERHEAD.email} or call {LETTERHEAD.phone}. · NDOVERA · {LETTERHEAD.website}
@@ -137,6 +143,23 @@ export default function InvoicePayPage() {
     return () => { cancelled = true; };
   }, [token, location.search]);
 
+  // The school tells us about a transfer (or cash/POS) it made; Ndovera confirms it on receipt.
+  const [report, setReport] = useState({ amount: '', payerName: '', paidOn: new Date().toISOString().slice(0, 10), reference: '', method: 'bank_transfer' });
+  const [reporting, setReporting] = useState(false);
+  async function sendReport(event) {
+    event.preventDefault();
+    setReporting(true); setError(''); setNotice('');
+    try {
+      const result = await reportInvoicePayment(token, report);
+      setNotice(result.message || 'Thank you. We will confirm the payment once it reaches our account.');
+      setReport(current => ({ ...current, amount: '', reference: '' }));
+      const data = await getPublicInvoice(token);
+      setInvoice(data.invoice);
+    } catch (err) {
+      setError(err.message || 'Could not send that. Please try again.');
+    } finally { setReporting(false); }
+  }
+
   async function pay() {
     setBusy(true); setError('');
     try {
@@ -158,13 +181,55 @@ export default function InvoicePayPage() {
         {invoice && invoice.status !== 'paid' ? (
           <div className="rounded-3xl bg-white p-5 text-center shadow">
             <button type="button" onClick={pay} disabled={busy} className="rounded-full bg-[#1a5c38] px-8 py-3 text-lg font-black text-white shadow-lg transition-transform hover:-translate-y-0.5 disabled:opacity-60">
-              {busy ? 'Opening Flutterwave…' : `Pay ${naira(invoice.amountCents)} now`}
+              {busy ? 'Opening Flutterwave…' : `Pay ${naira(invoice.amountCents - Number(invoice.paidCents || 0))} now`}
             </button>
             <p className="mt-2 text-xs text-slate-600">Card, bank transfer or USSD, through Flutterwave. Your receipt is emailed as soon as Flutterwave confirms the payment.</p>
             <p className="mt-3 rounded-2xl bg-[#fdecee] px-4 py-2 text-sm text-[#800000]">
               Please pay by <b>{day(invoice.dueAt)}</b>. After that, the Owner, Head of School and ICT accounts are locked until it is paid. Teachers, students, parents and your website are not affected.
             </p>
             {error ? <p role="alert" className="mt-2 text-sm font-semibold text-[#800000]">{error}</p> : null}
+          </div>
+        ) : null}
+        {invoice && invoice.status !== 'paid' && invoice.bank?.accountNumber ? (
+          <div className="rounded-3xl bg-white p-5 text-[#191970] shadow">
+            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#800020]">Or pay by bank transfer</p>
+            <p className="mt-1 text-lg font-black">{invoice.bank.bankName} · <span className="select-all">{invoice.bank.accountNumber}</span></p>
+            <p className="text-sm">{invoice.bank.accountName}</p>
+            <p className="mt-1 text-xs text-slate-700">Use <b>{invoice.invoiceNo}</b> as the payment description.{invoice.bank.note ? ` ${invoice.bank.note}` : ''} You can pay all of it or part of it.</p>
+            <form onSubmit={sendReport} className="mt-4 grid gap-3 border-t border-[#c9a96e]/50 pt-4 sm:grid-cols-2" aria-label="Tell us what you paid">
+              <p className="text-sm font-black sm:col-span-2">Already paid? Tell us, and we will confirm it once it reaches us.</p>
+              <label className="text-xs font-bold text-[#800020]">Amount paid (₦)
+                <input required inputMode="decimal" value={report.amount} onChange={event => setReport(current => ({ ...current, amount: event.target.value }))} className="mt-1 w-full rounded-xl border border-[#c9a96e] bg-white px-3 py-2 text-sm text-[#191970]" placeholder="e.g. 50,000" />
+              </label>
+              <label className="text-xs font-bold text-[#800020]">Date paid
+                <input required type="date" value={report.paidOn} onChange={event => setReport(current => ({ ...current, paidOn: event.target.value }))} className="mt-1 w-full rounded-xl border border-[#c9a96e] bg-white px-3 py-2 text-sm text-[#191970]" />
+              </label>
+              <label className="text-xs font-bold text-[#800020]">Paid in the name of
+                <input required value={report.payerName} onChange={event => setReport(current => ({ ...current, payerName: event.target.value }))} className="mt-1 w-full rounded-xl border border-[#c9a96e] bg-white px-3 py-2 text-sm text-[#191970]" placeholder="Account name on the transfer" />
+              </label>
+              <label className="text-xs font-bold text-[#800020]">How
+                <select value={report.method} onChange={event => setReport(current => ({ ...current, method: event.target.value }))} className="mt-1 w-full rounded-xl border border-[#c9a96e] bg-white px-3 py-2 text-sm text-[#191970]">
+                  <option value="bank_transfer">Bank transfer</option><option value="pos">POS</option><option value="cash">Cash</option><option value="cheque">Cheque</option><option value="other">Other</option>
+                </select>
+              </label>
+              <label className="text-xs font-bold text-[#800020] sm:col-span-2">Transfer reference (optional)
+                <input value={report.reference} onChange={event => setReport(current => ({ ...current, reference: event.target.value }))} className="mt-1 w-full rounded-xl border border-[#c9a96e] bg-white px-3 py-2 text-sm text-[#191970]" />
+              </label>
+              <button type="submit" disabled={reporting} className="rounded-full bg-[#191970] px-6 py-2.5 text-sm font-black text-white disabled:opacity-60 sm:col-span-2">{reporting ? 'Sending…' : 'Send'}</button>
+            </form>
+          </div>
+        ) : null}
+        {invoice?.payments?.length ? (
+          <div className="rounded-3xl bg-white p-5 text-[#191970] shadow">
+            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#800020]">Payments</p>
+            <ul className="mt-2 divide-y divide-[#c9a96e]/40 text-sm">
+              {invoice.payments.map(payment => (
+                <li key={payment.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span>{day(payment.paidOn)} · {payment.method}{payment.reference ? ` · ${payment.reference}` : ''}</span>
+                  <span className="font-black">{naira(payment.amountCents)} · <span className={payment.status === 'confirmed' ? 'text-[#1a5c38]' : payment.status === 'claimed' ? 'text-[#7a4b00]' : 'text-[#800000]'}>{payment.status === 'confirmed' ? 'Confirmed' : payment.status === 'claimed' ? 'Waiting for Ndovera to confirm' : `Not confirmed${payment.rejectReason ? `: ${payment.rejectReason}` : ''}`}</span></span>
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
         {invoice ? (

@@ -22,7 +22,14 @@ export type BillView = {
   id: string, invoiceNo: string, receiptNo?: string, schoolName: string, schoolAddress?: string, sentTo?: string,
   session: string, term: string, lines: BillLine[], amountCents: number, status: string,
   createdAt?: string | null, sentAt?: string | null, dueAt?: string | null, paidAt?: string | null, paidReference?: string | null,
+  /** Confirmed payments so far (part payments); the balance is amountCents − paidCents. */
+  paidCents?: number,
+  /** Ndovera's bank account, shown so a school can pay by transfer. */
+  bank?: { bankName: string, accountName: string, accountNumber: string, note?: string } | null,
 }
+
+/** One payment against an invoice: its own receipt (amount received, paid so far, balance). */
+export type PaymentReceipt = { receiptNo: string, amountCents: number, paidOn: string, method: string, reference: string }
 
 /** The lines of a school's bill: the onboarding fee (if any) and the term's students × rate. */
 export function billLines(input: { onboardingCents: number, students: number, rateCents: number, term?: string, session?: string }): BillLine[] {
@@ -68,7 +75,10 @@ const day = (value?: string | null) => {
 const C = { maroon: '#800000', burgundy: '#800020', midnight: '#191970', gold: '#c9a96e', goldDeep: '#b08d2d', sky: '#b5e3f4', cream: '#fff8ef', green: '#1a5c38' }
 
 /** The shared letterhead, document band, lines table and totals of an invoice or receipt email. */
-function documentHtml(bill: BillView, kind: 'invoice' | 'receipt', extra: { payUrl?: string } = {}) {
+function documentHtml(bill: BillView, kind: 'invoice' | 'receipt', extra: { payUrl?: string, payment?: PaymentReceipt } = {}) {
+  const paidSoFar = Math.max(0, Math.min(Number(bill.paidCents || 0), bill.amountCents))
+  const balance = bill.amountCents - paidSoFar
+  const payment = kind === 'receipt' ? extra.payment : undefined
   const L = NDOVERA_LETTERHEAD
   const isReceipt = kind === 'receipt'
   const rows = bill.lines.map((line, index) => `
@@ -81,7 +91,9 @@ function documentHtml(bill: BillView, kind: 'invoice' | 'receipt', extra: { payU
       <td style="padding:12px 14px;border-bottom:1px solid #e6dcc6;text-align:right;color:${C.midnight};">${esc(naira(line.unitCents ?? line.amountCents))}</td>
       <td style="padding:12px 14px;border-bottom:1px solid #e6dcc6;text-align:right;font-weight:800;color:${C.midnight};">${esc(naira(line.amountCents))}</td>
     </tr>`).join('')
-  const meta = isReceipt
+  const meta = payment
+    ? [['Receipt No.', payment.receiptNo || '—'], ['Invoice No.', bill.invoiceNo], ['Date paid', day(payment.paidOn)], ['Paid by', [payment.method, payment.reference].filter(Boolean).join(' · ') || '—']]
+    : isReceipt
     ? [['Receipt No.', bill.receiptNo || '—'], ['Invoice No.', bill.invoiceNo], ['Date paid', day(bill.paidAt)], ['Reference', bill.paidReference || '—']]
     : [['Invoice No.', bill.invoiceNo], ['Date issued', day(bill.sentAt || bill.createdAt)], ['Pay by', day(bill.dueAt)], ['Period', [bill.term, bill.session].filter(Boolean).join(', ') || '—']]
   const stamp = isReceipt
@@ -134,23 +146,42 @@ function documentHtml(bill: BillView, kind: 'invoice' | 'receipt', extra: { payU
           </tr>
           ${rows}
           <tr style="background:${C.midnight};">
-            <td colspan="3" style="padding:14px;color:${C.gold};font-weight:900;letter-spacing:0.12em;">${isReceipt ? 'TOTAL PAID' : 'TOTAL DUE'}</td>
+            <td colspan="3" style="padding:14px;color:${C.gold};font-weight:900;letter-spacing:0.12em;">${payment ? 'INVOICE TOTAL' : isReceipt ? 'TOTAL PAID' : 'TOTAL DUE'}</td>
             <td style="padding:14px;text-align:right;color:#ffffff;font-size:18px;font-weight:900;">${esc(naira(bill.amountCents))}</td>
           </tr>
         </table>
+        ${payment ? `
+        <table role="presentation" width="100%" style="border-collapse:collapse;margin-top:12px;font-size:14px;color:${C.midnight};border:1px solid ${C.gold};border-radius:12px;">
+          <tr style="background:#eef8f1;"><td style="padding:10px 14px;font-weight:900;">Amount received</td><td style="padding:10px 14px;text-align:right;font-weight:900;font-size:18px;color:${C.green};">${esc(naira(payment.amountCents))}</td></tr>
+          <tr><td style="padding:6px 14px;">Paid so far</td><td style="padding:6px 14px;text-align:right;font-weight:800;">${esc(naira(paidSoFar))}</td></tr>
+          <tr><td style="padding:6px 14px;font-weight:900;">${balance > 0 ? 'Balance due' : 'Balance'}</td><td style="padding:6px 14px;text-align:right;font-weight:900;color:${balance > 0 ? C.maroon : C.green};">${balance > 0 ? esc(naira(balance)) : 'Paid in full'}</td></tr>
+        </table>` : ''}
         <p style="margin:12px 0 0;padding:10px 12px;background:#f3fafd;border-left:4px solid ${C.gold};font-size:12px;font-style:italic;color:${C.midnight};">
-          Amount in words: <b>${esc(amountInWords(bill.amountCents))}</b>
+          Amount in words: <b>${esc(amountInWords(payment ? payment.amountCents : bill.amountCents))}</b>${payment ? ' received' : ''}
         </p>
+        ${!isReceipt && paidSoFar > 0 ? `
+        <table role="presentation" width="100%" style="border-collapse:collapse;margin-top:12px;font-size:14px;color:${C.midnight};">
+          <tr><td style="padding:6px 14px;">Paid so far</td><td style="padding:6px 14px;text-align:right;font-weight:800;color:${C.green};">${esc(naira(paidSoFar))}</td></tr>
+          <tr><td style="padding:6px 14px;font-weight:900;">Balance due</td><td style="padding:6px 14px;text-align:right;font-weight:900;color:${C.maroon};">${esc(naira(balance))}</td></tr>
+        </table>` : ''}
         ${!isReceipt && extra.payUrl ? `
         <div style="text-align:center;margin:24px 0 8px;">
-          <a href="${esc(extra.payUrl)}" style="display:inline-block;background:${C.green};color:#ffffff;text-decoration:none;font-weight:900;padding:14px 30px;border-radius:999px;font-size:16px;letter-spacing:0.04em;">Pay ${esc(naira(bill.amountCents))} now</a>
-          <div style="font-size:12px;color:#5a5a7a;margin-top:8px;">Secure payment by card, bank transfer or USSD through Flutterwave.</div>
+          <a href="${esc(extra.payUrl)}" style="display:inline-block;background:${C.green};color:#ffffff;text-decoration:none;font-weight:900;padding:14px 30px;border-radius:999px;font-size:16px;letter-spacing:0.04em;">Pay ${esc(naira(balance))} now</a>
+          <div style="font-size:12px;color:#5a5a7a;margin-top:8px;">Secure payment by card, bank transfer or USSD through Flutterwave${bill.bank?.accountNumber ? ', or straight to our bank account below. After a transfer, open the link and tell us what you paid so we can confirm it.' : '.'}</div>
         </div>
+        ${bill.bank?.accountNumber ? `
+        <div style="margin:14px 0;padding:12px 14px;border:1px solid ${C.gold};border-radius:12px;background:#fffaf0;font-size:13px;color:${C.midnight};">
+          <div style="font-size:10px;font-weight:800;letter-spacing:0.14em;color:${C.burgundy};text-transform:uppercase;">Pay by bank transfer</div>
+          <div style="margin-top:4px;"><b>${esc(bill.bank.bankName)}</b> · ${esc(bill.bank.accountNumber)} · ${esc(bill.bank.accountName)}</div>
+          <div style="margin-top:2px;">Use <b>${esc(bill.invoiceNo)}</b> as the payment description.${bill.bank.note ? ` ${esc(bill.bank.note)}` : ''}</div>
+        </div>` : ''}
         <p style="font-size:13px;color:${C.maroon};background:#fdecee;border-radius:12px;padding:10px 12px;">
           Please pay by <b>${esc(day(bill.dueAt))}</b>. If it is still unpaid after that date, the Owner, Head of School and ICT accounts will be locked until it is paid.
           Teachers, students and parents are not affected, and your school website stays online.
         </p>` : ''}
-        ${isReceipt ? `<p style="font-size:13px;color:${C.green};font-weight:700;">Thank you. Your payment has been confirmed and your school account is in good standing.</p>` : ''}
+        ${isReceipt ? (payment && balance > 0
+          ? `<p style="font-size:13px;color:${C.green};font-weight:700;">Thank you. This payment has been confirmed. The balance of ${esc(naira(balance))} can be paid from the same invoice link.</p>`
+          : `<p style="font-size:13px;color:${C.green};font-weight:700;">Thank you. Your payment has been confirmed and your school account is in good standing.</p>`) : ''}
       </div>
       <div style="background:${C.cream};border-top:2px solid ${C.gold};padding:14px 22px;font-size:11px;color:#5a5a7a;text-align:center;">
         Questions about this ${isReceipt ? 'receipt' : 'invoice'}? Email ${esc(L.email)} or call ${esc(L.phone)}.<br/>
@@ -166,6 +197,26 @@ export function invoiceEmail(bill: BillView, payUrl: string) {
     subject: `Ndovera invoice ${bill.invoiceNo} for ${bill.schoolName}: ${naira(bill.amountCents)} due by ${day(bill.dueAt)}`,
     html: documentHtml(bill, 'invoice', { payUrl }),
   }
+}
+
+/** The receipt for one payment (part or final), emailed as soon as the payment is confirmed. */
+export function paymentReceiptEmail(bill: BillView, payment: PaymentReceipt) {
+  const balance = Math.max(0, bill.amountCents - Number(bill.paidCents || 0))
+  return {
+    subject: `Ndovera receipt ${payment.receiptNo} — ${naira(payment.amountCents)} received from ${bill.schoolName}${balance > 0 ? ` (balance ${naira(balance)})` : ' (paid in full)'}`,
+    html: documentHtml(bill, 'receipt', { payment }),
+  }
+}
+
+/** The same receipt as a short message, for Ami to send by WhatsApp or SMS. */
+export function paymentReceiptText(bill: BillView, payment: PaymentReceipt) {
+  const balance = Math.max(0, bill.amountCents - Number(bill.paidCents || 0))
+  return [
+    `Ndovera receipt ${payment.receiptNo}`,
+    `Received with thanks from ${bill.schoolName}: ${naira(payment.amountCents)} on ${day(payment.paidOn)} (${payment.method}${payment.reference ? `, ${payment.reference}` : ''}).`,
+    `Invoice ${bill.invoiceNo}: total ${naira(bill.amountCents)}, paid so far ${naira(Number(bill.paidCents || 0))}, ${balance > 0 ? `balance ${naira(balance)}` : 'paid in full'}.`,
+    'Thank you. Ndovera Accounts',
+  ].join('\n')
 }
 
 export function receiptEmail(bill: BillView) {

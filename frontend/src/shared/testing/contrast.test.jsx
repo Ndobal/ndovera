@@ -10,6 +10,8 @@ import AmiProfitLossPage from '../../features/ami/AmiProfitLossPage';
 import AmiShareholdersPage from '../../features/ami/AmiShareholdersPage';
 import AmiPlatformAnalytics from '../../features/tenants/components/AmiPlatformAnalytics';
 import AmiTenantGovernance from '../../features/tenants/components/AmiTenantGovernance';
+import { BankAccountCard, BillPayments, PaymentClaims } from '../../features/tenants/components/AmiInvoicePayments';
+import * as tenantApiMock from '../../features/tenants/services/tenantApi';
 import AmiAuditsPage from '../../app/roles/ami/AmiAuditsPage';
 import AmiReportsPage from '../../app/roles/ami/AmiReportsPage';
 import StudentAssignments from '../../app/roles/student/StudentAssignments';
@@ -251,6 +253,20 @@ test.each([
   const { container } = render(renderPage());
   await waitFor(() => expect(screen.getAllByText(ready).length).toBeGreaterThan(0));
   expectReadable(container, label);
+});
+
+test('invoice payments are readable: the bank account, payments waiting to be confirmed, and the payments of an invoice', async () => {
+  mockPath = '/roles/ami';
+  tenantApiMock.getPlatformBankAccount.mockResolvedValue({ account: { bankName: 'Zenith Bank', accountName: 'Ndovera Ltd', accountNumber: '1234567890', note: '' } });
+  tenantApiMock.getInvoicePaymentClaims.mockResolvedValue({ claims: [{ id: 'c1', tenantId: 't1', amountCents: 3150000, method: 'bank_transfer', paidOn: '2026-12-02', payerName: 'Genesis Int. School', reference: 'TRF-2' }] });
+  tenantApiMock.getInvoicePayments.mockResolvedValue({ bill: { id: 'b1', amountCents: 5150000, paidCents: 2000000, status: 'unpaid' }, payments: [
+    { id: 'p1', amountCents: 2000000, method: 'bank_transfer', paidOn: '2026-11-20', status: 'confirmed', recordedBy: 'Ami', decidedBy: 'Ami', reference: 'TRF-1' },
+    { id: 'p2', amountCents: 500000, method: 'cash', paidOn: '2026-11-25', status: 'rejected', rejectReason: 'Not received', recordedBy: 'School' },
+  ] });
+  const { container } = render(<div><BankAccountCard /><PaymentClaims schoolName={() => 'Genesis International School'} /><BillPayments bill={{ id: 'b1', amountCents: 5150000, paidCents: 2000000, status: 'unpaid' }} /></div>);
+  await waitFor(() => expect(screen.getByText(/Genesis International School/)).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText(/Not received/)).toBeInTheDocument());
+  expectReadable(container, 'Invoice payments');
 });
 
 test.each([

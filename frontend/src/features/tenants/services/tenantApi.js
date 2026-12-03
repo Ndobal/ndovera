@@ -234,6 +234,31 @@ export function sendSchoolInvoice(billId) {
   return requestJson(`/api/ami/tenants/term-bills/${encodeURIComponent(billId)}/send`, { method: 'POST', body: {} });
 }
 
+// Payments against an invoice (all or part). Ami records them; schools report transfers for Ami to confirm.
+export function getInvoicePayments(billId) {
+  return requestJson(`/api/ami/tenants/term-bills/${encodeURIComponent(billId)}/payments`);
+}
+export function recordInvoicePayment(billId, payload) {
+  return requestJson(`/api/ami/tenants/term-bills/${encodeURIComponent(billId)}/payments`, { method: 'POST', body: payload });
+}
+export function getInvoicePaymentClaims() {
+  return requestJson('/api/ami/invoice-payments/claims');
+}
+/** decision: 'confirm' ({ amount? }), 'reject' ({ reason }) or 'withdraw' ({ reason }). */
+export function decideInvoicePayment(paymentId, decision, payload = {}) {
+  return requestJson(`/api/ami/invoice-payments/${encodeURIComponent(paymentId)}/${decision}`, { method: 'POST', body: payload });
+}
+export function getPlatformBankAccount() {
+  return requestJson('/api/ami/platform-bank-account');
+}
+export function savePlatformBankAccount(payload) {
+  return requestJson('/api/ami/platform-bank-account', { method: 'PUT', body: payload });
+}
+/** The school reports a payment it made (it counts once Ami confirms it). */
+export function reportInvoicePayment(token, payload) {
+  return requestJson(`/api/public/invoices/${encodeURIComponent(token)}/payments`, { method: 'POST', body: payload, auth: false });
+}
+
 // Paying an invoice from its link (no sign-in: the link is the secret).
 export function getPublicInvoice(token) {
   return requestJson(`/api/public/invoices/${encodeURIComponent(token)}`, { auth: false });
@@ -288,6 +313,11 @@ export function addShareholder(payload) {
 
 export function setShareholderActive(email, active) {
   return requestJson(`/api/ami/shareholders/${encodeURIComponent(email)}/status`, { method: 'POST', body: { active } });
+}
+
+/** A new temporary password for a shareholder (shown once); they change it on first sign-in. */
+export function resetShareholderPassword(email) {
+  return requestJson(`/api/ami/shareholders/${encodeURIComponent(email)}/reset-password`, { method: 'POST', body: {} });
 }
 
 // Profit and loss, and the monthly running costs it counts.

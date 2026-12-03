@@ -475,8 +475,9 @@ import {
 import { findAnswer, rawAi, rememberAnswer, withKnowledgePool } from './knowledgePool'
 import { AI_PAY_START, AiPayError, chargeGeneration, kindOfAssessment, kindOfMaterial, latestRegeneration, walletSummary } from './aiPay'
 import type { ChargeInput } from './aiPay'
-import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentSettlesBill, receiptEmail } from './platformBills'
+import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
+import { InvoicePaymentError, METHOD_LABELS, assignPaymentReceipt, claimInvoicePayment, decideInvoiceClaim, ensureInvoicePaymentTables, koboOf, listBillPayments, listInvoicePayments, normalizeBankAccount, recordInvoicePayment, withdrawInvoicePayment } from './invoicePayments'
 import {
   TransportError, archiveRoute, assignStudents, board, boardingsFor, driverTrips, expectedForRun, getRun, lagosClock, lagosDate, listAssignments, listRoutes,
   markRun, normalizeDirection, openRun, passQrText, pickupsFor, runsOn, savePickup, saveRoute, setDriverTrips, unassignStudent,
@@ -8724,8 +8725,10 @@ async function loadPlatformFinance(db: D1Database) {
       billableStudents, rateCents,
     })
   }
+  const invoicePayments = await listInvoicePayments(db, 'confirmed').catch(() => [])
   return buildFinanceReport({
     now: new Date(), schools,
+    invoicePayments: invoicePayments.map(payment => ({ id: payment.id, billId: payment.billId, tenantId: payment.tenantId, amountCents: payment.amountCents, paidOn: payment.paidOn, method: payment.method, reference: payment.reference, recordedBy: payment.recordedBy })),
     bills: bills.map(bill => ({ ...bill, paidBy: (bill as any).paidBy || null })) as any,
     onboarding: onboarding.map(payment => ({ id: payment.id, tenantId: payment.tenantId, txRef: payment.txRef, amountCents: payment.amountCents, status: payment.status, paidAt: payment.paidAt, createdAt: payment.createdAt, initiatedBy: payment.initiatedBy })),
     payouts: payouts.map(row => ({ id: String(row.id), partnerName: String(row.partner_name || 'Growth partner'), amount: Number(row.amount || 0), status: String(row.status || ''), reference: String(row.reference || ''), createdAt: String(row.created_at || '') })),
@@ -8889,6 +8892,23 @@ app.post('/api/ami/shareholders/:email/status', authenticate, async (c) => {
   if (settings) await upsertSettings(c.env.APP_DB, email, { ...settings, status })
   await addAudit(c.env.APP_DB, TENANT_PRICING_SETTINGS_KEY, { action: status === 'active' ? 'shareholderRestored' : 'shareholderRemoved', data: { by: c.var.user.id, email } }).catch(() => {})
   return c.json({ success: true, status })
+})
+
+/** Ami resets a shareholder's password: a new temporary one (shown once) they must change on sign-in. */
+app.post('/api/ami/shareholders/:email/reset-password', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const email = decodeURIComponent(c.req.param('email')).trim().toLowerCase()
+  const row = await c.env.APP_DB.prepare(`SELECT id, name, status FROM users WHERE lower(email) = ? AND lower(role) = 'shareholder'`).bind(email).first() as Record<string, any> | null
+  if (!row) return c.json({ error: 'Shareholder not found.' }, 404)
+  const temporaryPassword = gpTempPassword()
+  const existingSettings = await getSettings(c.env.APP_DB, email).catch(() => null)
+  const userSettings = await withHashedPassword({
+    ...(existingSettings || {}), email, name: row.name, role: 'shareholder', primaryRole: 'shareholder', roles: ['shareholder'],
+    status: String(row.status || 'active'), mustChangePassword: true, initialPassword: undefined,
+  }, temporaryPassword)
+  await upsertSettings(c.env.APP_DB, email, userSettings)
+  await addAudit(c.env.APP_DB, TENANT_PRICING_SETTINGS_KEY, { action: 'shareholderPasswordReset', data: { by: c.var.user.id, email } }).catch(() => {})
+  return c.json({ success: true, email, temporaryPassword })
 })
 
 // ─── Profit and loss, monthly running costs ──────────────────────────────────
@@ -9266,18 +9286,96 @@ app.post('/api/ami/tenants/term-bills/:billId/mark-paid', authenticate, async (c
   const payload = await c.req.json().catch(() => ({}))
   const nowIso = new Date().toISOString()
 
-  const bill = await c.env.APP_DB.prepare(`SELECT * FROM tenant_term_bills WHERE id = ?`).bind(billId).first()
+  const bill = await getTermBill(c.env.APP_DB, 'id', billId)
   if (!bill) return c.json({ error: 'Term bill not found.' }, 404)
-
-  await c.env.APP_DB.prepare(
-    `UPDATE tenant_term_bills SET status = 'paid', paid_at = ?, paid_reference = ?, paid_by = ?, updated_at = ? WHERE id = ?`
-  ).bind(nowIso, String(payload.reference || 'ami-recorded'), amiActorName(c), nowIso, billId).run()
-
-  await addAudit(c.env.APP_DB, `tenant:${(bill as any).tenant_id}`, {
-    action: 'termBillMarkedPaid', data: { by: c.var.user.id || 'ami', billId },
-  }).catch(() => {})
-
+  if (bill.status === 'paid') return c.json({ success: true, alreadyPaid: true })
+  // "Mark paid" records the balance as one payment, so the accounts show what came in and when.
+  try {
+    if (bill.status === 'draft') await c.env.APP_DB.prepare(`UPDATE tenant_term_bills SET status = 'unpaid', updated_at = ? WHERE id = ?`).bind(nowIso, billId).run()
+    const recorded = await recordInvoicePayment(c.env.APP_DB, { id: bill.id, tenantId: bill.tenantId, amountCents: bill.amountCents, status: bill.status === 'draft' ? 'unpaid' : bill.status, receiptNo: bill.receiptNo }, {
+      amountCents: bill.amountCents - Number(bill.paidCents || 0), method: String(payload.method || 'other'), reference: String(payload.reference || 'Marked paid by Ami'),
+      paidOn: payload.paidOn, recordedBy: amiActorName(c), source: 'ami',
+    }, () => documentNumber('RCT'))
+    if (recorded.id) c.executionCtx?.waitUntil?.(sendPaymentReceipt(c, recorded.id))
+  } catch (error) { return invoicePaymentFailure(c, error, 'Could not mark the bill paid.') }
+  await c.env.APP_DB.prepare(`UPDATE tenant_term_bills SET paid_by = ? WHERE id = ?`).bind(amiActorName(c), billId).run()
+  await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: 'termBillMarkedPaid', data: { by: c.var.user.id || 'ami', billId } }).catch(() => {})
   return c.json({ success: true })
+})
+
+// ─── Payments against an invoice (part payments) ─────────────────────────────
+
+/** Ami: a bill's payments, confirmed, waiting and rejected. */
+app.get('/api/ami/tenants/term-bills/:billId/payments', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const bill = await getTermBill(c.env.APP_DB, 'id', String(c.req.param('billId') || ''))
+  if (!bill) return c.json({ error: 'Term bill not found.' }, 404)
+  const tenant = await getTenantById(c.env.APP_DB, bill.tenantId)
+  const view = billViewOf(bill, tenant)
+  // Each confirmed payment's receipt as a short message, with what had been paid by then, for WhatsApp or SMS.
+  let running = 0
+  const payments = (await listBillPayments(c.env.APP_DB, bill.id)).sort((a, b) => `${a.paidOn}${a.createdAt}`.localeCompare(`${b.paidOn}${b.createdAt}`)).map(payment => {
+    if (payment.status !== 'confirmed') return payment
+    running += payment.amountCents
+    return { ...payment, receiptText: paymentReceiptText({ ...view, paidCents: running }, { receiptNo: payment.receiptNo || '', amountCents: payment.amountCents, paidOn: payment.paidOn, method: METHOD_LABELS[payment.method] || payment.method, reference: payment.reference }) }
+  })
+  return c.json({ success: true, bill: { id: bill.id, amountCents: bill.amountCents, paidCents: bill.paidCents, status: bill.status }, payments, methods: METHOD_LABELS, school: { name: String(tenant?.schoolName || ''), phone: String(tenant?.ownerPhone || tenant?.phone || '') } })
+})
+
+/** Ami records a payment the school made (all or part): amount in naira, mode, reference, date. Counts at once. */
+app.post('/api/ami/tenants/term-bills/:billId/payments', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const bill = await getTermBill(c.env.APP_DB, 'id', String(c.req.param('billId') || ''))
+  if (!bill) return c.json({ error: 'Term bill not found.' }, 404)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  try {
+    const result = await recordInvoicePayment(c.env.APP_DB, { id: bill.id, tenantId: bill.tenantId, amountCents: bill.amountCents, status: bill.status, receiptNo: bill.receiptNo }, {
+      amountCents: koboOf(body.amount), method: String(body.method || 'bank_transfer'), reference: body.reference, paidOn: body.paidOn, note: body.note, recordedBy: amiActorName(c), source: 'ami',
+    }, () => documentNumber('RCT'))
+    await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: 'invoicePaymentRecorded', data: { billId: bill.id, amount: body.amount, method: body.method, by: amiActorName(c) } }).catch(() => {})
+    if (result.id) c.executionCtx?.waitUntil?.(sendPaymentReceipt(c, result.id))
+    return c.json({ success: true, ...result })
+  } catch (error) { return invoicePaymentFailure(c, error, 'Could not record the payment.') }
+})
+
+/** Ami: payments schools say they made, waiting to be confirmed (newest first). */
+app.get('/api/ami/invoice-payments/claims', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const claims = await listInvoicePayments(c.env.APP_DB, 'claimed', 100)
+  return c.json({ success: true, claims, methods: METHOD_LABELS })
+})
+
+/** Ami confirms a school's payment (with the amount actually received) or rejects it with a reason. */
+app.post('/api/ami/invoice-payments/:id/:decision', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const decision = String(c.req.param('decision') || '')
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const loadBill = (billId: string) => billRefOf(c.env.APP_DB, billId)
+  try {
+    if (decision === 'withdraw') {
+      const totals = await withdrawInvoicePayment(c.env.APP_DB, String(c.req.param('id')), String(body.reason || ''), amiActorName(c), loadBill, () => documentNumber('RCT'))
+      return c.json({ success: true, ...(totals || {}) })
+    }
+    if (decision !== 'confirm' && decision !== 'reject') return c.json({ error: 'Unknown action.' }, 404)
+    const result = await decideInvoiceClaim(c.env.APP_DB, String(c.req.param('id')), { confirm: decision === 'confirm', amount: body.amount, reason: body.reason, by: amiActorName(c) }, loadBill, () => documentNumber('RCT'))
+    await addAudit(c.env.APP_DB, `tenant:${result.payment.tenantId}`, { action: decision === 'confirm' ? 'invoicePaymentConfirmed' : 'invoicePaymentRejected', data: { paymentId: result.payment.id, billId: result.payment.billId, amount: result.payment.amountCents / 100, by: amiActorName(c) } }).catch(() => {})
+    if (decision === 'confirm') c.executionCtx?.waitUntil?.(sendPaymentReceipt(c, result.payment.id))
+    return c.json({ success: true, ...result })
+  } catch (error) { return invoicePaymentFailure(c, error, 'Could not change the payment.') }
+})
+
+/** Ami: Ndovera's bank account, shown on invoices so schools can pay by transfer. */
+app.get('/api/ami/platform-bank-account', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  return c.json({ success: true, account: await ndoveraBankAccount(c.env.APP_DB) })
+})
+app.put('/api/ami/platform-bank-account', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  try {
+    const account = normalizeBankAccount(await c.req.json().catch(() => ({})))
+    await upsertSettings(c.env.APP_DB, NDOVERA_BANK_SETTINGS_KEY, { ...account, updatedBy: amiActorName(c), updatedAt: new Date().toISOString() })
+    return c.json({ success: true, account: await ndoveraBankAccount(c.env.APP_DB) })
+  } catch (error) { return invoicePaymentFailure(c, error, 'Could not save the bank account.') }
 })
 
 // ─── Ndovera invoices to schools ─────────────────────────────────────────────
@@ -9294,13 +9392,56 @@ function invoicePayUrl(c: any, token: string) {
   return `${base}/invoice/${encodeURIComponent(token)}`
 }
 
-function billViewOf(bill: ReturnType<typeof mapTermBillRow>, tenant: Record<string, any> | null): BillView {
+// Ndovera's bank account, shown on invoices and the pay page (Ami → Term billing).
+const NDOVERA_BANK_SETTINGS_KEY = 'system:ndovera-bank-account'
+async function ndoveraBankAccount(db: D1Database) {
+  const saved = await getSettings(db, NDOVERA_BANK_SETTINGS_KEY).catch(() => null)
+  return saved && saved.accountNumber ? { bankName: String(saved.bankName || ''), accountName: String(saved.accountName || ''), accountNumber: String(saved.accountNumber || ''), note: String(saved.note || '') } : null
+}
+
+/** A bill as the payment helpers need it. */
+async function billRefOf(db: D1Database, billId: string) {
+  const bill = await getTermBill(db, 'id', billId)
+  return bill ? { id: bill.id, tenantId: bill.tenantId, amountCents: bill.amountCents, status: bill.status, receiptNo: bill.receiptNo } : null
+}
+
+/**
+ * Every confirmed payment gets its own receipt (amount received, paid so far, balance), emailed
+ * to the school once, straight away. WhatsApp and SMS are sent by Ami by hand (Payments list).
+ */
+async function sendPaymentReceipt(c: any, paymentId: string) {
+  try {
+    const payment = await assignPaymentReceipt(c.env.APP_DB, paymentId, () => documentNumber('RCT'))
+    if (!payment || payment.status !== 'confirmed' || payment.receiptSentAt) return
+    const bill = await getTermBill(c.env.APP_DB, 'id', payment.billId)
+    if (!bill) return
+    const tenant = await getTenantById(c.env.APP_DB, bill.tenantId)
+    const to = bill.sentTo || schoolContactEmail(tenant)
+    if (!to || !c.env.ZOHO_MAIL_ACCOUNT_ID) return
+    const email = paymentReceiptEmail(billViewOf(bill, tenant), { receiptNo: payment.receiptNo || '', amountCents: payment.amountCents, paidOn: payment.paidOn, method: METHOD_LABELS[payment.method] || payment.method, reference: payment.reference })
+    const sent = await sendZohoEmail(c.env, { to: [to], subject: email.subject, html: email.html })
+    if (sent.sent.length) {
+      const stamp = new Date().toISOString()
+      await c.env.APP_DB.prepare(`UPDATE platform_invoice_payments SET receipt_sent_at = ? WHERE id = ?`).bind(stamp, payment.id).run()
+      if (bill.status === 'paid') await c.env.APP_DB.prepare(`UPDATE tenant_term_bills SET receipt_sent_at = COALESCE(receipt_sent_at, ?) WHERE id = ?`).bind(stamp, bill.id).run()
+    }
+  } catch (error) { console.error('Payment receipt failed', error) }
+}
+
+function invoicePaymentFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof InvoicePaymentError) return c.json({ success: false, error: error.message, message: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, error: fallback, message: fallback }, 500)
+}
+
+function billViewOf(bill: ReturnType<typeof mapTermBillRow>, tenant: Record<string, any> | null, bank: BillView['bank'] = null): BillView {
   const lines = bill.lines?.length ? bill.lines : billLines({ onboardingCents: bill.onboardingCents, students: bill.billableUsers, rateCents: Math.round(bill.ratePerUser * KOBO_PER_NAIRA), term: bill.term, session: bill.session })
   return {
     id: bill.id, invoiceNo: bill.invoiceNo || bill.id, receiptNo: bill.receiptNo || '', schoolName: String(tenant?.schoolName || 'Your school'),
     schoolAddress: [tenant?.addressLine, tenant?.city, tenant?.state].filter(Boolean).join(', '), sentTo: bill.sentTo || schoolContactEmail(tenant),
     session: bill.session, term: bill.term, lines, amountCents: bill.amountCents, status: bill.status,
     createdAt: bill.createdAt, sentAt: bill.sentAt, dueAt: bill.dueAt, paidAt: bill.paidAt, paidReference: bill.paidReference,
+    paidCents: bill.paidCents, bank,
   }
 }
 
@@ -9324,26 +9465,18 @@ async function settleInvoicePayment(c: any, txRef: string) {
   const verified = await verifyFlutterwavePayment(c, txRef)
   const data = verified?.data || {}
   const tx = { status: String(data.status || ''), currency: String(data.currency || ''), amount: Number(data.amount || 0), txRef: String(data.tx_ref || '') }
-  if (!paymentSettlesBill(bill, tx)) return { paid: false, bill }
-  const nowIso = new Date().toISOString()
-  const receiptNo = documentNumber('RCT')
+  // Flutterwave's own record decides: successful, in naira, for this bill. The amount paid is
+  // recorded as a payment (the balance, usually; a part payment counts as part).
+  if (String(tx.status).toLowerCase() !== 'successful' || String(tx.currency).toUpperCase() !== 'NGN' || !tx.txRef.startsWith(`nbill_${bill.id}_`) || !(tx.amount > 0)) return { paid: false, bill }
   // Who paid, as Flutterwave recorded the customer.
   const payer = [data.customer?.name, data.customer?.email].filter(Boolean).join(' · ')
-  const updated = await c.env.APP_DB.prepare(`UPDATE tenant_term_bills SET status = 'paid', paid_at = ?, paid_reference = ?, receipt_no = ?, paid_by = ?, updated_at = ? WHERE id = ? AND status != 'paid'`)
-    .bind(nowIso, `Flutterwave ${data.id || txRef}`, receiptNo, payer ? `Flutterwave — ${payer}` : 'Flutterwave', nowIso, bill.id).run()
-  if (!Number(updated?.meta?.changes || 0)) return { paid: true, bill: await getTermBill(c.env.APP_DB, 'id', bill.id), alreadyPaid: true }
-  const paidBill = await getTermBill(c.env.APP_DB, 'id', bill.id)
-  const tenant = await getTenantById(c.env.APP_DB, bill.tenantId)
-  await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: 'invoicePaid', data: { billId: bill.id, txRef, amount: bill.amount } }).catch(() => {})
-  const to = paidBill?.sentTo || schoolContactEmail(tenant)
-  if (paidBill && to && c.env.ZOHO_MAIL_ACCOUNT_ID) {
-    try {
-      const email = receiptEmail(billViewOf(paidBill, tenant))
-      const sent = await sendZohoEmail(c.env, { to: [to], subject: email.subject, html: email.html })
-      if (sent.sent.length) await c.env.APP_DB.prepare(`UPDATE tenant_term_bills SET receipt_sent_at = ? WHERE id = ?`).bind(new Date().toISOString(), bill.id).run()
-    } catch (error) { console.error('Receipt email failed', error) }
-  }
-  return { paid: true, bill: paidBill }
+  const result = await recordInvoicePayment(c.env.APP_DB, { id: bill.id, tenantId: bill.tenantId, amountCents: bill.amountCents, status: bill.status, receiptNo: bill.receiptNo }, {
+    amountCents: Math.round(tx.amount * 100), method: 'flutterwave', reference: `Flutterwave ${data.id || txRef}`, payerName: payer, recordedBy: 'Flutterwave', source: 'online',
+  }, () => documentNumber('RCT'))
+  if (result.becamePaid) await c.env.APP_DB.prepare(`UPDATE tenant_term_bills SET paid_reference = ?, paid_by = ? WHERE id = ?`).bind(`Flutterwave ${data.id || txRef}`, payer ? `Flutterwave — ${payer}` : 'Flutterwave', bill.id).run()
+  if (!result.duplicate) await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: result.fullyPaid ? 'invoicePaid' : 'invoicePartPaid', data: { billId: bill.id, txRef, amount: tx.amount } }).catch(() => {})
+  if (result.id) await sendPaymentReceipt(c, result.id)
+  return { paid: result.fullyPaid, partPaid: !result.fullyPaid, bill: await getTermBill(c.env.APP_DB, 'id', bill.id) }
 }
 
 /** Ami prepares a bill for one school: the onboarding fee (optional) plus this term's students × rate. Saved as a draft. */
@@ -9392,7 +9525,7 @@ app.get('/api/ami/tenants/term-bills/:billId/invoice', authenticate, async (c) =
   const bill = await getTermBill(c.env.APP_DB, 'id', String(c.req.param('billId') || ''))
   if (!bill) return c.json({ error: 'Bill not found.' }, 404)
   const tenant = await getTenantById(c.env.APP_DB, bill.tenantId)
-  const view = billViewOf(bill, tenant)
+  const view = billViewOf(bill, tenant, await ndoveraBankAccount(c.env.APP_DB))
   const html = invoiceEmail({ ...view, dueAt: bill.dueAt || new Date(Date.now() + INVOICE_PAY_DAYS * 86400000).toISOString() }, bill.payToken ? invoicePayUrl(c, bill.payToken) : '#').html
   return c.json({ success: true, invoice: view, html, sendTo: schoolContactEmail(tenant), payUrl: bill.payToken ? invoicePayUrl(c, bill.payToken) : '' })
 })
@@ -9418,7 +9551,7 @@ app.post('/api/ami/tenants/term-bills/:billId/send', authenticate, async (c) => 
     .bind(to, nowIso, dueAt, dueAt, documentNumber('INV'), crypto.randomUUID().replace(/-/g, ''), nowIso, bill.id).run()
   bill = await getTermBill(c.env.APP_DB, 'id', bill.id)
   if (!bill) return c.json({ error: 'Bill not found.' }, 404)
-  const email = invoiceEmail(billViewOf(bill, tenant), invoicePayUrl(c, bill.payToken))
+  const email = invoiceEmail(billViewOf(bill, tenant, await ndoveraBankAccount(c.env.APP_DB)), invoicePayUrl(c, bill.payToken))
   const result = await sendZohoEmail(c.env, { to: [to], subject: email.subject, html: email.html })
   await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: first ? 'invoiceSent' : 'invoiceReminderSent', data: { by: c.var.user.id || 'ami', billId: bill.id, to, delivered: result.sent.length > 0 } }).catch(() => {})
   if (!result.sent.length) return c.json({ success: false, error: `The email to ${to} could not be delivered. The bill is marked as sent; try again.`, bill }, 502)
@@ -10025,7 +10158,23 @@ app.get('/api/public/invoices/:token', async (c) => {
   if (!bill || bill.status === 'draft') return c.json({ success: false, message: 'Invoice not found.' }, 404)
   const tenant = await getTenantById(c.env.APP_DB, bill.tenantId)
   const pricing = await ruleFor(c.env.APP_DB, countryForTenant(tenant?.country, visitorCountry(c)))
-  return c.json({ success: true, invoice: { ...billViewOf(bill, tenant), pricing: { ...pricing, surcharge: tenant?.discountCode ? 0 : pricing.surcharge } } })
+  // What the school has paid and told us about (amounts, dates, status; no internal notes).
+  const payments = (await listBillPayments(c.env.APP_DB, bill.id)).map(payment => ({
+    id: payment.id, amountCents: payment.amountCents, method: METHOD_LABELS[payment.method] || payment.method, paidOn: payment.paidOn,
+    status: payment.status, reference: payment.reference, rejectReason: payment.rejectReason,
+  }))
+  return c.json({ success: true, invoice: { ...billViewOf(bill, tenant, await ndoveraBankAccount(c.env.APP_DB)), payments, pricing: { ...pricing, surcharge: tenant?.discountCode ? 0 : pricing.surcharge } } })
+})
+
+/** The school tells Ndovera it paid (by transfer, usually): it counts once Ami confirms it. */
+app.post('/api/public/invoices/:token/payments', async (c) => {
+  const bill = await getTermBill(c.env.APP_DB, 'pay_token', String(c.req.param('token') || ''))
+  if (!bill || bill.status === 'draft') return c.json({ success: false, message: 'Invoice not found.' }, 404)
+  try {
+    const claim = await claimInvoicePayment(c.env.APP_DB, { id: bill.id, tenantId: bill.tenantId, amountCents: bill.amountCents, status: bill.status, receiptNo: bill.receiptNo }, await c.req.json().catch(() => ({})))
+    await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: 'invoicePaymentClaimed', data: { billId: bill.id, amount: claim.amountCents / 100, payer: claim.payerName } }).catch(() => {})
+    return c.json({ success: true, payment: { id: claim.id, amountCents: claim.amountCents, status: claim.status }, message: 'Thank you. We will confirm the payment once it reaches our account, and the balance will update.' }, 201)
+  } catch (error) { return invoicePaymentFailure(c, error, 'Could not send that. Please try again.') }
 })
 
 app.post('/api/public/invoices/:token/checkout', async (c) => {
@@ -10037,7 +10186,7 @@ app.post('/api/public/invoices/:token/checkout', async (c) => {
   const txRef = `nbill_${bill.id}_${Math.random().toString(36).slice(2, 8)}`
   try {
     const provider = await createFlutterwavePayment(c, {
-      tx_ref: txRef, amount: (bill.amountCents / KOBO_PER_NAIRA).toFixed(2), currency: 'NGN',
+      tx_ref: txRef, amount: ((bill.amountCents - Number(bill.paidCents || 0)) / KOBO_PER_NAIRA).toFixed(2), currency: 'NGN',
       redirect_url: `${invoicePayUrl(c, token)}?payment_ref=${encodeURIComponent(txRef)}`,
       customer: { email: schoolContactEmail(tenant) || 'support@ndovera.com', name: String(tenant?.schoolName || 'School') },
       customizations: { title: `Ndovera invoice ${bill.invoiceNo}`, description: `${tenant?.schoolName || 'School'}: ${bill.term} ${bill.session}`, logo: 'https://ndovera.com/apple-touch-icon.png' },
@@ -19732,7 +19881,7 @@ async function ensureTermBillsTable(db: D1Database) {
   if (_initializedTables.has('tenant_term_bills')) return
   await db.prepare(TERM_BILLS_DDL).run()
   // Invoices: lines (onboarding + students), a draft until Ami sends it, a secret pay link, and the receipt.
-  for (const column of ['onboarding_cents INTEGER', 'lines TEXT', 'invoice_no TEXT', 'pay_token TEXT', 'sent_at TEXT', 'sent_to TEXT', 'receipt_no TEXT', 'receipt_sent_at TEXT', 'pay_tx_ref TEXT', 'paid_by TEXT']) {
+  for (const column of ['onboarding_cents INTEGER', 'lines TEXT', 'invoice_no TEXT', 'pay_token TEXT', 'sent_at TEXT', 'sent_to TEXT', 'receipt_no TEXT', 'receipt_sent_at TEXT', 'pay_tx_ref TEXT', 'paid_by TEXT', 'paid_cents INTEGER']) {
     try { await db.exec(`ALTER TABLE tenant_term_bills ADD COLUMN ${column}`) } catch {}
   }
   await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_term_bills_period ON tenant_term_bills (tenant_id, session, term)`).run().catch(() => {})
@@ -19766,6 +19915,8 @@ function mapTermBillRow(row: any) {
     receiptNo: row.receipt_no || null,
     receiptSentAt: row.receipt_sent_at || null,
     paidBy: row.paid_by || null,
+    // Confirmed payments so far (a bill paid before payments were recorded one by one counts as paid in full).
+    paidCents: row.paid_cents === null || row.paid_cents === undefined ? (String(row.status) === 'paid' ? amountCents : 0) : Number(row.paid_cents),
   }
 }
 

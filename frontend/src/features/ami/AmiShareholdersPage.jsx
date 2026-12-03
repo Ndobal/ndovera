@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { BanknotesIcon, ChartPieIcon, ReceiptPercentIcon, UserGroupIcon } from '@heroicons/react/24/outline';
 import {
   addShareholder, declareProfitShare, getPlatformShares, listShareholders, payShareholderLine, recordShareEvent,
-  saveSharePolicy, setShareholderActive, voidProfitShare, voidShareEvent,
-} from '../tenants/services/tenantApi';
+  saveSharePolicy, setShareholderActive, voidProfitShare, voidShareEvent, resetShareholderPassword } from '../tenants/services/tenantApi';
 import { askConfirm, askText } from '../../shared/components/AppDialog';
 import { AmiPage, FIELD, Panel, Pill, PRIMARY, SECONDARY, StatCard, TD, TH, monthLabel, naira, shortDate } from './AmiUi';
 
@@ -92,8 +91,19 @@ function AccessPanel() {
     try { await setShareholderActive(row.email, active); load(); } catch (err) { setError(err.message); }
   }
 
+  async function resetPassword(row) {
+    if (!(await askConfirm(`Give ${row.name} a new temporary password? Their current password stops working; they choose a new one when they sign in.`))) return;
+    setError(''); setIssued(null);
+    try {
+      const result = await resetShareholderPassword(row.email);
+      setIssued({ ...result, name: row.name, reset: true });
+    } catch (err) { setError(err.message); }
+  }
+
   const signInUrl = `${window.location.origin}/login`;
-  const message = issued?.temporaryPassword ? `Hello ${issued.name}, you now have read-only access to Ndovera's finances. Sign in at ${signInUrl} with ${issued.email} and the temporary password ${issued.temporaryPassword}. You will be asked to choose your own password.` : '';
+  const message = !issued?.temporaryPassword ? '' : issued.reset
+    ? `Hello ${issued.name}, your Ndovera password has been reset. Sign in at ${signInUrl} with ${issued.email} and the temporary password ${issued.temporaryPassword}. You will be asked to choose your own password.`
+    : `Hello ${issued.name}, you now have read-only access to Ndovera's finances. Sign in at ${signInUrl} with ${issued.email} and the temporary password ${issued.temporaryPassword}. You will be asked to choose your own password.`;
 
   return (
     <div className="grid gap-4 p-4 lg:grid-cols-3">
@@ -110,7 +120,7 @@ function AccessPanel() {
           <div className="mt-4 rounded-lg border border-[#c9a96e] bg-[#fff8ef] p-3 text-sm text-[#0b1f3a]">
             {issued.temporaryPassword ? (
               <>
-                <p className="font-bold">Temporary password for {issued.email}</p>
+                <p className="font-bold">{issued.reset ? 'New temporary password' : 'Temporary password'} for {issued.email}</p>
                 <p className="my-1 select-all rounded bg-white px-2 py-1 font-mono text-base">{issued.temporaryPassword}</p>
                 <p className="text-xs">Shown once. Send it privately:</p>
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -132,7 +142,12 @@ function AccessPanel() {
                 <td className={TD}>{row.email}</td>
                 <td className={TD}>{shortDate(row.createdAt)}</td>
                 <td className={TD}>{row.status === 'active' ? <Pill tone="good">Active</Pill> : <Pill tone="bad">Off</Pill>}</td>
-                <td className={TD}><button type="button" className="text-xs font-bold text-[#191970] underline dark:text-indigo-200" onClick={() => toggle(row)}>{row.status === 'active' ? 'Turn off' : 'Turn on'}</button></td>
+                <td className={TD}>
+                  <span className="flex flex-wrap gap-3">
+                    <button type="button" className="text-xs font-bold text-[#191970] underline dark:text-indigo-200" onClick={() => resetPassword(row)}>Reset password</button>
+                    <button type="button" className="text-xs font-bold text-[#191970] underline dark:text-indigo-200" onClick={() => toggle(row)}>{row.status === 'active' ? 'Turn off' : 'Turn on'}</button>
+                  </span>
+                </td>
               </tr>
             ))}
             {rows && !rows.length ? <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-600 dark:text-slate-300">No shareholder has sign-in access yet.</td></tr> : null}
