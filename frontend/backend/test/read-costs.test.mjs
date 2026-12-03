@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { D1Shim } from './d1-shim.mjs'
 import { newQuestionsReport } from './build/requestedExams.mjs'
+import { ensureProspectTables } from './build/prospects.mjs'
 
 // The Workers Free plan stops all database queries at 5M rows read a day. These are the heaviest
 // everyday reads found on production (Nov 2026): each must use its index, not walk a table.
@@ -64,6 +65,16 @@ test('a class\'s attendance comes from an index, already in date order', () => {
   const steps = plan(database(), `SELECT * FROM student_attendance_school WHERE tenant_id = 'a' AND class_id = 'c' ORDER BY date DESC`)
   assert.match(steps, /idx_attendance_school_class_date \(tenant_id=\? AND class_id=\?\)/)
   assert.doesNotMatch(steps, /TEMP B-TREE/)
+})
+
+test('the outreach vault reads totals by primary key and recent messages from the sent-time index', async () => {
+  const db = new D1Shim()
+  await ensureProspectTables(db)
+  const totalsPlan = plan(db, `SELECT sent_count, failed_count FROM prospect_message_totals WHERE id = 1`)
+  assert.match(totalsPlan, /SEARCH prospect_message_totals USING INTEGER PRIMARY KEY/)
+  const historyPlan = plan(db, `SELECT m.id, m.subject, m.sent_at, m.result, p.email, p.school_name FROM prospect_messages m LEFT JOIN prospect_schools p ON p.id = m.prospect_id ORDER BY m.sent_at DESC LIMIT 100`)
+  assert.match(historyPlan, /SCAN m USING INDEX idx_prospect_messages_day/)
+  assert.doesNotMatch(historyPlan, /TEMP B-TREE/)
 })
 
 test('the night builder pages through curriculum topics without sorting them all', () => {

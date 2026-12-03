@@ -352,5 +352,58 @@ export function getOutreach(params = {}) {
 export const saveOutreachSettings = settings => requestJson('/api/ami/outreach/settings', { method: 'PUT', body: settings });
 export const addOutreachSources = body => requestJson('/api/ami/outreach/sources', { method: 'POST', body });
 export const removeOutreachSource = id => requestJson(`/api/ami/outreach/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const addOutreachProspects = body => requestJson('/api/ami/outreach/prospects', { method: 'POST', body });
+export const removeOutreachProspect = id => requestJson(`/api/ami/outreach/prospects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const getOutreachVault = () => requestJson('/api/ami/outreach/vault');
+export async function sendOutreachNow(body, onProgress = () => {}) {
+  const response = await fetch(getApiUrl('/api/ami/outreach/send-now'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { ...buildHeaders(), Accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || data.message || 'Unable to send outreach emails.');
+  }
+  const reader = response.body?.getReader?.();
+  if (!reader || typeof TextDecoder === 'undefined') {
+    const text = await response.text();
+    const events = text.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5).trim()));
+    events.forEach(onProgress);
+    const result = events.find(event => event.type === 'complete');
+    const failure = events.find(event => event.type === 'error');
+    if (failure) throw new Error(failure.error || 'Sending failed.');
+    if (result) return result;
+    throw new Error('The send stream ended before a final result was received.');
+  }
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const processLine = line => {
+    if (!line.startsWith('data:')) return null;
+    const event = JSON.parse(line.slice(5).trim());
+    onProgress(event);
+    if (event.type === 'error') throw new Error(event.error || 'Sending failed.');
+    return event.type === 'complete' ? event : null;
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const event = processLine(line);
+        if (event) return event;
+      }
+      if (done) break;
+    }
+    if (buffer) {
+      const event = processLine(buffer);
+      if (event) return event;
+    }
+  } finally { reader.releaseLock?.(); }
+  throw new Error('The send stream ended before a final result was received.');
+}
 export const setProspectStatus = (id, status) => requestJson(`/api/ami/outreach/prospects/${encodeURIComponent(id)}/status`, { method: 'POST', body: { status } });
 export const gatherOutreachNow = () => requestJson('/api/ami/outreach/gather-now', { method: 'POST', body: {} });

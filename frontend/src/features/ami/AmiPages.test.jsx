@@ -1,10 +1,12 @@
 import React from 'react';
+import * as XLSX from 'xlsx';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import AmiFinancePage from './AmiFinancePage';
 import AmiOverview from './AmiOverview';
 import AmiTenantGovernance from '../tenants/components/AmiTenantGovernance';
+import AmiOutreachPage from './AmiOutreachPage';
 import { askConfirm } from '../../shared/components/AppDialog';
-import { getAmiTenants, getAmiTermBills, getPlatformFinance, sendPlatformReminders } from '../tenants/services/tenantApi';
+import { addOutreachProspects, getAmiTenants, getAmiTermBills, getOutreach, getOutreachVault, getPlatformFinance, removeOutreachProspect, sendOutreachNow, sendPlatformReminders } from '../tenants/services/tenantApi';
 
 jest.mock('react-router-dom', () => ({
   Link: ({ to, children, className }) => <a href={to} className={className}>{children}</a>,
@@ -90,4 +92,53 @@ test('Billing & Pricing has the pricing, term billing and discount panels', asyn
   expect(await screen.findByText('Plan Pricing')).toBeTruthy();
   expect(screen.getByText('Term Billing')).toBeTruthy();
   expect(screen.getByText('Discount Codes')).toBeTruthy();
+});
+
+test('Outreach: Ami can add a school email and remove an existing one', async () => {
+  sendOutreachNow.mockImplementation(async (body, onProgress) => {
+    onProgress({ type: 'starting', processed: 0, total: null, sent: 0, failed: 0 });
+    onProgress({ type: 'start', processed: 0, total: 1, sent: 0, failed: 0 });
+    const result = { sent: 1, failed: 0, skipped: 0, limited: false };
+    onProgress({ type: 'progress', processed: 1, total: 1, sent: 1, failed: 0 });
+    onProgress({ type: 'complete', ...result });
+    return result;
+  });
+  getOutreachVault.mockResolvedValue({
+    totals: { sent_count: 7, failed_count: 2 },
+    messages: [{ id: 'message-1', email: 'office@school.ng', school_name: 'School', subject: 'An introduction', sent_at: new Date().toISOString(), result: 'sent' }],
+  });
+  getOutreach.mockResolvedValue({
+    byStatus: [], byCountry: [], countries: { NG: 'Nigeria' }, sources: [], prospects: [
+      { id: 'prospect-1', email: 'office@school.ng', domain: 'school.ng', school_name: 'School', country: 'NG', status: 'new', step: 0 },
+    ], sentToday: 0, emailReady: true, searchReady: false, settings: null,
+  });
+  render(<AmiOutreachPage />);
+
+  fireEvent.change(await screen.findByLabelText('Paste email addresses'), { target: { value: 'hello@academy.ng, second@academy.ng' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add emails' }));
+  await waitFor(() => expect(addOutreachProspects).toHaveBeenCalledWith({ emails: ['hello@academy.ng', 'second@academy.ng'], country: 'NG' }));
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['Email'], ['file@academy.ng']]), 'Contacts');
+  const file = new File([XLSX.write(workbook, { bookType: 'xlsx', type: 'array' })], 'contacts.xlsx');
+  fireEvent.change(screen.getByLabelText('Upload Excel/CSV'), { target: { files: [file] } });
+  await waitFor(() => expect(screen.getByLabelText('Paste email addresses').value).toBe('file@academy.ng'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add emails' }));
+  await waitFor(() => expect(addOutreachProspects).toHaveBeenCalledWith({ emails: ['file@academy.ng'], country: 'NG' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Send now (all)' }));
+  await waitFor(() => expect(sendOutreachNow).toHaveBeenNthCalledWith(1, { ids: [] }, expect.any(Function)));
+  fireEvent.click(screen.getByLabelText('Select office@school.ng for sending'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send now (1)' }));
+  await waitFor(() => expect(sendOutreachNow).toHaveBeenNthCalledWith(2, { ids: ['prospect-1'] }, expect.any(Function)));
+  expect(screen.getByText('Sending complete: 1 sent, 0 failed')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Vault' }));
+  expect(await screen.findByText('All-time confirmed Zoho sends')).toBeTruthy();
+  expect(screen.getByText('7')).toBeTruthy();
+  expect(screen.getByText('An introduction')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Schools' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+  await waitFor(() => expect(removeOutreachProspect).toHaveBeenCalledWith('prospect-1'));
 });

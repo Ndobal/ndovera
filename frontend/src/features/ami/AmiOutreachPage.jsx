@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { EnvelopeIcon, GlobeAltIcon, NoSymbolIcon, PaperAirplaneIcon } from '@heroicons/react/24/outline';
-import { addOutreachSources, gatherOutreachNow, getOutreach, removeOutreachSource, saveOutreachSettings, setProspectStatus } from '../tenants/services/tenantApi';
+import { ArchiveBoxIcon, ArrowPathIcon, ArrowUpTrayIcon, EnvelopeIcon, GlobeAltIcon, NoSymbolIcon, PaperAirplaneIcon } from '@heroicons/react/24/outline';
+import { addOutreachProspects, addOutreachSources, gatherOutreachNow, getOutreach, getOutreachVault, removeOutreachProspect, removeOutreachSource, saveOutreachSettings, sendOutreachNow, setProspectStatus } from '../tenants/services/tenantApi';
 import { getApiUrl } from '../../config/apiBase';
 import { getStoredAuth } from '../auth/services/authApi';
+import { askConfirm } from '../../shared/components/AppDialog';
 import { AmiPage, FIELD, Panel, Pill, PRIMARY, SECONDARY, StatCard, TD, TH, shortDate } from './AmiUi';
 
 // School outreach: every Sunday night Ndovera visits the school pages listed here and keeps the
@@ -15,11 +16,37 @@ const STATUS = {
 };
 const STEP_LABELS = { first: 'First email (day 1)', second: 'Follow-up (day 15)', later: 'Every two months' };
 
+function extractEmailAddresses(value) {
+  return [...new Set((String(value || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,24}/gi) || []).map(email => email.toLowerCase()))];
+}
+
+async function readEmailSpreadsheet(file) {
+  const XLSX = await import('xlsx');
+  const buffer = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Unable to read the selected file.'));
+    reader.readAsArrayBuffer(file);
+  });
+  const workbook = XLSX.read(buffer, { type: 'array', raw: false });
+  const sheetName = workbook.SheetNames[0];
+  if (!sheetName) throw new Error('The selected file has no worksheets.');
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: '', raw: false });
+  return extractEmailAddresses(rows.flat().join('\n'));
+}
+
 export default function AmiOutreachPage() {
   const [data, setData] = useState(null);
   const [filters, setFilters] = useState({ status: '', country: '', q: '' });
   const [settings, setSettings] = useState(null);
   const [sourceForm, setSourceForm] = useState({ country: 'NG', urls: '' });
+  const [prospectForm, setProspectForm] = useState({ emails: '', country: 'NG' });
+  const [selectedProspectIds, setSelectedProspectIds] = useState([]);
+  const [sendProgress, setSendProgress] = useState(null);
+  const [activeTab, setActiveTab] = useState('schools');
+  const [vault, setVault] = useState(null);
+  const [vaultLoading, setVaultLoading] = useState(false);
+  const [vaultError, setVaultError] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -49,6 +76,41 @@ export default function AmiOutreachPage() {
     URL.revokeObjectURL(url);
   };
 
+  const sendNow = async () => {
+    const audience = selectedProspectIds.length ? `${selectedProspectIds.length} selected school${selectedProspectIds.length === 1 ? '' : 's'}` : 'all eligible schools';
+    if (!(await askConfirm(`Send outreach emails now to ${audience}? This can send up to 100 emails and counts toward today's sending limit.`))) return;
+    setSendProgress({ type: 'starting', processed: 0, total: null, sent: 0, failed: 0 });
+    run('send-now', async () => {
+      try {
+        const result = await sendOutreachNow({ ids: selectedProspectIds }, setSendProgress);
+        setSelectedProspectIds([]);
+        if (vault) setVault(await getOutreachVault());
+        return result;
+      } catch (err) {
+        setSendProgress(current => ({ ...current, type: 'error' }));
+        throw err;
+      }
+    }, result => result.reason
+      ? `No emails sent: ${result.reason}.`
+      : `Sent ${result.sent}; ${result.failed} failed and ${result.skipped} skipped.${result.limited ? ' The 100-send limit was reached.' : ''}`);
+  };
+
+  const openVault = async () => {
+    setActiveTab('vault');
+    if (vault || vaultLoading) return;
+    setVaultLoading(true); setVaultError('');
+    try { setVault(await getOutreachVault()); }
+    catch (err) { setVaultError(err.message); }
+    finally { setVaultLoading(false); }
+  };
+
+  const refreshVault = async () => {
+    setVaultLoading(true); setVaultError('');
+    try { setVault(await getOutreachVault()); }
+    catch (err) { setVaultError(err.message); }
+    finally { setVaultLoading(false); }
+  };
+
   const count = status => Number((data?.byStatus || []).find(row => row.status === status)?.n || 0);
   const total = (data?.byStatus || []).reduce((sum, row) => sum + Number(row.n || 0), 0);
   const countries = data?.countries || {};
@@ -57,6 +119,18 @@ export default function AmiOutreachPage() {
     <AmiPage title="School outreach" subtitle="School email addresses gathered weekly from public school pages across Nigeria and Africa, and the introduction emails sent to them." crumbs={['School outreach']}>
       {error ? <p role="alert" className="rounded-lg bg-rose-100 px-4 py-3 text-sm font-semibold text-rose-800">{error}</p> : null}
       {notice ? <p role="status" className="rounded-lg bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">{notice}</p> : null}
+      {sendProgress ? (
+        <section role="status" aria-live="polite" className="rounded-lg border border-slate-200 bg-white p-4 text-sm dark:border-white/10 dark:bg-slate-900">
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-bold text-[#0b1f3a] dark:text-white">
+              {sendProgress.type === 'starting' ? 'Preparing emails…' : sendProgress.type === 'error' ? 'Live sending updates stopped' : sendProgress.type === 'complete' ? `Sending complete: ${sendProgress.sent || 0} sent, ${sendProgress.failed || 0} failed` : `Sending: ${sendProgress.sent || 0} sent, ${sendProgress.failed || 0} failed`}
+            </p>
+            {Number.isFinite(sendProgress.total) ? <span className="shrink-0 tabular-nums text-slate-600 dark:text-slate-300">{sendProgress.processed || 0} / {sendProgress.total}</span> : null}
+          </div>
+          {Number.isFinite(sendProgress.total) ? <progress className="mt-3 h-2 w-full accent-[#1a5c38]" max={Math.max(sendProgress.total, 1)} value={sendProgress.processed || 0} aria-label="Emails sent progress" /> : null}
+          {sendProgress.type === 'error' ? <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">Some messages may already have been delivered. Check the Vault before trying again.</p> : null}
+        </section>
+      ) : null}
       {!data && !error ? <p role="status" className="text-sm text-slate-600 dark:text-slate-300">Loading…</p> : null}
       {data ? (
         <>
@@ -140,7 +214,87 @@ export default function AmiOutreachPage() {
             </div>
           </Panel>
 
-          <Panel title="Schools" actions={<button type="button" className={SECONDARY} onClick={exportCsv}>Download CSV</button>}>
+          <Panel title={activeTab === 'vault' ? 'Message vault' : 'Schools'} actions={activeTab === 'vault' ? <button type="button" className={SECONDARY} disabled={vaultLoading} onClick={refreshVault}><ArrowPathIcon className="h-4 w-4" aria-hidden="true" /> Refresh</button> : <div className="flex flex-wrap gap-2">
+            <button type="button" className={PRIMARY} disabled={!data.emailReady || Boolean(busy)} onClick={sendNow} title={data.emailReady ? 'Send immediately through Zoho Mail' : 'Zoho Mail is not configured'}>
+              <PaperAirplaneIcon className="h-4 w-4" aria-hidden="true" /> Send now{selectedProspectIds.length ? ` (${selectedProspectIds.length})` : ' (all)'}
+            </button>
+            <button type="button" className={SECONDARY} onClick={exportCsv}>Download CSV</button>
+          </div>}>
+            <div role="tablist" aria-label="Outreach views" className="mb-4 flex gap-1 border-b border-slate-200 dark:border-white/10">
+              <button type="button" role="tab" aria-selected={activeTab === 'schools'} className={`border-b-2 px-3 py-2 text-sm font-bold ${activeTab === 'schools' ? 'border-[#1a5c38] text-[#1a5c38] dark:text-emerald-300' : 'border-transparent text-slate-600 dark:text-slate-300'}`} onClick={() => setActiveTab('schools')}>Schools</button>
+              <button type="button" role="tab" aria-selected={activeTab === 'vault'} className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-sm font-bold ${activeTab === 'vault' ? 'border-[#1a5c38] text-[#1a5c38] dark:text-emerald-300' : 'border-transparent text-slate-600 dark:text-slate-300'}`} onClick={openVault}><ArchiveBoxIcon className="h-4 w-4" aria-hidden="true" /> Vault</button>
+            </div>
+            {activeTab === 'vault' ? (
+              <div>
+                {vaultError ? <p role="alert" className="mb-3 rounded-lg bg-rose-100 px-4 py-3 text-sm font-semibold text-rose-800">{vaultError}</p> : null}
+                {vaultLoading && !vault ? <p role="status" className="text-sm text-slate-600 dark:text-slate-300">Loading message history…</p> : null}
+                {vault ? <>
+                  <div className="mb-5 grid gap-3 sm:grid-cols-2">
+                    <StatCard icon={PaperAirplaneIcon} label="Messages sent" value={Number(vault.totals.sent_count || 0).toLocaleString()} hint="All-time confirmed Zoho sends" tone="green" />
+                    <StatCard icon={NoSymbolIcon} label="Failed sends" value={Number(vault.totals.failed_count || 0).toLocaleString()} hint="All-time attempts that failed" tone="maroon" />
+                  </div>
+                  <h3 className="mb-2 text-sm font-bold text-[#0b1f3a] dark:text-white">Latest messages</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-sm text-slate-800 dark:text-slate-100">
+                      <thead className="bg-slate-50 dark:bg-white/5"><tr><th className={TH}>Recipient</th><th className={TH}>School</th><th className={TH}>Subject</th><th className={TH}>Result</th><th className={TH}>Sent at</th></tr></thead>
+                      <tbody>{vault.messages.map(message => (
+                        <tr key={message.id} className="border-t border-slate-100 dark:border-white/5">
+                          <td className={TD}>{message.email || 'Removed address'}</td>
+                          <td className={TD}>{message.school_name || '—'}</td>
+                          <td className={TD}>{message.subject}</td>
+                          <td className={TD}><Pill tone={message.result === 'sent' ? 'good' : 'bad'}>{message.result === 'sent' ? 'Sent' : 'Failed'}</Pill></td>
+                          <td className={TD}>{shortDate(message.sent_at)} {message.sent_at ? new Date(message.sent_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</td>
+                        </tr>
+                      ))}
+                      {!vault.messages.length ? <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-600 dark:text-slate-300">No messages have been sent yet.</td></tr> : null}
+                      </tbody>
+                    </table>
+                  </div>
+                  {vault.messages.length >= 100 ? <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">Showing the latest 100 messages.</p> : null}
+                </> : null}
+              </div>
+            ) : <>
+            <form className="mb-4 grid gap-3 border-b border-slate-200 pb-4 dark:border-white/10 xl:grid-cols-[minmax(20rem,1fr)_12rem_auto]" onSubmit={event => {
+              event.preventDefault();
+              const emails = extractEmailAddresses(prospectForm.emails);
+              if (!emails.length) { setError('Paste at least one valid email address or upload a spreadsheet.'); return; }
+              if (emails.length > 500) { setError('Add no more than 500 email addresses at a time.'); return; }
+              run('prospect-add', async () => {
+                const result = await addOutreachProspects({ emails, country: prospectForm.country });
+                setProspectForm(current => ({ ...current, emails: '' }));
+                return result;
+              }, result => `Added ${result.added} email${result.added === 1 ? '' : 's'}; skipped ${result.duplicates} duplicate and ${result.invalid} invalid address${result.invalid === 1 ? '' : 'es'}.`);
+            }}>
+              <label className="text-xs font-bold uppercase text-slate-600 dark:text-slate-400">Paste email addresses
+                <textarea rows={4} className={`${FIELD} mt-1 font-normal normal-case`} value={prospectForm.emails} onChange={event => setProspectForm({ ...prospectForm, emails: event.target.value })} placeholder="Paste addresses separated by spaces, commas, semicolons or new lines" />
+              </label>
+              <label className="text-xs font-bold uppercase text-slate-600 dark:text-slate-400">Country
+                <select className={`${FIELD} mt-1`} value={prospectForm.country} onChange={event => setProspectForm({ ...prospectForm, country: event.target.value })}>
+                  {Object.entries(countries).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+                </select>
+              </label>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className={`${SECONDARY} inline-flex cursor-pointer items-center gap-2 ${busy ? 'pointer-events-none opacity-60' : ''}`}>
+                  <ArrowUpTrayIcon className="h-4 w-4" aria-hidden="true" /> Upload Excel/CSV
+                  <input type="file" className="sr-only" accept=".xlsx,.xls,.csv" disabled={Boolean(busy)} onChange={async event => {
+                    const file = event.target.files?.[0];
+                    if (!file) return;
+                    setBusy('prospect-file'); setError(''); setNotice('');
+                    try {
+                      if (file.size > 5 * 1024 * 1024) throw new Error('Choose a spreadsheet smaller than 5 MB.');
+                      const emails = await readEmailSpreadsheet(file);
+                      if (!emails.length) throw new Error('No email addresses were found in the first worksheet.');
+                      if (emails.length > 500) throw new Error('This file contains more than 500 unique email addresses.');
+                      setProspectForm(current => ({ ...current, emails: emails.join('\n') }));
+                      setNotice(`Loaded ${emails.length} unique email address${emails.length === 1 ? '' : 'es'}. Review them, then add.`);
+                    } catch (err) { setError(err.message || 'Unable to read the selected file.'); }
+                    finally { setBusy(''); event.target.value = ''; }
+                  }} />
+                </label>
+                <button type="submit" className={PRIMARY} disabled={Boolean(busy) || !prospectForm.emails.trim()}>{busy === 'prospect-add' ? 'Adding…' : 'Add emails'}</button>
+              </div>
+            </form>
+            <p className="mb-3 text-xs text-slate-600 dark:text-slate-300">Paste or upload up to 500 addresses at a time. New addresses enter the normal outreach queue; automatic sending follows the Sending settings above.</p>
             <div className="mb-3 grid gap-2 sm:grid-cols-3">
               <input aria-label="Search schools" className={FIELD} placeholder="Search email or school" value={filters.q} onChange={event => setFilters({ ...filters, q: event.target.value })} />
               <select aria-label="Filter by status" className={FIELD} value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}>
@@ -154,12 +308,13 @@ export default function AmiOutreachPage() {
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[900px] text-sm text-slate-800 dark:text-slate-100">
-                <thead className="bg-slate-50 dark:bg-white/5"><tr><th className={TH}>School</th><th className={TH}>Country</th><th className={TH}>Status</th><th className={TH}>Emails sent</th><th className={TH}>Next email</th><th className={TH}>Mark as</th></tr></thead>
+                <thead className="bg-slate-50 dark:bg-white/5"><tr><th className={TH}><span className="sr-only">Select</span></th><th className={TH}>School</th><th className={TH}>Country</th><th className={TH}>Status</th><th className={TH}>Emails sent</th><th className={TH}>Next email</th><th className={TH}>Mark as</th><th className={TH}><span className="sr-only">Remove</span></th></tr></thead>
                 <tbody>
                   {data.prospects.map(row => {
                     const [tone, label] = STATUS[row.status] || STATUS.new;
                     return (
                       <tr key={row.id} className="border-t border-slate-100 dark:border-white/5">
+                        <td className={TD}><input type="checkbox" aria-label={`Select ${row.email} for sending`} checked={selectedProspectIds.includes(row.id)} disabled={!['new', 'active'].includes(row.status)} onChange={event => setSelectedProspectIds(current => event.target.checked ? [...new Set([...current, row.id])] : current.filter(id => id !== row.id))} /></td>
                         <td className={TD}><b>{row.school_name || row.domain}</b><span className="block text-xs text-slate-600 dark:text-slate-300">{row.email}</span></td>
                         <td className={TD}>{countries[row.country] || row.country}</td>
                         <td className={TD}><Pill tone={tone}>{label}</Pill></td>
@@ -178,13 +333,19 @@ export default function AmiOutreachPage() {
                             </select>
                           )}
                         </td>
+                        <td className={TD}><button type="button" className="text-xs font-bold text-rose-700 underline dark:text-rose-300" onClick={async () => {
+                          if (await askConfirm(`Remove ${row.email} from the outreach board? It will not be emailed again, even if a crawler finds it.`)) {
+                            run(`prospect-rm-${row.id}`, () => removeOutreachProspect(row.id), 'Email removed from the outreach board.');
+                          }
+                        }}>Remove</button></td>
                       </tr>
                     );
                   })}
-                  {!data.prospects.length ? <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-600 dark:text-slate-300">No schools yet. They appear after the first Sunday visit, or press "Visit new sources now".</td></tr> : null}
+                  {!data.prospects.length ? <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-600 dark:text-slate-300">No schools yet. Add an email above or visit the sources to gather school contacts.</td></tr> : null}
                 </tbody>
               </table>
             </div>
+            </>}
           </Panel>
         </>
       ) : null}

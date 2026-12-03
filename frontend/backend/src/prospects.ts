@@ -81,6 +81,10 @@ export async function ensureProspectTables(db: D1Database) {
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_prospect_country ON prospect_schools (country, found_at)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS prospect_messages (id TEXT PRIMARY KEY, prospect_id TEXT NOT NULL, step INTEGER NOT NULL, subject TEXT NOT NULL, sent_at TEXT NOT NULL, result TEXT NOT NULL)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_prospect_messages_day ON prospect_messages (sent_at)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS prospect_message_totals (id INTEGER PRIMARY KEY CHECK (id = 1), sent_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0, initialized INTEGER NOT NULL DEFAULT 0)`),
+    db.prepare(`INSERT OR IGNORE INTO prospect_message_totals (id) VALUES (1)`),
+    db.prepare(`UPDATE prospect_message_totals SET sent_count = (SELECT COALESCE(SUM(result = 'sent'), 0) FROM prospect_messages), failed_count = (SELECT COALESCE(SUM(result = 'failed'), 0) FROM prospect_messages), initialized = 1 WHERE id = 1 AND initialized = 0`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS prospect_message_totals_after_insert AFTER INSERT ON prospect_messages BEGIN UPDATE prospect_message_totals SET sent_count = sent_count + CASE WHEN NEW.result = 'sent' THEN 1 ELSE 0 END, failed_count = failed_count + CASE WHEN NEW.result = 'failed' THEN 1 ELSE 0 END WHERE id = 1; END`),
     db.prepare(`CREATE TABLE IF NOT EXISTS prospect_runs (week TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT, sources_crawled INTEGER NOT NULL DEFAULT 0, found_new INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0)`),
   ])
 }
@@ -300,6 +304,27 @@ type SendDeps = {
   batch?: number
 }
 
+async function deliverProspect(deps: SendDeps, settings: ProspectSettings, prospect: any, at: Date) {
+  const joined = await deps.db.prepare(`SELECT 1 FROM users WHERE lower(email) = ? OR (lower(email) LIKE ? AND role IN ('owner', 'hos')) LIMIT 1`).bind(prospect.email, `%@${prospect.domain}`).first().catch(() => null)
+  if (joined) {
+    await deps.db.prepare(`UPDATE prospect_schools SET status = 'converted', stopped_reason = 'joined Ndovera', next_due_at = NULL, updated_at = ? WHERE id = ?`).bind(at.toISOString(), prospect.id).run()
+    return { sent: false, failed: false }
+  }
+  const step = Number(prospect.step || 0)
+  const template = step === 0 ? settings.templates.first : step === 1 ? settings.templates.second : settings.templates.later
+  const token = await unsubscribeToken(deps.secret, prospect.email)
+  const email = renderOutreachEmail(template, prospect, `${deps.baseUrl}/api/outreach/unsubscribe?e=${encodeURIComponent(prospect.email)}&t=${token}`)
+  const ok = await deps.send?.(prospect.email, email.subject, email.html).catch(() => false) || false
+  const nextDue = new Date(at.getTime() + (step === 0 ? CADENCE_DAYS.second : CADENCE_DAYS.later) * DAY).toISOString()
+  await deps.db.batch([
+    deps.db.prepare(`INSERT INTO prospect_messages (id, prospect_id, step, subject, sent_at, result) VALUES (?, ?, ?, ?, ?, ?)`).bind(crypto.randomUUID(), prospect.id, step, email.subject, at.toISOString(), ok ? 'sent' : 'failed'),
+    ok
+      ? deps.db.prepare(`UPDATE prospect_schools SET status = 'active', step = step + 1, last_sent_at = ?, next_due_at = ?, updated_at = ? WHERE id = ?`).bind(at.toISOString(), nextDue, at.toISOString(), prospect.id)
+      : deps.db.prepare(`UPDATE prospect_schools SET status = CASE WHEN (SELECT COUNT(*) FROM prospect_messages WHERE prospect_id = ? AND result = 'failed') >= 3 THEN 'bounced' ELSE status END, next_due_at = ?, updated_at = ? WHERE id = ?`).bind(prospect.id, new Date(at.getTime() + DAY).toISOString(), at.toISOString(), prospect.id),
+  ])
+  return { sent: ok, failed: !ok }
+}
+
 /** Emails that are due, up to the daily cap; stops for schools that joined Ndovera. */
 export async function sendTick(deps: SendDeps, settings: ProspectSettings) {
   const { db } = deps
@@ -315,28 +340,41 @@ export async function sendTick(deps: SendDeps, settings: ProspectSettings) {
     .bind(at.toISOString(), ...settings.noAutoSend, room).all()).results || []) as any[]
   let sent = 0
   for (const prospect of due) {
-    // A school that has joined Ndovera is not written to again.
-    const joined = await db.prepare(`SELECT 1 FROM users WHERE lower(email) = ? OR (lower(email) LIKE ? AND role IN ('owner', 'hos')) LIMIT 1`).bind(prospect.email, `%@${prospect.domain}`).first().catch(() => null)
-    if (joined) {
-      await db.prepare(`UPDATE prospect_schools SET status = 'converted', stopped_reason = 'joined Ndovera', next_due_at = NULL, updated_at = ? WHERE id = ?`).bind(at.toISOString(), prospect.id).run()
-      continue
-    }
-    const step = Number(prospect.step || 0)
-    const template = step === 0 ? settings.templates.first : step === 1 ? settings.templates.second : settings.templates.later
-    const token = await unsubscribeToken(deps.secret, prospect.email)
-    const email = renderOutreachEmail(template, prospect, `${deps.baseUrl}/api/outreach/unsubscribe?e=${encodeURIComponent(prospect.email)}&t=${token}`)
-    const ok = await deps.send(prospect.email, email.subject, email.html).catch(() => false)
-    const nextDue = new Date(at.getTime() + (step === 0 ? CADENCE_DAYS.second : CADENCE_DAYS.later) * DAY).toISOString()
-    await db.batch([
-      db.prepare(`INSERT INTO prospect_messages (id, prospect_id, step, subject, sent_at, result) VALUES (?, ?, ?, ?, ?, ?)`).bind(crypto.randomUUID(), prospect.id, step, email.subject, at.toISOString(), ok ? 'sent' : 'failed'),
-      ok
-        ? db.prepare(`UPDATE prospect_schools SET status = 'active', step = step + 1, last_sent_at = ?, next_due_at = ?, updated_at = ? WHERE id = ?`).bind(at.toISOString(), nextDue, at.toISOString(), prospect.id)
-        // A failed send is tried again tomorrow; after three failures the address is set aside.
-        : db.prepare(`UPDATE prospect_schools SET status = CASE WHEN (SELECT COUNT(*) FROM prospect_messages WHERE prospect_id = ? AND result = 'failed') >= 3 THEN 'bounced' ELSE status END, next_due_at = ?, updated_at = ? WHERE id = ?`).bind(prospect.id, new Date(at.getTime() + DAY).toISOString(), at.toISOString(), prospect.id),
-    ])
-    if (ok) sent += 1
+    if ((await deliverProspect(deps, settings, prospect, at)).sent) sent += 1
   }
   return { sent }
+}
+
+export async function sendNow(deps: SendDeps, settings: ProspectSettings, ids: string[] = [], onProgress?: (progress: { type: string, processed: number, total: number, sent: number, failed: number }) => void) {
+  const { db } = deps
+  await ensureProspectTables(db)
+  if (!deps.send) return { sent: 0, failed: 0, skipped: 0, reason: 'email is not set up' }
+  const at = deps.at || new Date()
+  const dayStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate())).toISOString()
+  const sentToday = Number(((await db.prepare(`SELECT COUNT(*) AS n FROM prospect_messages WHERE sent_at >= ? AND result = 'sent'`).bind(dayStart).first()) as any)?.n || 0)
+  const room = Math.min(100, settings.dailyCap - sentToday)
+  if (room <= 0) return { sent: 0, failed: 0, skipped: ids.length, reason: 'daily cap reached' }
+  const selectedIds = [...new Set(ids)].slice(0, 200)
+  const countryFilter = settings.noAutoSend.length ? ` AND country NOT IN (${settings.noAutoSend.map(() => '?').join(', ')})` : ''
+  const selectionFilter = selectedIds.length ? ` AND id IN (${selectedIds.map(() => '?').join(', ')})` : ''
+  const candidates = ((await db.prepare(`SELECT * FROM prospect_schools WHERE status IN ('new', 'active') AND next_due_at <= ?${countryFilter}${selectionFilter} ORDER BY found_at DESC LIMIT ?`)
+    .bind(at.toISOString(), ...settings.noAutoSend, ...selectedIds, room + 1).all()).results || []) as any[]
+  const due = candidates.slice(0, room)
+  let sent = 0
+  let failed = 0
+  onProgress?.({ type: 'start', processed: 0, total: due.length, sent, failed })
+  for (const [index, prospect] of due.entries()) {
+    const result = await deliverProspect(deps, settings, prospect, at)
+    if (result.sent) sent += 1
+    if (result.failed) failed += 1
+    onProgress?.({ type: 'progress', processed: index + 1, total: due.length, sent, failed })
+  }
+  const result = {
+    sent, failed, skipped: selectedIds.length ? Math.max(0, selectedIds.length - due.length) : 0,
+    limited: candidates.length > room,
+  } as { sent: number, failed: number, skipped: number, limited: boolean, reason?: string }
+  if (!due.length) result.reason = 'no eligible schools were due'
+  return result
 }
 
 /** Stop writing to an address for good (unsubscribe, reply, demo, joined, removed by Ami). */
