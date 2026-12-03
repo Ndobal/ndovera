@@ -193,7 +193,12 @@ const AUDIT_DDL = `CREATE TABLE IF NOT EXISTS audit (
   data TEXT
 )`
 
+// The settings table and its indexes are made once per Worker copy, not before every read:
+// that was four extra queries on nearly every request (Workers Free allows 50 a request).
+const settingsReadyDbs = new WeakSet<object>()
 async function ensureSettingsTable(db: D1Database) {
+  if (settingsReadyDbs.has(db as object)) return
+  settingsReadyDbs.add(db as object)
   try {
     await db.prepare(SETTINGS_DDL).run()
   } catch { /* table already exists */ }
@@ -230,7 +235,10 @@ export async function upsertSettings(db: D1Database, studentId: string, payload:
   return true
 }
 
+const auditReadyDbs = new WeakSet<object>()
 async function ensureAuditTable(db: D1Database) {
+  if (auditReadyDbs.has(db as object)) return
+  auditReadyDbs.add(db as object)
   try {
     await db.prepare(AUDIT_DDL).run()
   } catch { /* table already exists */ }

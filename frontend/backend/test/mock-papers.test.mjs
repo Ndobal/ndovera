@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, cronMinute } from './d1-shim.mjs'
 
 // Mock papers: pasted from an AI assistant, checked, kept as drafts until Ami publishes,
 // sat as objectives, theory or both, with the answers held back until hand-in.
@@ -272,7 +272,7 @@ test('the server loads a bundle from R2 by itself, 20 questions a minute, and st
   assert.equal((await call('ami', 'POST', '/api/ami/question-bank/bundle-import', { prefix: 'question-bank/bundles/test', total: 130 })).body.state.status, 'running')
   const tick = async () => {
     const pending = []
-    await worker.scheduled({ cron: '* * * * *', scheduledTime: Date.now() }, { APP_DB: db, JWT_SECRET: SECRET, UPLOADS: bucket }, { waitUntil: promise => pending.push(promise), passThroughOnException() {} })
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('odd') }, { APP_DB: db, JWT_SECRET: SECRET, UPLOADS: bucket }, { waitUntil: promise => pending.push(promise), passThroughOnException() {} })
     await Promise.allSettled(pending)
   }
   for (let minute = 0; minute < 7; minute += 1) await tick()

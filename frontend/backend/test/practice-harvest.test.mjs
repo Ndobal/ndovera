@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema, questionWorkOnForTests } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, questionWorkOnForTests, cronMinute } from './d1-shim.mjs'
 
 const SECRET = 'practice-test-secret'
 let worker
@@ -107,7 +107,7 @@ async function call(db, person, method, path, body, env = {}) {
 
 async function cronTick(db, env = {}) {
   const pending = []
-  await worker.scheduled({ cron: '* * * * *', scheduledTime: Date.now() }, envFor(db, env), { waitUntil: promise => pending.push(promise), passThroughOnException() {} })
+  await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('odd') }, envFor(db, env), { waitUntil: promise => pending.push(promise), passThroughOnException() {} })
   await Promise.allSettled(pending)
 }
 

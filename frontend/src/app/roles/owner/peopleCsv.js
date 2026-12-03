@@ -1,0 +1,55 @@
+// Reading a people sheet (CSV) before it is uploaded: the template's columns under their own
+// names, and the problems a school can fix before anyone is added.
+
+// Column names as people write them, matched to the template's ("Class Name", "classname", "Parent Phone" …).
+const HEADER_ALIASES = {
+  name: 'name', fullname: 'name', studentname: 'name', email: 'email', emailaddress: 'email', role: 'role', password: 'password',
+  classname: 'className', class: 'className', classid: 'classId', parentname: 'parentName', parent: 'parentName', guardianname: 'parentName',
+  parentphone: 'parentPhone', phone: 'parentPhone', parentphonenumber: 'parentPhone', parentemail: 'parentEmail', guardianemail: 'parentEmail', roles: 'roles',
+};
+const headerKey = header => HEADER_ALIASES[String(header || '').replace(/^\uFEFF/, '').toLowerCase().replace(/[^a-z]/g, '')] || '';
+
+/** One CSV line → its cells, honouring quotes ("Smith, John") and doubled quotes. */
+function splitCsvLine(line) {
+  const cells = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { cell += '"'; i += 1; } else if (ch === '"') quoted = false; else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { cells.push(cell); cell = ''; } else cell += ch;
+  }
+  cells.push(cell);
+  return cells.map(value => value.replace(/\uFFFD/g, '').replace(/\s+/g, ' ').trim());
+}
+
+export const nameKey = name => String(name || '').toLowerCase().replace(/[\s.\-']/g, '');
+
+/**
+ * The sheet's rows, with each column under the template's name, and what is wrong with each row
+ * found before upload: a repeat of an earlier row (same email, or the same name however it is
+ * capitalised or spaced), a parent email that is not an email.
+ */
+export function parseCsv(text) {
+  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim());
+  if (lines.length < 2) return [];
+  const keys = splitCsvLine(lines[0]).map(headerKey);
+  const seenEmail = new Map();
+  const seenName = new Map();
+  return lines.slice(1).map((line, index) => {
+    const cells = splitCsvLine(line);
+    const row = {};
+    keys.forEach((key, i) => { if (key && cells[i] !== undefined && !row[key]) row[key] = cells[i]; });
+    const problems = [];
+    const email = String(row.email || '').toLowerCase();
+    const name = nameKey(row.name);
+    if (email && seenEmail.has(email)) problems.push(`repeats row ${seenEmail.get(email)} (same email) — left out`);
+    else if (name && seenName.has(name)) problems.push(`same name as row ${seenName.get(name)} — left out; give each person a different name`);
+    if (email && !seenEmail.has(email)) seenEmail.set(email, index + 2);
+    if (name && !seenName.has(name)) seenName.set(name, index + 2);
+    if (row.parentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.parentEmail)) problems.push(`parent email "${row.parentEmail}" is not an email — the parent will not be added`);
+    return { ...row, line: index + 2, problems, skip: problems.some(problem => problem.endsWith('left out') || problem.includes('left out;')) };
+  }).filter(row => row.name || row.email);
+}

@@ -128,3 +128,17 @@ test('a question that lost its numbers is never served; a complete one is', asyn
   assert.equal(toPlayable({ ...row, prompt: 'Find the missing number.' }), null)
   assert.ok(toPlayable({ ...row, prompt: 'Find the missing number: 1 + ? = 2' }))
 })
+
+test('parent links are found by index, by parent or by school and child', () => {
+  const db = new D1Shim()
+  db.db.exec(`CREATE TABLE parent_student_links (id TEXT PRIMARY KEY, parent_id TEXT, student_id TEXT, tenant_id TEXT, created_at TEXT)`)
+  db.db.exec(indexed('idx_parent_links_parent'))
+  db.db.exec(indexed('idx_parent_links_tenant_student'))
+  assert.match(plan(db, `SELECT 1 FROM parent_student_links WHERE parent_id = 'p' AND student_id = 's'`), /idx_parent_links_parent/)
+  assert.match(plan(db, `SELECT DISTINCT parent_id FROM parent_student_links WHERE tenant_id = 't' AND student_id = 's'`), /idx_parent_links_tenant_student/)
+  assert.match(plan(db, `SELECT DISTINCT student_id FROM parent_student_links WHERE tenant_id = 't' AND parent_id = 'p'`), /idx_parent_links_parent/)
+  const users = new D1Shim()
+  users.db.exec(`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT, name TEXT, role TEXT, tenantId TEXT)`)
+  users.db.exec(indexed('idx_users_tenant_name_key'))
+  assert.match(plan(users, `SELECT id FROM users WHERE tenantId = 't' AND lower(replace(replace(replace(replace(name, ' ', ''), '.', ''), '-', ''), '''', '')) = 'eneojosamuel' AND lower(coalesce(email, '')) <> 'x' LIMIT 1`), /SEARCH users USING INDEX idx_users_tenant_name_key/)
+})

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, cronMinute } from './d1-shim.mjs'
 import * as academic from './build/academicSessions.mjs'
 import * as credits from './build/commCredits.mjs'
 
@@ -116,7 +116,7 @@ async function withFakeFetch(run) {
 async function tick(db) {
   const pending = []
   await withFakeFetch(async () => {
-    await worker.scheduled({}, env(db), { waitUntil(promise) { pending.push(Promise.resolve(promise).catch(() => null)) } })
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('even') }, env(db), { waitUntil(promise) { pending.push(Promise.resolve(promise).catch(() => null)) } })
     await Promise.all(pending)
   })
 }

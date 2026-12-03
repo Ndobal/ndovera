@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, cronMinute } from './d1-shim.mjs'
 
 // Closing a school: Owner only, 72-hour window, revocable, Ndovera alerted,
 // then the whole school is closed — and Ndovera can reopen it.
@@ -53,7 +53,7 @@ async function setup() {
   }
   const runCron = async () => {
     const pending = []
-    await worker.scheduled({ cron: '* * * * *', scheduledTime: Date.now() }, env, { waitUntil: promise => pending.push(promise) })
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('odd') }, env, { waitUntil: promise => pending.push(promise) })
     await Promise.all(pending)
   }
   return { db, call, runCron, worker, env, emails }

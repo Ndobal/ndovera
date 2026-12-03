@@ -1,7 +1,7 @@
 import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, cronMinute } from './d1-shim.mjs'
 import * as academic from './build/academicSessions.mjs'
 
 const SECRET = 'ca-submissions-test-secret'
@@ -164,7 +164,7 @@ test('the morning email run: reminders to teachers with outstanding work, a Mond
     }
     const run = async () => {
       const pending = []
-      await worker.scheduled({}, { APP_DB: db, JWT_SECRET: SECRET, ...ZOHO_ENV }, { waitUntil: promise => pending.push(promise) })
+      await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('even') }, { APP_DB: db, JWT_SECRET: SECRET, ...ZOHO_ENV }, { waitUntil: promise => pending.push(promise) })
       await Promise.all(pending)
     }
     await run()

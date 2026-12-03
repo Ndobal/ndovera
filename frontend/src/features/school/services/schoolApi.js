@@ -164,6 +164,7 @@ export const bulkImportPeople = (rows) => req('/api/people/bulk', { method: 'POS
 export const uploadBulkPeople = (rows) => req('/api/people/bulk-upload', { method: 'POST', body: { rows } });
 export const getBulkPeopleJobs = () => req('/api/people/bulk-jobs');
 export const retryBulkPeopleJob = (id) => req(`/api/people/bulk-jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+export const stepBulkPeopleJob = (id) => req(`/api/people/bulk-jobs/${encodeURIComponent(id)}/step`, { method: 'POST' });
 export const bulkTagOldStudentCodes = (rows) => req('/api/students/old-codes/bulk', { method: 'POST', body: { rows } });
 export const getStudentOldCodes = () => req('/api/students/old-codes', { skipOfflineCache: true });
 export const addStudentOldCode = (studentId, code) => req('/api/students/old-codes', { method: 'POST', body: { studentId, code } });

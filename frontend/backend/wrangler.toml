@@ -23,7 +23,8 @@ head_sampling_rate = 0.5
 
 # Background job processor (bulk people import, results distribution) runs every minute.
 [triggers]
-crons = ["* * * * *"]
+# The second schedule runs on its own (its own 50 queries on Workers Free): bulk people imports.
+crons = ["* * * * *", "*/2 * * * *"]
 
 [[d1_databases]]
 binding = "APP_DB"

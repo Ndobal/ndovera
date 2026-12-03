@@ -83,7 +83,7 @@ test('the question bundle goes in a few at a time, and papers already there are 
   const file = new File([JSON.stringify(bundle)], 'bundle.json', { type: 'application/json' });
   file.text = async () => JSON.stringify(bundle);
   fireEvent.change(screen.getByLabelText('Bundle file'), { target: { files: [file] } });
-  expect(await screen.findByText(/Done: 45 new objective questions.*1 new draft theory papers/)).toBeInTheDocument();
+  expect(await screen.findByText(/Done: 45 new questions in their subjects.*1 new draft theory papers/)).toBeInTheDocument();
   const batches = global.fetch.mock.calls.filter(([url]) => String(url).endsWith('/import-objectives')).map(([, options]) => JSON.parse(options.body).questions.length);
   expect(batches).toEqual([20, 20, 5]);
 });

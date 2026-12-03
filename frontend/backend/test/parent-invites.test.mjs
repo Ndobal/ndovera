@@ -64,7 +64,9 @@ test('a new student gets first.surname at the school ending, and the school can 
   assert.equal((await ctx.call('owner', 'PUT', '/api/school/student-email-domain', { domain: 'not a domain' })).status, 400)
   assert.equal((await ctx.call('hos', 'PUT', '/api/school/student-email-domain', { domain: '@XYZ.com' })).body.domain, 'xyz.com')
   assert.equal((await add('Dami Ade')).body.user.email, 'dami.ade@xyz.com')
-  assert.equal((await add('Dami Ade')).body.user.email, 'dami.ade2@xyz.com', 'a namesake gets their own')
+  // A second "Dami Ade" is refused (two people the same name get mixed up); a middle initial tells them apart.
+  assert.equal((await add('Dami Ade')).status, 409)
+  assert.match((await add('Dami T. Ade')).body.user.email, /@xyz\.com$/)
 })
 
 test('a parent phone on the add-student form is enough, signs them in, and a brother or sister finds the same parent', async () => {

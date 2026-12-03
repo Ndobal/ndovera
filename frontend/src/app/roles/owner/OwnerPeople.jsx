@@ -4,13 +4,14 @@ import { Link } from 'react-router-dom';
 import {
   getPeople, addPerson, deactivatePerson, setPersonRoles, changePersonEmail, getSchoolEmailFor, getContactChanges, buyContactChanges, confirmContactChanges, getPastStudents, restorePerson,
   getClasses, getChildNameChange, getParents, getUserProfile, updateUserProfile, linkParentStudent, getMyTenant,
-  resetPassword, uploadBulkPeople, getBulkPeopleJobs, retryBulkPeopleJob, deletePastStudents, removePastStudents, getPastParents,
+  resetPassword, uploadBulkPeople, getBulkPeopleJobs, retryBulkPeopleJob, stepBulkPeopleJob, deletePastStudents, removePastStudents, getPastParents,
   getQuestionBankAccess, setQuestionBankAccess,
 } from '../../../features/school/services/schoolApi';
 import StudentProfilePage from '../../../features/students/components/StudentProfilePage';
 import LinkStudentsPanel from '../../../features/school/components/LinkStudentsPanel';
 import FamilyTablePanel from '../../../features/school/components/FamilyTablePanel';
 import { askConfirm } from '../../../shared/components/AppDialog';
+import { parseCsv } from './peopleCsv';
 
 const FILTER_TO_ROLE = { Teachers: 'teacher', Admin: 'admin', Students: 'student', Parents: 'parent' };
 
@@ -655,18 +656,6 @@ const CSV_EXAMPLE_ROWS = [
   ['Mark Brown', 'mark.brown@school.com', 'parent', '', '', '', '', ''],
 ];
 
-function parseCsv(text) {
-  const lines = text.trim().split(/\r?\n/);
-  if (lines.length < 2) return [];
-  const headers = lines[0].split(',').map(h => h.trim().toLowerCase().replace(/["]/g, ''));
-  return lines.slice(1).map(line => {
-    const vals = line.split(',').map(v => v.trim().replace(/^"|"$/g, ''));
-    const row = {};
-    headers.forEach((h, i) => { row[h] = vals[i] || ''; });
-    return row;
-  }).filter(r => r.name || r.email);
-}
-
 function downloadCsvTemplate() {
   const rows = [CSV_HEADERS.join(','), ...CSV_EXAMPLE_ROWS.map(r => r.join(','))];
   const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
@@ -706,8 +695,11 @@ function BulkImportModal({ onClose, onDone }) {
     if (!rows.length) return;
     setImporting(true);
     try {
-      const data = await uploadBulkPeople(rows);
-      setResults({ background: true, total: data.total || rows.length, message: data.message || 'People are being added in the background.' });
+      // Repeated rows are left out here; the rest go up with only the template's columns.
+      const sendable = rows.filter(row => !row.skip).map(({ line, problems, skip, ...row }) => row);
+      const data = await uploadBulkPeople(sendable);
+      window.dispatchEvent(new Event('ndovera:bulk-jobs'));
+      setResults({ background: true, total: data.total || sendable.length, message: data.message || 'People are being added in the background.' });
       onDone();
     } catch (err) {
       setParseError(err.message);
@@ -729,7 +721,7 @@ function BulkImportModal({ onClose, onDone }) {
           <div className="rounded-2xl bg-[#ade1f4] dark:bg-slate-800 p-4 flex items-center justify-between gap-3">
             <div>
               <p className="text-xs font-bold text-[#800000] dark:text-slate-100 uppercase">Step 1: Download Template</p>
-              <p className="text-xs text-[#191970] dark:text-slate-400 mt-0.5">Fill in name, email, role, optional password &amp; classId. {CONTACT_WARNING}</p>
+              <p className="text-xs text-[#191970] dark:text-slate-300 mt-0.5">Fill in name, email, role, optional password, className (as the class is named in Ndovera) and the parent's name, phone and email. Each person needs a different name. {CONTACT_WARNING}</p>
             </div>
             <button onClick={downloadCsvTemplate} className="shrink-0 bg-[#191970] hover:bg-[#111450] text-[#b5e3f4] font-bold text-xs px-4 py-2 rounded-xl transition-colors">
               📥 Template
@@ -752,22 +744,24 @@ function BulkImportModal({ onClose, onDone }) {
           {/* Preview */}
           {rows.length > 0 && !results && (
             <div>
-              <p className="text-xs font-bold text-[#800020] dark:text-slate-400 uppercase mb-2">{rows.length} row{rows.length !== 1 ? 's' : ''} ready to import</p>
+              <p className="text-xs font-bold text-[#800020] dark:text-slate-300 uppercase mb-2">{rows.filter(r => !r.skip).length} row{rows.filter(r => !r.skip).length !== 1 ? 's' : ''} ready to import{rows.some(r => r.skip) ? ` · ${rows.filter(r => r.skip).length} repeated row(s) left out` : ''}</p>
               <div className="overflow-x-auto rounded-xl border border-[#c9a96e]/40">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-[#ade1f4] dark:bg-slate-800">
-                      {CSV_HEADERS.map(h => <th key={h} className="px-3 py-1.5 text-left text-[#800020] font-bold uppercase">{h}</th>)}
+                      {CSV_HEADERS.map(h => <th key={h} className="px-3 py-1.5 text-left text-[#800020] dark:text-slate-200 font-bold uppercase">{h}</th>)}
+                      <th className="px-3 py-1.5 text-left text-[#800020] dark:text-slate-200 font-bold uppercase">Check</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.slice(0, 10).map((r, i) => (
-                      <tr key={i} className="border-t border-[#c9a96e]/20">
-                        {CSV_HEADERS.map(h => <td key={h} className="px-3 py-1.5 text-[#191970] dark:text-slate-300 truncate max-w-[100px]">{r[h] || '—'}</td>)}
+                    {[...rows.filter(r => r.problems.length), ...rows.filter(r => !r.problems.length)].slice(0, 15).map(r => (
+                      <tr key={r.line} className={`border-t border-[#c9a96e]/20 ${r.skip ? 'opacity-60' : ''}`}>
+                        {CSV_HEADERS.map(h => <td key={h} className="px-3 py-1.5 text-[#191970] dark:text-slate-300 truncate max-w-[120px]">{r[h] || '—'}</td>)}
+                        <td className="px-3 py-1.5 text-[#800000] dark:text-rose-300">{r.problems.length ? `Row ${r.line}: ${r.problems.join('; ')}` : '✓'}</td>
                       </tr>
                     ))}
-                    {rows.length > 10 && (
-                      <tr><td colSpan={5} className="px-3 py-1.5 text-[#800020] text-center italic">…and {rows.length - 10} more</td></tr>
+                    {rows.length > 15 && (
+                      <tr><td colSpan={CSV_HEADERS.length + 1} className="px-3 py-1.5 text-[#800020] dark:text-slate-300 text-center italic">…and {rows.length - 15} more</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -788,10 +782,10 @@ function BulkImportModal({ onClose, onDone }) {
             {!results && (
               <button
                 onClick={handleImport}
-                disabled={importing || rows.length === 0}
+                disabled={importing || !rows.some(r => !r.skip)}
                 className="flex-1 bg-[#1a5c38] hover:bg-[#154a2e] text-[#b5e3f4] font-bold px-4 py-2 rounded-2xl text-sm transition-colors disabled:opacity-60"
               >
-                {importing ? 'Importing…' : `Import ${rows.length} row${rows.length !== 1 ? 's' : ''}`}
+                {importing ? 'Importing…' : `Import ${rows.filter(r => !r.skip).length} row${rows.filter(r => !r.skip).length !== 1 ? 's' : ''}`}
               </button>
             )}
           </div>
@@ -1217,16 +1211,30 @@ function BulkJobBanner() {
   useEffect(() => {
     let active = true;
     async function load() {
-      try { const d = await getBulkPeopleJobs(); if (active) setJobs(d.jobs || []); return (d.jobs || []).some(j => j.status === 'pending' || j.status === 'processing'); } catch { return false; }
+      try { const d = await getBulkPeopleJobs(); if (active) setJobs(d.jobs || []); return (d.jobs || []).find(j => j.status === 'pending' || j.status === 'processing') || null; } catch { return null; }
     }
-    // Poll quickly only while a job is running; otherwise every 30 seconds (each poll reads the database).
+    // While an import runs, this page adds one person per request (each request may only send
+    // 50 database queries on Ndovera's plan). Nothing runs when no import is going.
     let t;
+    let running = false;
     const tick = async () => {
-      const busy = await load();
-      if (active) t = setTimeout(tick, busy ? 5000 : 30000);
+      if (running) return;
+      running = true;
+      try {
+        let current = await load();
+        // Step until the import is done; each answer carries the job, so the list is read once.
+        while (current && active) {
+          const stepped = await stepBulkPeopleJob(current.id).catch(() => null);
+          if (!stepped?.job) { t = setTimeout(tick, 5000); return; }
+          setJobs(list => list.map(j => (j.id === stepped.job.id ? stepped.job : j)));
+          current = stepped.job.status === 'pending' || stepped.job.status === 'processing' ? stepped.job : null;
+        }
+      } finally { running = false; }
     };
     tick();
-    return () => { active = false; clearTimeout(t); };
+    const restart = () => { clearTimeout(t); tick(); };
+    window.addEventListener('ndovera:bulk-jobs', restart);
+    return () => { active = false; clearTimeout(t); window.removeEventListener('ndovera:bulk-jobs', restart); };
   }, []);
 
   const recent = jobs.filter(j => {
@@ -1238,7 +1246,7 @@ function BulkJobBanner() {
   if (!recent.length) return null;
 
   async function retry(id) {
-    try { await retryBulkPeopleJob(id); } catch { /* ignore */ }
+    try { await retryBulkPeopleJob(id); window.dispatchEvent(new Event('ndovera:bulk-jobs')); } catch { /* ignore */ }
   }
 
   return (

@@ -443,6 +443,7 @@ import { cancelCodeBatch, createCodeBatch, listCodeBatches, readCodeBatch, redee
 import { listReviews, listShowcaseSchools, myReview, publicShowcase, saveMyReview, setReviewStatus, setSchoolHidden, ShowcaseError } from './homeShowcase'
 import type { ExamKey } from './practicePasses'
 import { builderOverview, inBuildWindow, runBuilderTick, clearBuildFocus, saveBuildSettings, setBuildFocus, questionWorkActive, saveQuestionWork } from './practiceBuilder'
+import { claimMaintenanceRun } from './maintenance'
 import { deleteMockPaper, getMockPaper, importMockObjectives, listMockPapers, markMockPaper, mockPaperForStudent, parseMockPaper, readMockPaperPart, saveMockPaper, setMockPaperDiagram, setMockPaperStatus, runBundleImportTick, startBundleImport, bundleImportState } from './mockPapers'
 import { DIFFICULTIES as PRACTICE_DIFFICULTIES, GENERATION_LIMITS, generatePracticeQuestions, mapNewSubjects, offeredSubjects, rebuildBankCounts, subjectCanonicalizer } from './practiceBank'
 import { checkQuestionSubjects, reportQuestionSubject, takeNightBatch } from './subjectCheck'
@@ -10229,6 +10230,11 @@ app.get('/api/schools/:schoolId/website', async (c) => {
 // school's fee and chat look-ups scanned every school's rows. Also in d1/read-indexes.sql.
 // Created from the minute cron, once per isolate; IF NOT EXISTS makes a repeat free.
 const READ_INDEXES = [
+  // Parent ⇄ child links had no index: every parent's dashboard and every import row read the whole table.
+  `CREATE INDEX IF NOT EXISTS idx_parent_links_parent ON parent_student_links(parent_id, tenant_id, student_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_parent_links_tenant_student ON parent_student_links(tenant_id, student_id)`,
+  // Same-name check when people are added (findSameNamedPerson): one school's names, by their key.
+  `CREATE INDEX IF NOT EXISTS idx_users_tenant_name_key ON users(tenantId, lower(replace(replace(replace(replace(name, ' ', ''), '.', ''), '-', ''), '''', '')))`,
   `CREATE INDEX IF NOT EXISTS idx_fees_config_tenant ON fees_config(tenant_id, session, term)`,
   `CREATE INDEX IF NOT EXISTS idx_fees_ledger_tenant_student ON fees_ledger(tenant_id, student_id)`,
   `CREATE INDEX IF NOT EXISTS idx_fees_receipts_tenant_student ON fees_payment_receipts(tenant_id, student_id, recorded_at)`,
@@ -19984,10 +19990,16 @@ function getDisplayIdConfig(role: string): DisplayIdConfig {
 // same starting value and was handed the same number. That is how 52 students ended up sharing
 // NS0000084. `ON CONFLICT ... SET last_count = last_count + 1 RETURNING` increments and reads
 // atomically, so concurrent callers are serialised by the database.
+const counterTableDbs = new WeakSet<object>()
 async function claimNextCounterValue(db: D1Database, counterKey: string): Promise<number> {
-  await db.prepare(
-    `CREATE TABLE IF NOT EXISTS user_id_counters (prefix TEXT PRIMARY KEY, last_count INTEGER NOT NULL DEFAULT 0)`
-  ).run()
+  // Once per Worker copy: on Workers Free a request may send only 50 queries, and a bulk import
+  // used to spend one of them on this for every person it added.
+  if (!counterTableDbs.has(db as object)) {
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS user_id_counters (prefix TEXT PRIMARY KEY, last_count INTEGER NOT NULL DEFAULT 0)`
+    ).run()
+    counterTableDbs.add(db as object)
+  }
 
   const row = await db.prepare(
     `INSERT INTO user_id_counters (prefix, last_count)
@@ -21885,6 +21897,10 @@ app.post('/api/people', authenticate, async (c) => {
   const userId = createUserId()
   const defaultPassword = password || 'abcABC@123'
   const existingSettings = await getSettings(c.env.APP_DB, email).catch(() => null)
+  if (!existingSettings) {
+    const sameName = await findSameNamedPerson(c.env.APP_DB, tenantId, String(name), email)
+    if (sameName) return c.json({ error: sameNameMessage(sameName) }, 409)
+  }
   const mergedRoles = parseRoleList(existingSettings?.role, existingSettings?.roles, normalizedRole)
   const primaryRole = getPrimaryRole(existingSettings || {}, mergedRoles[0] || normalizedRole) || normalizedRole
   const displayId = existingSettings?.displayId || await generateDisplayId(c.env.APP_DB, getDisplayIdConfig(primaryRole))
@@ -22131,12 +22147,34 @@ async function ensureBulkPeopleJobsTable(db: D1Database) {
   _bulkJobsReady = true
   await db.prepare(BULK_PEOPLE_JOBS_DDL).run()
 }
-const BULK_PEOPLE_BATCH = 100
+// Workers Free stops a request at 50 database queries; adding one person with a parent takes
+// about 40. So an import goes one row per request: the People page steps through it while open
+// (POST /api/people/bulk-jobs/:id/step), and the cron takes one row a minute otherwise.
+const BULK_PEOPLE_BATCH = 1
+/** The cron schedule (wrangler.toml) that runs only bulk people imports. */
+const PEOPLE_IMPORT_CRON = '*/2 * * * *'
+const QUERY_LIMIT_ERROR = /too many (api )?requests|too many subrequests|subrequest|query limit/i
+
+/** A name as a school tells people apart: case, spaces, dots, hyphens and apostrophes do not count. */
+const NAME_KEY_SQL = `lower(replace(replace(replace(replace(name, ' ', ''), '.', ''), '-', ''), '''', ''))`
+function nameKeyOf(name: unknown) {
+  return String(name || '').toLowerCase().replace(/[\s.\-']/g, '')
+}
+const tidyPersonName = (name: unknown) => String(name || '').replace(/\s+/g, ' ').trim()
+
+/** Someone else in the school with the same name (by its key), or null. Uses idx_users_tenant_name_key. */
+async function findSameNamedPerson(db: D1Database, tenantId: string, name: string, exceptEmail = '') {
+  const key = nameKeyOf(name)
+  if (!key) return null
+  return await db.prepare(`SELECT id, name, email, role FROM users WHERE tenantId = ? AND ${NAME_KEY_SQL} = ? AND lower(coalesce(email, '')) <> ? LIMIT 1`)
+    .bind(tenantId, key, String(exceptEmail || '').trim().toLowerCase()).first().catch(() => null) as Record<string, any> | null
+}
+const sameNameMessage = (found: Record<string, any>) => `${found.name} (${found.email}) already has this name in the school. Give each person a different name — add a middle name or an initial.`
 
 // Create or skip a person, and create/link the parent. Skips re-creating an
 // existing person but still ensures the parent link (second-upload behaviour).
 async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, schoolClasses: SchoolClass[]): Promise<{ created: boolean; linked: boolean; placed?: boolean; classWarning?: string }> {
-  const name = String(row?.name || '').trim()
+  const name = tidyPersonName(row?.name)
   const email = String(row?.email || '').trim().toLowerCase()
   if (!name || !email) throw new Error('name and email are required')
   const normalizedRole = normalizeRole(String(row?.role || 'student').trim() || 'student')
@@ -22160,6 +22198,9 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
   }
 
   if (isNew) {
+    // Two people whose names differ only in capitals or spacing would be mixed up later.
+    const sameName = await findSameNamedPerson(env.APP_DB, tenantId, name, email)
+    if (sameName) throw new Error(`not added — ${sameNameMessage(sameName)}`)
     const userId = createUserId()
     const mergedRoles = parseRoleList(undefined, row?.roles, normalizedRole)
     const primaryRole = mergedRoles[0] || normalizedRole
@@ -22192,11 +22233,18 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
 
   let linked = false
   const parentEmail = String(row?.parentEmail || '').trim().toLowerCase()
-  const parentName = String(row?.parentName || '').trim()
+  const parentName = tidyPersonName(row?.parentName)
+  // A parent column that is not an email address ("Nill", "Wuba bakassi") is left out, never made into an account.
+  const parentEmailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parentEmail)
+  if (normalizedRole === 'student' && parentEmail && parentName && !parentEmailOk) {
+    return { created: isNew, linked: false, placed, classWarning: [classWarning, `${name}: parent not added — "${row?.parentEmail}" is not an email address.`].filter(Boolean).join(' ') }
+  }
   if (normalizedRole === 'student' && parentEmail && parentName && actualUserId) {
     await ensureParentStudentLinksTable(env.APP_DB)
     let parentId = String(((await env.APP_DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(parentEmail).first()) as any)?.id || '')
     if (!parentId) {
+      const sameName = await findSameNamedPerson(env.APP_DB, tenantId, parentName, parentEmail)
+      if (sameName) return { created: isNew, linked: false, placed, classWarning: [classWarning, `${name}: parent not added — ${sameNameMessage(sameName)}`].filter(Boolean).join(' ') }
       const parentUserId = createUserId()
       const existingParentSettings = await getSettings(env.APP_DB, parentEmail).catch(() => null)
       const parentDisplayId = existingParentSettings?.displayId || await generateDisplayId(env.APP_DB, getDisplayIdConfig('parent'))
@@ -22213,8 +22261,10 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
       await syncUserRoleRecords(env.APP_DB, { tenantId, userId: parentId, primaryRole: 'parent', roles: ['parent'] })
     }
     if (parentId) {
-      await env.APP_DB.prepare(`INSERT OR IGNORE INTO parent_student_links (id, parent_id, student_id, tenant_id, created_at) VALUES (?, ?, ?, ?, ?)`)
-        .bind(`link_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, parentId, actualUserId, tenantId, new Date().toISOString()).run()
+      // Once per parent and child: a retried row or a sheet uploaded again must not link them twice.
+      await env.APP_DB.prepare(`INSERT INTO parent_student_links (id, parent_id, student_id, tenant_id, created_at)
+        SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM parent_student_links WHERE parent_id = ? AND student_id = ?)`)
+        .bind(`link_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, parentId, actualUserId, tenantId, new Date().toISOString(), parentId, actualUserId).run()
       linked = true
     }
   }
@@ -22244,6 +22294,7 @@ async function runBulkPeopleJobChunk(env: Bindings, job: any): Promise<any> {
   let placedExisting = 0
   let withoutClass = errors.filter(entry => entry?.warning).length
 
+  let reached = end
   for (let i = start; i < end; i += 1) {
     try {
       const r = await processBulkPeopleRow(env, tenantId, rows[i], schoolClasses)
@@ -22252,28 +22303,44 @@ async function runBulkPeopleJobChunk(env: Bindings, job: any): Promise<any> {
       if (r.placed) placedExisting += 1
       if (r.classWarning) { withoutClass += 1; if (errors.length < 200) errors.push({ row: i, email: rows[i]?.email || '', error: r.classWarning, warning: true }) }
     } catch (err) {
+      const message = err instanceof Error ? err.message : 'error'
+      // Out of queries for this request: the row is tried again in the next one, not failed.
+      if (QUERY_LIMIT_ERROR.test(message)) { reached = i; break }
       failed += 1
-      if (errors.length < 200) errors.push({ row: i, email: rows[i]?.email || '', error: err instanceof Error ? err.message : 'error' })
+      if (errors.length < 200) errors.push({ row: i, email: rows[i]?.email || '', error: message })
     }
   }
 
-  const done = end >= rows.length
+  const done = reached >= rows.length
   const status = done ? 'done' : 'processing'
   const message = done
     ? `Import complete: ${created} added, ${skipped} already here (those without a class were placed in the sheet's class), ${linked} parents linked, ${failed} failed.${withoutClass ? ` ${withoutClass} student(s) have no class — their class on the sheet did not match; assign them in Settings → Class Register.` : ''}`
-    : `Importing… ${end}/${rows.length}`
+    : `Importing… ${reached}/${rows.length}`
   await env.APP_DB.prepare(`UPDATE bulk_people_jobs SET status=?, cursor=?, created_count=?, skipped_count=?, linked_count=?, failed_count=?, errors_json=?, message=?, updated_at=? WHERE id=?`)
-    .bind(status, end, created, skipped, linked, failed, JSON.stringify(errors.slice(0, 200)), message, new Date().toISOString(), job.id).run()
-  return { ...job, status, cursor: end, created_count: created, skipped_count: skipped, linked_count: linked, failed_count: failed, errors_json: JSON.stringify(errors) }
+    .bind(status, reached, created, skipped, linked, failed, JSON.stringify(errors.slice(0, 200)), message, new Date().toISOString(), job.id).run()
+  return { ...job, status, cursor: reached, created_count: created, skipped_count: skipped, linked_count: linked, failed_count: failed, errors_json: JSON.stringify(errors) }
 }
 
 async function runDueBulkPeopleJobs(env: Bindings) {
   await ensureBulkPeopleJobsTable(env.APP_DB)
   let job = await env.APP_DB.prepare(`SELECT * FROM bulk_people_jobs WHERE status IN ('pending','processing') ORDER BY created_at ASC LIMIT 1`).first() as any
-  for (let k = 0; k < 4 && job && (job.status === 'pending' || job.status === 'processing'); k += 1) {
-    job = await runBulkPeopleJobChunk(env, job)
-  }
+  // One row a run (see BULK_PEOPLE_BATCH); the People page steps faster while it is open.
+  if (job && (job.status === 'pending' || job.status === 'processing')) await runBulkPeopleJobChunk(env, job)
 }
+
+const mapBulkJob = (j: any) => ({ id: j.id, status: j.status, total: Number(j.total || 0), processed: Number(j.cursor || 0), created: Number(j.created_count || 0), skipped: Number(j.skipped_count || 0), linked: Number(j.linked_count || 0), failed: Number(j.failed_count || 0), message: j.message || '', createdAt: j.created_at, errors: (() => { try { return JSON.parse(j.errors_json || '[]') } catch { return [] } })() })
+
+/** The People page lends a hand: one row per request while the page is open. */
+app.post('/api/people/bulk-jobs/:id/step', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'ict', 'ict_manager'])) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = c.var.user?.tenantId
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  await ensureBulkPeopleJobsTable(c.env.APP_DB)
+  let job = await c.env.APP_DB.prepare(`SELECT * FROM bulk_people_jobs WHERE id = ? AND tenant_id = ?`).bind(c.req.param('id'), tenantId).first() as any
+  if (!job) return c.json({ error: 'Job not found.' }, 404)
+  if (job.status === 'pending' || job.status === 'processing') job = await runBulkPeopleJobChunk(c.env, job)
+  return c.json({ success: true, job: mapBulkJob(job) })
+})
 
 app.post('/api/people/bulk-upload', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'ict', 'ict_manager'])) return c.json({ error: 'forbidden' }, 403)
@@ -22294,8 +22361,7 @@ app.post('/api/people/bulk-upload', authenticate, async (c) => {
   const now = new Date().toISOString()
   await c.env.APP_DB.prepare(`INSERT INTO bulk_people_jobs (id, tenant_id, r2_key, status, total, cursor, created_count, skipped_count, linked_count, failed_count, errors_json, message, created_by, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, 0, 0, 0, 0, 0, '[]', 'Queued — processing will begin shortly.', ?, ?, ?)`)
     .bind(jobId, tenantId, key, rows.length, String(c.var.user?.name || ''), now, now).run()
-  // Kick off the first chunk immediately so progress shows right away.
-  c.executionCtx?.waitUntil?.(runDueBulkPeopleJobs(c.env).catch(() => {}))
+  // The People page steps through it (one row a request); the cron carries on if the page closes.
   return c.json({ success: true, jobId, total: rows.length, message: 'Upload received. People are being added in the background — you can leave this page.' }, 201)
 })
 
@@ -41128,28 +41194,48 @@ export default {
   // Cron-driven background job processor (bulk people import, results distribution,
   // and the term/session transitions that must happen on their configured date
   // whether or not anyone has the dashboard open).
-  async scheduled(_event: ScheduledEvent, rawEnv: Bindings, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledEvent, rawEnv: Bindings, ctx: ExecutionContext): Promise<void> {
     const env = withPooledEnv(rawEnv)
-    ctx.waitUntil(ensureReadIndexes(env.APP_DB))
-    // Parent notifications: plan, send, settle; daily reminders and summaries per school.
-    ctx.waitUntil(runCommunications(env).catch(error => console.error('Notifications failed', error)))
+    // Bulk people imports have their own schedule: one person takes about 40 of the 50 queries a
+    // Workers Free invocation may send, so they cannot share a run with the minute's other jobs.
+    if (event?.cron === PEOPLE_IMPORT_CRON) {
+      // Read indexes too: checked once a day (a D1 stamp), not by every fresh Worker copy. This
+      // run is otherwise nearly empty; a person caught short of queries is retried next time.
+      ctx.waitUntil(claimMaintenanceRun(env.APP_DB, `read-indexes:${READ_INDEXES.length}`, 24 * 3600_000).then(due => (due ? ensureReadIndexes(env.APP_DB) : null)).catch(error => console.error('Read indexes failed', error)))
+      ctx.waitUntil(runDueBulkPeopleJobs(env).catch(error => console.error('People import failed', error)))
+      return
+    }
+    // The minute's jobs take turns: Workers Free allows 50 queries an invocation, and a fresh
+    // Worker copy's first run (each job setting up its tables) used 91 with them all together.
+    //   even minutes — notifications and staff emails
+    //   odd minutes  — the job queues (imports, hand-ins, closures, the question bundle)
+    // Jobs set for an exact time (further down) run at that time whatever the minute.
+    const minute = new Date(event?.scheduledTime || Date.now()).getUTCMinutes()
+    const evenMinute = minute % 2 === 0
+    if (evenMinute) {
+      // Parent notifications: plan, send, settle; daily reminders and summaries per school.
+      ctx.waitUntil(runCommunications(env).catch(error => console.error('Notifications failed', error)))
+      // Staff emails (submission reminders, weekly summary, punctuality tips): one school every other minute, mornings only.
+      ctx.waitUntil(runDueStaffEmails(env).catch(error => console.error('Staff emails failed', error)))
+    }
     // Birthdays: each enabled school's day is checked every quarter hour (one indexed query when none are enabled).
-    if (new Date().getUTCMinutes() % 15 === 0) ctx.waitUntil(runDueBirthdays(birthdayDeps(env)).catch(error => console.error('Birthdays failed', error)))
-    ctx.waitUntil(runDueBulkPeopleJobs(env).catch(() => {}))
+    if (minute % 15 === 1) ctx.waitUntil(runDueBirthdays(birthdayDeps(env)).catch(error => console.error('Birthdays failed', error)))
     // Background question work (harvester, night builder, subject check) runs only while Ami's
     // switch or schedule has it on (Ami → Question bank). A failed read counts as off.
     const questionsOn = await questionWorkActive(env.APP_DB).catch(() => false)
     // The question bundle, loaded by the server: 20 questions a minute from R2 until it is done (one read when idle).
-    ctx.waitUntil(runBundleImportTick(env.APP_DB, env.UPLOADS).then(state => { if (state?.status === 'done') console.log('Question bundle loaded', state) }).catch(error => console.error('Question bundle import failed', error)))
+    if (!evenMinute) ctx.waitUntil(runBundleImportTick(env.APP_DB, env.UPLOADS).then(state => { if (state?.status === 'done') console.log('Question bundle loaded', state) }).catch(error => console.error('Question bundle import failed', error)))
     // The harvester: new questions into the bank within a minute, a full sweep after midnight, Ndovera notes, answer keys.
     if (questionsOn) ctx.waitUntil(runHarvestTick(harvestDeps(env as any)).catch(error => console.error('Harvester failed', error)))
-    ctx.waitUntil(runDueBulkResultsJobs(env).catch(() => {}))
-    // Scheduled class hand-ins (an indexed read that finds nothing when none are due).
-    ctx.waitUntil(runDueScheduledHandIns(env.APP_DB).catch(error => console.error('Scheduled hand-ins failed', error)))
-    // Curriculum / syllabus PDFs, read a piece at a time whether or not the uploader is online.
-    ctx.waitUntil(runDueImports(libraryImportDeps(env as any)).catch(error => console.error('Library imports failed', error)))
-    // School closures fall due by the minute (72 hours after the request); a cheap indexed check.
-    ctx.waitUntil(runDueSchoolClosures(env.APP_DB, new Date(), env).catch(error => console.error('School closure job failed', error)))
+    if (!evenMinute) {
+      ctx.waitUntil(runDueBulkResultsJobs(env).catch(() => {}))
+      // Scheduled class hand-ins (an indexed read that finds nothing when none are due).
+      ctx.waitUntil(runDueScheduledHandIns(env.APP_DB).catch(error => console.error('Scheduled hand-ins failed', error)))
+      // Curriculum / syllabus PDFs, read a piece at a time whether or not the uploader is online.
+      ctx.waitUntil(runDueImports(libraryImportDeps(env as any)).catch(error => console.error('Library imports failed', error)))
+      // School closures fall due by the minute (72 hours after the request); a cheap indexed check.
+      ctx.waitUntil(runDueSchoolClosures(env.APP_DB, new Date(), env).catch(error => console.error('School closure job failed', error)))
+    }
 
     // Term and session transitions turn on calendar dates, so checking once an
     // hour is ample. Running them on every minute-tick alongside the bulk jobs
@@ -41220,10 +41306,6 @@ export default {
     if (at.getUTCHours() === 6 && at.getUTCMinutes() === 0) {
       ctx.waitUntil(sendTermsCalendarReminders(env.APP_DB, (userIds, tenantId, title, body, key) => deliverCalendarReminder(env.APP_DB, userIds, tenantId, title, body, key), at)
         .then(result => { if (result.sent) console.log('Calendar reminders', result) }).catch(error => console.error('Calendar reminders failed', error)))
-    }
-    // Staff emails (submission reminders, weekly summary, punctuality tips): one school every other minute, mornings only.
-    if (new Date().getUTCMinutes() % 2 === 0) {
-      ctx.waitUntil(runDueStaffEmails(env).catch(error => console.error('Staff emails failed', error)))
     }
   },
   async fetch(request: Request, rawEnv: Bindings, ctx: ExecutionContext): Promise<Response> {

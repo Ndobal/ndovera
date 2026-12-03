@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
-import { D1Shim, createLegacySchema } from './d1-shim.mjs'
+import { D1Shim, createLegacySchema, cronMinute } from './d1-shim.mjs'
 import { curriculum as lib, generator as gen } from './build/materialSessionTest.mjs'
 
 // ─── The library and the generator, without the model ───────────────────────
@@ -416,7 +416,7 @@ const PDF = { blob: new Blob([Buffer.from('%PDF-1.7 fake')], { type: 'applicatio
 /** One cron tick, waiting for everything it started. */
 async function cronTick(db, env) {
   const pending = []
-  await worker.scheduled({ cron: '* * * * *', scheduledTime: Date.now() }, { APP_DB: db, JWT_SECRET: SECRET, ...env }, { waitUntil: promise => pending.push(promise), passThroughOnException() {} })
+  await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('odd') }, { APP_DB: db, JWT_SECRET: SECRET, ...env }, { waitUntil: promise => pending.push(promise), passThroughOnException() {} })
   await Promise.allSettled(pending)
 }
 

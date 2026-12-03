@@ -239,7 +239,8 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
     const pending = [...dirtyRef.current].filter(id => !blocked.has(id));
     const blockedNote = blocked.size ? 'Scores shown in red are above the maximum (or not valid), so they were not saved. Correct them and they save by themselves.' : '';
     if (!pending.length) {
-      if (blockedNote && !auto) setError(blockedNote);
+      // Scores held back are named on every save, automatic too: otherwise they look saved.
+      if (blockedNote) setError(blockedNote);
       else if (announce) setMessage('Nothing new to save.');
       return true;
     }
@@ -271,14 +272,15 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
       if (announce || next.lastSave?.overrides) setMessage(describeSaveReport(next.lastSave));
       const lockedMessage = describeLockedRows(next.lastSave);
       if (lockedMessage) setError(lockedMessage);
-      else if (blockedNote && !auto) setError(blockedNote);
+      else if (blockedNote) setError(blockedNote);
       if (next.lastSave?.overrides) setOverrideReason('');
       setRefreshKey(key => key + 1);
       setOffline(null);
       return true;
     } catch (saveError) {
-      // No connection: keep the scores on this device and send them when it is back.
-      if (isRetryable(saveError)) {
+      // No connection, a busy server, or a sign-in that ran out: keep the scores on this device and
+      // send them when it can. Only a refusal of the scores themselves (400/409/422) is not kept.
+      if (isRetryable(saveError) || [401, 403, 419, 440].includes(Number(saveError?.status || 0))) {
         try {
           await queueTeacherSave(sheet, { reason: overrideReason, studentIds: pending, touched: touchedRef.current, profiles: Boolean(sheet.permissions?.canManageProfiles && !sheet.submitted) });
           settled().forEach(id => dirtyRef.current.delete(id));
@@ -303,6 +305,21 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
     const timer = setTimeout(() => { saveDirty({ auto: true }); }, 2500);
     return () => clearTimeout(timer);
   }, [editTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Leaving the page or switching apps saves what is typed; closing with unsaved scores asks first.
+  useEffect(() => {
+    const flush = () => { if (dirtyRef.current.size && !savingRef.current) saveDirty({ auto: true }); };
+    const onHide = () => { if (document.visibilityState === 'hidden') flush(); };
+    const onUnload = event => { if (!dirtyRef.current.size) return undefined; flush(); event.preventDefault(); event.returnValue = ''; return ''; };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function goTo(index) {
     if (saving) return;
@@ -460,8 +477,10 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
               {saving ? 'Saving…' : 'Save as draft'}
             </button>
           )}
-          {sheet && !sheet.published && draftSavedAt && (
-            <span role="status" className={`text-xs font-semibold ${RESULT_BODY}`}>Draft saved {draftSavedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          {sheet && !sheet.published && (saving || dirtyRef.current.size > 0 || draftSavedAt) && (
+            <span role="status" className={`text-xs font-semibold ${RESULT_BODY}`}>
+              {saving ? 'Saving…' : dirtyRef.current.size > 0 ? 'Unsaved changes — saving in a moment…' : `All changes saved ${draftSavedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
+            </span>
           )}
           {sheet && !sheet.submitted && !sheet.published && (
             <button type="button" onClick={() => { setActiveTab('sheet'); goTo(finishIndex); }} disabled={saving} className={RESULT_BUTTON}>
@@ -630,6 +649,11 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
 
               {currentStudent ? (
                 <>
+                  <div className="flex items-center justify-between gap-2">
+                    <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving || currentIndex === 0} onClick={() => goTo(currentIndex - 1)} aria-label="Previous student">←</button>
+                    <span className={`text-sm font-bold ${RESULT_BODY}`}>{currentStudent.name} · {currentIndex + 1} of {visibleStudents.length}</span>
+                    <button type="button" className={RESULT_BUTTON} disabled={saving} onClick={() => goTo(currentIndex + 1)} aria-label="Next student">{currentIndex === finishIndex - 1 ? 'Hand in →' : 'Next →'}</button>
+                  </div>
                   {currentStudent.late && <p className="rounded-xl bg-sky-100 px-3 py-2 text-sm font-semibold text-sky-900">New to the class since the hand-in: enter their scores, then hand them in from the last step.</p>}
                   <TeacherResultStudentCard
                     key={currentStudent.id}
@@ -646,7 +670,8 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                     autoDetails={sheet.reportDetails?.[currentStudent.id] || {}}
                     onProfileExtraChange={handleProfileExtraChange}
                   />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* Kept in view at the foot of the screen (above the phone menu), so Next is never off-screen. */}
+                  <div className="sticky bottom-[calc(6rem+var(--safe-bottom,0px))] z-20 -mx-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#7cc4e8]/50 bg-white/95 px-4 py-2 backdrop-blur dark:border-white/10 dark:bg-slate-900/95 sm:-mx-5 sm:px-5 md:bottom-0">
                     <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving || currentIndex === 0} onClick={() => goTo(currentIndex - 1)}>← Previous</button>
                     <span className={`text-xs ${RESULT_BODY}`}>Student {currentIndex + 1} of {visibleStudents.length}</span>
                     <div className="flex flex-wrap gap-2">

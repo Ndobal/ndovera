@@ -131,3 +131,13 @@ export function questionWorkOnForTests(db) {
   db.db.exec(`CREATE TABLE IF NOT EXISTS practice_build_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`)
   db.db.prepare(`INSERT OR REPLACE INTO practice_build_state (key, value, updated_at) VALUES ('question_work', ?, 'x'), ('thin_turn', 'on:test', 'x')`).run(JSON.stringify({ mode: 'on', from: '2026-12-15', until: '2027-01-05', changedAt: 'test', changedBy: 'test' }))
 }
+
+/**
+ * A cron time on an odd or even minute. The minute's jobs take turns (index.ts scheduled()):
+ * job queues on odd minutes, notifications and staff emails on even ones.
+ */
+export function cronMinute(parity = 'odd') {
+  const minute = Math.floor(Date.now() / 60_000)
+  const want = parity === 'even' ? 0 : 1
+  return (minute % 2 === want ? minute : minute - 1) * 60_000 + 1_000
+}
