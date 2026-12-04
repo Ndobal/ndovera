@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { normalizeCommentBands } from '../comments/headComments';
 import QRCode from 'qrcode';
 import ResultReportCard from './ResultReportCard';
 import ProgressReportCard from './ProgressReportCard';
@@ -12,6 +13,11 @@ import {
   RESULT_SECONDARY_BUTTON,
   RESULT_SURFACE,
 } from './resultSheetTheme';
+
+const COMMENT_BAND_FIELDS = [
+  ['outstanding', 'Outstanding from %'], ['excellent', 'Excellent from %'], ['very_good', 'Very good from %'], ['good', 'Good from %'],
+  ['average', 'Average from %'], ['below_average', 'Below average from %'], ['passMark', 'Pass mark %'],
+];
 
 function normalizeDomainKey(label, index) {
   return String(label || `Domain ${index + 1}`)
@@ -281,6 +287,7 @@ function buildFormState(settings = {}, suggestedSettings = {}) {
     brandingAccentColor: branding.accentColor || '#1a5c38',
     termTemplates: { ...(source?.metadata?.termTemplates || {}) },
     positionsOnResult: source?.metadata?.positionsOnResult !== false,
+    commentBands: normalizeCommentBands(source?.metadata?.commentBands),
     page2Own: Boolean(source?.metadata?.page2?.sections?.length),
     page2Title: source?.metadata?.page2?.title || '',
     page2Mode: source?.metadata?.page2?.mode || '',
@@ -457,6 +464,7 @@ export default function ResultSettingsPanel({
           feeLockUnpaidResults: form.feeLockUnpaidResults === true,
           termTemplates: Object.fromEntries(Object.entries(form.termTemplates || {}).filter(([, key]) => key)),
           positionsOnResult: form.positionsOnResult !== false,
+          commentBands: normalizeCommentBands(form.commentBands),
           page2: form.page2Own && textToSections(form.page2Text).length
             ? { enabled: true, title: form.page2Title || 'Progress Report Sheet', mode: form.page2Mode === 'rating' ? 'rating' : 'checklist', scale: SCALES[form.page2Mode === 'rating' ? 'rating' : 'checklist'], sections: textToSections(form.page2Text) }
             : null,
@@ -565,6 +573,25 @@ export default function ResultSettingsPanel({
               ) : null}
             </div>
           ) : null}
+        </section>
+
+        {/* The head's comment assistant: which average counts as which band, and the pass mark. */}
+        <section className={`${RESULT_INNER_SURFACE} space-y-3 p-4`} aria-label="Head's comment bands">
+          <div>
+            <p className={`micro-label ${RESULT_LABEL}`}>Head's comment bands</p>
+            <p className={`mt-1 text-xs ${RESULT_BODY}`}>The head's comment helper suggests comments from each learner's average. Set the lowest average for each band and the pass mark for a subject. These only choose comments; they do not change grades.</p>
+          </div>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {COMMENT_BAND_FIELDS.map(([key, label]) => (
+              <label key={key} className="block">
+                <span className={`text-xs font-bold ${RESULT_HEADING}`}>{label}</span>
+                <input type="number" min="0" max="100" inputMode="numeric" className={`mt-1 ${RESULT_INPUT}`} disabled={!canManageSettings || saving}
+                  value={form.commentBands?.[key] ?? ''}
+                  onChange={event => { const value = event.target.value; setForm(current => ({ ...current, commentBands: { ...current.commentBands, [key]: value } })); }} />
+              </label>
+            ))}
+          </div>
+          <p className={`text-xs ${RESULT_BODY}`}>Below {form.commentBands?.below_average ?? 30}% is "urgent improvement needed".</p>
         </section>
 
         {templates.length > 0 && (

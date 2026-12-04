@@ -194,6 +194,17 @@ export const FEATURE_GUIDES = [
     tips: ['If the numbers do not add up (present more than opened), no percentage is saved until they are corrected.'],
   },
   {
+    id: 'result-comments', title: 'Write report-card comments with the comment helpers', roles: STAFF, category: 'Results', page: { teacher: 'scores', owner: 'academics', hos: 'academics' },
+    keywords: 'comment remark teacher remark principal remark head comment hos comment report card comment suggestion comment bank find a suitable comment browse comments',
+    steps: [
+      'Class teachers: on the C.A. score sheet, open a student’s Behaviour & remarks and press Find a suitable comment under Teacher Remark.',
+      'Choose everything that describes the learner (behaviour, attitude, participation, relationships, discipline, improvement). Strengths and areas to improve can be chosen together. The closest of 100 comments come up, best first; or use Browse comments to search them all.',
+      'Press Use this comment, change any word in the box, and save as usual.',
+      'HoS, Owner, Head Teacher or Principal: the Head’s comment box on each student shows the average, last term’s average (when it is on Ndovera), subjects below the pass mark and suggested comments from 50. Use one, edit it and press Save head’s comment. This works after the class is handed in, until the results are published.',
+    ],
+    tips: ['No AI is used and nothing is charged: the matching is done on your device from the results already on the sheet.', 'No performance comment is suggested while a subject still has no score.', 'Change which average counts as Outstanding, Excellent… and the pass mark in Result settings › Head’s comment bands.', 'A head’s comment is kept when a teacher saves the sheet later.'],
+  },
+  {
     id: 'publish-results', title: 'Approve, publish and print results', roles: OWNER_HOS, category: 'Results', page: 'academics',
     keywords: 'publish results approve report cards print pdf zip download release results parents see results',
     steps: [

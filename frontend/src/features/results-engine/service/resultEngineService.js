@@ -15,6 +15,8 @@ import {
   scheduleResultHandIn,
   saveResultEntries,
   saveResultProfiles,
+  saveHeadRemark as postHeadRemark,
+  getPreviousTermAverages,
   saveResultSettings,
   updateResultBatchStatus,
   uploadResultDocuments,
@@ -116,6 +118,17 @@ export async function saveTeacherScoreSheet(sheet = {}, { reason = '', studentId
       locked: Array.isArray(report?.locked) ? report.locked : [],
     },
   };
+}
+
+// The head's comment for one student, saved on its own (works after the hand-in, until publishing).
+export async function saveHeadComment(sheet = {}, studentId, remark) {
+  return postHeadRemark(sheetRequest(sheet, { studentId, remark }));
+}
+
+// Last term's average per student ({ previous, averages: { id: { average, subjects } } }).
+export async function getPreviousAverages(sheet = {}) {
+  const data = await getPreviousTermAverages(sheetRequest(sheet));
+  return { previous: data?.previous || null, averages: data?.averages && typeof data.averages === 'object' ? data.averages : {} };
 }
 
 export async function saveTeacherProfiles(sheet = {}, { studentIds = null, reload = true } = {}) {

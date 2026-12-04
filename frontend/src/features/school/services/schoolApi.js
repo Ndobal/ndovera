@@ -527,6 +527,9 @@ export const saveResultSettings = (data) => req('/api/results/settings', { metho
 export const getResultSheet = (params = {}) => req(`/api/results/sheet${buildQuery(params)}`, { skipOfflineCache: params.mode === 'practice' });
 export const saveResultEntries = (data) => req('/api/results/entries', { method: 'POST', body: data });
 export const saveResultProfiles = (data) => req('/api/results/profiles', { method: 'POST', body: data });
+// The head's comment (HoS, Owner, Head Teacher, Principal) and last term's averages for its assistant.
+export const saveHeadRemark = (data) => req('/api/results/head-remark', { method: 'POST', body: data });
+export const getPreviousTermAverages = (params = {}) => req(`/api/results/previous-averages${buildQuery(params)}`, { skipOfflineCache: true });
 export const updateResultBatchStatus = (data) => req('/api/results/batch-status', { method: 'POST', body: data });
 export const publishResultBatch = (data) => req('/api/results/publish', { method: 'POST', body: data });
 export const handInCaScores = (data) => req('/api/results/ca-submissions', { method: 'POST', body: data });

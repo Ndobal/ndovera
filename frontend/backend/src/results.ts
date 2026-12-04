@@ -42,7 +42,7 @@ function buildPublicationId(tenantId: string, studentId: string, sessionName: st
   return `resultpub_${normalizeKeyPart(tenantId)}_${normalizeKeyPart(studentId)}_${normalizeKeyPart(sessionName)}_${normalizeKeyPart(termName)}`
 }
 
-function buildProfileId(batchId: string, studentId: string) {
+export function buildProfileId(batchId: string, studentId: string) {
   return `resultprofile_${normalizeKeyPart(batchId)}_${normalizeKeyPart(studentId)}`
 }
 
@@ -268,6 +268,8 @@ export async function ensureResultsTables(db: D1Database) {
   await db.prepare(RESULT_STUDENT_PROFILES_DDL).run()
   // Report-card extras: physical development, attendance figures and page-2 answers.
   try { await db.exec('ALTER TABLE result_student_profiles ADD COLUMN extra_json TEXT') } catch {}
+  // Who wrote the head's comment (HoS, Owner, Head Teacher, Principal): kept when a teacher saves.
+  try { await db.exec('ALTER TABLE result_student_profiles ADD COLUMN head_remark_by TEXT') } catch {}
   await db.prepare(RESULT_PUBLICATIONS_DDL).run()
   await db.prepare(RESULT_DOCUMENTS_DDL).run()
   await db.prepare(RESULT_ENTRY_AUDIT_DDL).run()
@@ -692,7 +694,7 @@ export async function listResultEntries(db: D1Database, batchId: string) {
   }))
 }
 
-export async function upsertResultStudentProfiles(db: D1Database, params: { tenantId: string, classId: string, sessionName: string, termName: string, sessionId?: string, termId?: string, actorId: string, templateKey?: string, settingsSnapshot?: Record<string, any>, rows: Array<Record<string, any>> }) {
+export async function upsertResultStudentProfiles(db: D1Database, params: { tenantId: string, classId: string, sessionName: string, termName: string, sessionId?: string, termId?: string, actorId: string, templateKey?: string, settingsSnapshot?: Record<string, any>, rows: Array<Record<string, any>>, headWriter?: boolean }) {
   await ensureResultsTables(db)
   const batchId = await ensureBatchRow(db, params.tenantId, params.classId, params.sessionName, params.termName, params.actorId, params.templateKey, params.settingsSnapshot, { sessionId: (params as any).sessionId, termId: (params as any).termId })
   const existing = await getResultBatch(db, params.tenantId, params.classId, params.sessionName, params.termName)
@@ -701,9 +703,15 @@ export async function upsertResultStudentProfiles(db: D1Database, params: { tena
   const now = new Date().toISOString()
   for (const row of params.rows || []) {
     await db.prepare(
-      `INSERT OR REPLACE INTO result_student_profiles
-       (id, batch_id, tenant_id, class_id, session_name, term_name, student_id, attendance_rate, affective_json, ratings_json, teacher_remark, principal_remark, promotion_status, updated_by, updated_at, extra_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      // A head's comment (head_remark_by set) is kept when someone else saves the profile; a
+      // head saving it here owns it from then on.
+      `INSERT INTO result_student_profiles
+       (id, batch_id, tenant_id, class_id, session_name, term_name, student_id, attendance_rate, affective_json, ratings_json, teacher_remark, principal_remark, promotion_status, updated_by, updated_at, extra_json, head_remark_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(batch_id, student_id) DO UPDATE SET attendance_rate = excluded.attendance_rate, affective_json = excluded.affective_json, ratings_json = excluded.ratings_json,
+         teacher_remark = excluded.teacher_remark, promotion_status = excluded.promotion_status, updated_by = excluded.updated_by, updated_at = excluded.updated_at, extra_json = excluded.extra_json,
+         principal_remark = CASE WHEN excluded.head_remark_by IS NULL AND coalesce(result_student_profiles.head_remark_by, '') != '' THEN result_student_profiles.principal_remark ELSE excluded.principal_remark END,
+         head_remark_by = coalesce(excluded.head_remark_by, result_student_profiles.head_remark_by)`
     ).bind(
       buildProfileId(batchId, String(row.studentId || '')),
       batchId,
@@ -721,6 +729,7 @@ export async function upsertResultStudentProfiles(db: D1Database, params: { tena
       params.actorId,
       now,
       JSON.stringify(row.extra && typeof row.extra === 'object' ? row.extra : {}),
+      params.headWriter && String(row.principalRemark || '').trim() ? params.actorId : null,
     ).run()
   }
 

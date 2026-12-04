@@ -9,6 +9,7 @@ import {
   RESULT_TABLE_ROW,
   getBatchTone,
 } from './resultSheetTheme';
+import { HeadCommentAssistant, TeacherCommentAssistant } from './CommentAssistants';
 import { attendanceFigures, normalizeCaComponentDefinitions, resolveResultScoreModel, scoreEntryProblem } from '../utils/resultEngineTransforms';
 
 // A score above the maximum stays as typed, outlined in red with the reason under it.
@@ -35,6 +36,8 @@ export default function TeacherResultStudentCard({
   reportCard = null,
   autoDetails = {},
   onProfileExtraChange = () => {},
+  // { sheet, bands, onSaved } for the HoS, Owner, Head Teacher or Principal: the head's comment helper.
+  headComment = null,
 }) {
   const [behaviourOpen, setBehaviourOpen] = useState(behaviourOpenSaved);
   // Attendance: three counts in, the percentage worked out (present ÷ opened × 100).
@@ -328,8 +331,9 @@ export default function TeacherResultStudentCard({
                 onChange={event => onProfileFieldChange(student.id, 'teacherRemark', event.target.value)}
                 className={`mt-2 ${RESULT_INPUT}`}
               />
+              <TeacherCommentAssistant className={student.className || settings?.section || ''} disabled={profileLocked} onUse={text => onProfileFieldChange(student.id, 'teacherRemark', text)} />
             </label>
-            <label className="block">
+            {headComment ? null : <label className="block">
               <span className={`micro-label ${RESULT_LABEL}`}>Principal / HoS Remark</span>
               <textarea
                 rows={3}
@@ -337,12 +341,13 @@ export default function TeacherResultStudentCard({
                 onChange={event => onProfileFieldChange(student.id, 'principalRemark', event.target.value)}
                 className={`mt-2 ${RESULT_INPUT}`}
               />
-            </label>
+            </label>}
           </div>
         </fieldset>
         )}
         </section>
       )}
+      {headComment ? <HeadCommentAssistant key={student.id} sheet={headComment.sheet} student={student} bands={headComment.bands} onSaved={headComment.onSaved} /> : null}
     </div>
   );
 }

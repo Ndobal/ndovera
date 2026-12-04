@@ -416,6 +416,7 @@ import { buildNewsEdition, readNews, lagosDate as newsLagosDate } from './news'
 import { nationalDaysBetween } from './nationalCalendar'
 import { CALENDAR_PROMPT, IMPORT_TYPES, TIMETABLE_PROMPT, calendarEventsFrom, ensureImportTable, mapImport, parseJsonArray, timetableEntriesFrom } from './schoolImports'
 import { FORTNIGHT_DAYS, buildStandings, ensureFinanceReportTables, standingsEmailHtml } from './financeReport'
+import { normalizeCommentBands, previousTermAverages, saveHeadRemark } from './resultComments'
 import { PROGRESS_TEMPLATES, attendanceRateFrom, defaultTemplateFor, loadEarlierTermTotals, normalizePage2, normalizeProfileExtra, normalizeTermTemplates, page2For, progressTemplate, templateForTerm } from './resultTemplates'
 import type { ClubActor } from './clubs'
 import {
@@ -1831,6 +1832,8 @@ function normalizeResultSettingsInput(payload: Record<string, any> = {}) {
       page2: page2 && page2.sections.length ? page2 : null,
       // Positions printed on the result (default) or kept for analysis (rankings) only.
       positionsOnResult: metadata.positionsOnResult !== false,
+      // The head's comment assistant: average bands and pass mark (Ndovera's defaults when unset).
+      commentBands: normalizeCommentBands(metadata.commentBands),
     },
   }
 }
@@ -29960,6 +29963,8 @@ app.get('/api/results/sheet', authenticate, async (c) => {
       canReviewCa: sectionHead || RESULT_APPROVER_ROLES.includes(access.normalizedRole),
       canApproveCa: RESULT_APPROVER_ROLES.includes(access.normalizedRole),
       canEditApprovedCa: RESULT_APPROVER_ROLES.includes(access.normalizedRole),
+      // The head's comment and its assistant: HoS, Owner, and the section's Head Teacher / Principal.
+      canWriteHeadRemark: !practice && (RESULT_APPROVER_ROLES.includes(access.normalizedRole) || sectionHead),
     },
     caSubmissions,
     subjects: workspace.subjectRows.map(subject => ({
@@ -30134,9 +30139,63 @@ app.post('/api/results/profiles', authenticate, async (c) => {
     templateKey: settings.templateKey,
     settingsSnapshot: settings,
     rows: normalizedRows,
+    headWriter: RESULT_APPROVER_ROLES.includes(access.normalizedRole),
   })
 
   return c.json({ success: true, batch, savedRows: normalizedRows.length })
+})
+
+// The head's comment (HoS, Owner, and the section's Head Teacher / Principal): last term's
+// averages for the comment assistant, read only when a head opens it.
+async function headRemarkAccess(c: any, classId: string) {
+  const access = await resolveResultClassAccess(c.env.APP_DB, c.var.user || {}, classId)
+  if (!access.tenantId) return { error: c.json({ error: 'No tenant.' }, 400) }
+  if (!access.classRow) return { error: c.json({ error: 'Class not found.' }, 404) }
+  const sectionHead = await isSectionHeadForClass(c.env.APP_DB, access.tenantId, access.normalizedRole, access.classRow)
+  if (!RESULT_APPROVER_ROLES.includes(access.normalizedRole) && !sectionHead) return { error: c.json({ error: "Only the HoS, Owner, Head Teacher or Principal can write the head's comment." }, 403) }
+  return { access }
+}
+
+app.get('/api/results/previous-averages', authenticate, async (c) => {
+  const query = c.req.query()
+  const classId = String(query.classId || '').trim()
+  if (!classId) return c.json({ error: 'classId is required.' }, 400)
+  const found = await headRemarkAccess(c, classId)
+  if (found.error) return found.error
+  const access = found.access!
+  let workspace
+  try {
+    workspace = await resolveResultWorkspace(c.env.APP_DB, access, query)
+  } catch (error) {
+    return resultWorkspaceFailure(c, error)
+  }
+  if (workspace.practice) return c.json({ success: true, previous: null, averages: {} })
+  const { previous, averages } = await previousTermAverages(c.env.APP_DB, access.tenantId, workspace.period.sessionName, workspace.period.termName, workspace.students.map((student: any) => String(student.id || '')))
+  return c.json({ success: true, previous, averages: Object.fromEntries(averages) })
+})
+
+app.post('/api/results/head-remark', authenticate, async (c) => {
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const classId = String(body.classId || '').trim()
+  const studentId = String(body.studentId || '').trim()
+  const remark = String(body.remark || '').trim().slice(0, 1200)
+  if (!classId || !studentId) return c.json({ error: 'classId and studentId are required.' }, 400)
+  const found = await headRemarkAccess(c, classId)
+  if (found.error) return found.error
+  const access = found.access!
+  let workspace
+  try {
+    workspace = await resolveResultWorkspace(c.env.APP_DB, access, body)
+  } catch (error) {
+    return resultWorkspaceFailure(c, error)
+  }
+  if (!workspace.students.some((student: any) => String(student.id || '') === studentId)) return c.json({ error: 'That student is not in this class.' }, 404)
+  const { period } = workspace
+  const batch = await getResultBatch(c.env.APP_DB, access.tenantId, classId, period.sessionName, period.termName)
+  if (!batch?.id) return c.json({ error: 'This class has no results for the term yet.' }, 409)
+  if (String(batch.status || '') === 'published') return c.json({ error: "These results are already published. Reopen the class to change the head's comment." }, 409)
+  const saved = await saveHeadRemark(c.env.APP_DB, { batchId: String(batch.id), tenantId: access.tenantId, classId, sessionName: period.sessionName, termName: period.termName, studentId, remark, actorId: access.actorId })
+  return c.json({ success: true, studentId, principalRemark: remark, updatedAt: saved.updatedAt })
 })
 
 app.post('/api/results/batch-status', authenticate, async (c) => {

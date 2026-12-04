@@ -55,6 +55,7 @@ import { FeaturesPageBody, HomeFeatures } from '../../features/public/FeaturesSe
 import SchoolEventsPage from '../../features/events/SchoolEventsPage';
 import * as eventsMock from '../../features/events/eventsApi';
 import CanteenPage from '../../features/canteen/CanteenPage';
+import { HeadCommentAssistant, TeacherCommentAssistant } from '../../features/results-engine/components/CommentAssistants';
 import * as canteenMock from '../../features/canteen/canteenApi';
 import MeetingsPage from '../../features/meetings/MeetingsPage';
 import * as meetingsMock from '../../features/meetings/meetingsApi';
@@ -925,4 +926,25 @@ test('the canteen is readable: selling, stock, report, accounts, parent and buye
   const buyer = render(<CanteenPage />);
   await screen.findByText('My purchases (last 60 days)');
   expectReadable(buyer.container, 'Canteen (buyer)');
+});
+
+test("the comment helpers are readable: the teacher's questions and matches, browsing, the head's suggestions", async () => {
+  const teacher = render(<TeacherCommentAssistant className="Primary 4" onUse={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Find a suitable comment' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Generally well-behaved' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Easily distracted' }));
+  await screen.findByText(/Best match/);
+  expectReadable(teacher.container, 'Teacher comment helper (find)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Browse comments' }));
+  expectReadable(teacher.container, 'Teacher comment helper (browse)');
+  teacher.unmount();
+
+  const student = { id: 's1', name: 'Ada', rows: [{ subjectName: 'Maths', total: 88 }, { subjectName: 'English', total: 35 }, { subjectName: 'Basic Science', total: 79 }], profile: { principalRemark: '' } };
+  const head = render(<HeadCommentAssistant sheet={{ mode: 'practice', classId: 'c1', period: {} }} student={student} />);
+  await screen.findByText(/Best match/);
+  expectReadable(head.container, "Head's comment helper");
+  head.unmount();
+  const incomplete = render(<HeadCommentAssistant sheet={{ mode: 'practice', classId: 'c1', period: {}, published: true }} student={{ ...student, rows: [...student.rows, { subjectName: 'French', total: 0, missing: true }] }} />);
+  await screen.findByText(/not complete/);
+  expectReadable(incomplete.container, "Head's comment helper (incomplete, published)");
 });

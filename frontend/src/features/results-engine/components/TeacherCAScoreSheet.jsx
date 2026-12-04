@@ -224,6 +224,14 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
     });
   }
 
+  /** The head's comment was saved on its own: show it, without marking the student unsaved. */
+  function handleHeadRemarkSaved(studentId, remark) {
+    setSheet(current => current ? {
+      ...current,
+      students: current.students.map(student => student.id !== studentId ? student : { ...student, profile: { ...student.profile, principalRemark: remark } }),
+    } : current);
+  }
+
   function handleProfileMapChange(studentId, group, key, value) {
     updateStudent(studentId, student => ({ ...student, profile: { ...student.profile, [group]: { ...(student.profile?.[group] || {}), [key]: Number(value || 0) } } }));
   }
@@ -669,6 +677,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                     reportCard={sheet.reportCard}
                     autoDetails={sheet.reportDetails?.[currentStudent.id] || {}}
                     onProfileExtraChange={handleProfileExtraChange}
+                    headComment={sheet.permissions?.canWriteHeadRemark ? { sheet, bands: sheet.settings?.metadata?.commentBands, onSaved: handleHeadRemarkSaved } : null}
                   />
                   {/* Kept in view at the foot of the screen (above the phone menu), so Next is never off-screen. */}
                   <div className="sticky bottom-[calc(6rem+var(--safe-bottom,0px))] z-20 -mx-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#7cc4e8]/50 bg-white/95 px-4 py-2 backdrop-blur dark:border-white/10 dark:bg-slate-900/95 sm:-mx-5 sm:px-5 md:bottom-0">
