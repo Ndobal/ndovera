@@ -7,7 +7,8 @@
 // settled by payments the school records. It is not a wallet; nothing is held or withdrawn.
 // Reports (the day, profit and loss, expiring and low stock) are sums of the recorded rows.
 
-export const CANTEEN_MANAGERS = ['owner', 'hos', 'accountant', 'storekeeper']
+/** The tuck shop manager and the chef (role 'cafeteria') run the canteen; the Owner and HoS can too. */
+export const CANTEEN_MANAGERS = ['owner', 'hos', 'tuckshopmanager', 'cafeteria']
 export const PAYMENT_METHODS = ['cash', 'transfer', 'pos', 'allowance'] as const
 const MAX_LINES = 12
 const LIST_LIMIT = 200

@@ -17,7 +17,7 @@ const roleOptions = [
   { label: 'Store Keeper', path: '/roles/storekeeper' },
   { label: 'Transport Officer', path: '/roles/transport' },
   { label: 'Hostel Officer', path: '/roles/hostel' },
-  { label: 'Cafeteria Manager', path: '/roles/cafeteria' },
+  { label: 'Chef / Cafeteria', path: '/roles/cafeteria' },
   { label: 'Clinic Officer', path: '/roles/clinic' },
   { label: 'ICT Officer', path: '/roles/ict' },
   { label: 'Class Teacher', path: '/roles/classteacher' },

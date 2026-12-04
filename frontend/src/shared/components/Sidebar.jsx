@@ -313,7 +313,6 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Payroll', path: '/roles/accountant/payroll' },
       { name: 'My Staff File', path: '/roles/accountant/staff/me' },
       { name: 'Reconciliation', path: '/roles/accountant/reconciliation' },
-      { name: 'Canteen', path: '/roles/accountant/canteen' },
       { name: 'Tuck Shop', path: '/roles/accountant/tuck-shop' },
       { name: 'Auras', path: '/roles/accountant/auras' },
       { name: 'Reports', path: '/roles/accountant/reports' },
@@ -402,6 +401,7 @@ function buildRoleSidebarItems(roleKey) {
   if (roleKey === 'tuckshopmanager') {
     return [
       { name: 'Overview', path: '/roles/tuckshopmanager' },
+      { name: 'Canteen', path: '/roles/tuckshopmanager/canteen' },
       { name: 'Orders', path: '/roles/tuckshopmanager/orders' },
       { name: 'Inventory', path: '/roles/tuckshopmanager/inventory' },
       { name: 'Pricing', path: '/roles/tuckshopmanager/pricing' },
@@ -420,7 +420,6 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Requisitions', path: '/roles/storekeeper/requisitions' },
       { name: 'Inventory', path: '/roles/storekeeper/inventory' },
       { name: 'Audits', path: '/roles/storekeeper/audits' },
-      { name: 'Canteen', path: '/roles/storekeeper/canteen' },
       { name: 'Reports', path: '/roles/storekeeper/reports' },
       { name: 'Settings', path: '/roles/storekeeper/settings' },
       { name: 'Payslip', path: '/roles/storekeeper/payslip' },
@@ -467,6 +466,7 @@ function buildRoleSidebarItems(roleKey) {
   if (roleKey === 'cafeteria') {
     return [
       { name: 'Overview', path: '/roles/cafeteria' },
+      { name: 'Canteen', path: '/roles/cafeteria/canteen' },
       { name: 'Menu', path: '/roles/cafeteria/menu' },
       { name: 'Service', path: '/roles/cafeteria/service' },
       { name: 'Inventory', path: '/roles/cafeteria/inventory' },

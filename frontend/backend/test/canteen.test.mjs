@@ -8,12 +8,12 @@ import { D1Shim, createLegacySchema } from './d1-shim.mjs'
 const SECRET = 'canteen-test-secret'
 let generation = 0
 const PEOPLE = {
-  store: ['k-1', 'store@a.test', 'storekeeper', 'school-a', 'Mr Store'],
+  store: ['k-1', 'store@a.test', 'tuckshopmanager', 'school-a', 'Mr Store'],
   teacher: ['t-1', 'teach@a.test', 'teacher', 'school-a', 'Mrs Teacher'],
   parent: ['p-1', 'mum@a.test', 'parent', 'school-a', 'Mrs Obi'],
   ada: ['s-ada', 'ada@a.test', 'student', 'school-a', 'Ada Obi'],
   bola: ['s-bola', 'bola@a.test', 'student', 'school-a', 'Bola Ade'],
-  otherStore: ['k-2', 'store@b.test', 'storekeeper', 'school-b', 'Other Store'],
+  otherStore: ['k-2', 'store@b.test', 'cafeteria', 'school-b', 'Other Store'],
 }
 
 async function setup() {
