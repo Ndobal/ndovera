@@ -331,7 +331,7 @@ export default function TeacherResultStudentCard({
                 onChange={event => onProfileFieldChange(student.id, 'teacherRemark', event.target.value)}
                 className={`mt-2 ${RESULT_INPUT}`}
               />
-              <TeacherCommentAssistant className={student.className || settings?.section || ''} disabled={profileLocked} onUse={text => onProfileFieldChange(student.id, 'teacherRemark', text)} />
+              <TeacherCommentAssistant className={student.className || settings?.section || ''} studentName={student.name || ''} disabled={profileLocked} onUse={text => onProfileFieldChange(student.id, 'teacherRemark', text)} />
             </label>
             {headComment ? null : <label className="block">
               <span className={`micro-label ${RESULT_LABEL}`}>Principal / HoS Remark</span>

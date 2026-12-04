@@ -933,10 +933,13 @@ test("the comment helpers are readable: the teacher's questions and matches, bro
   fireEvent.click(screen.getByRole('button', { name: 'Find a suitable comment' }));
   fireEvent.click(screen.getByRole('button', { name: 'Generally well-behaved' }));
   fireEvent.click(screen.getByRole('button', { name: 'Easily distracted' }));
+  expectReadable(document.body, 'Teacher comment helper (choices)');
+  fireEvent.click(screen.getByRole('button', { name: /Show suggested comments/ }));
   await screen.findByText(/Best match/);
-  expectReadable(teacher.container, 'Teacher comment helper (find)');
-  fireEvent.click(screen.getByRole('tab', { name: 'Browse comments' }));
-  expectReadable(teacher.container, 'Teacher comment helper (browse)');
+  expectReadable(document.body, 'Teacher comment helper (suggestions)');
+  fireEvent.click(screen.getByRole('button', { name: /Back to the choices/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Browse all comments/ }));
+  expectReadable(document.body, 'Teacher comment helper (browse)');
   teacher.unmount();
 
   const student = { id: 's1', name: 'Ada', rows: [{ subjectName: 'Maths', total: 88 }, { subjectName: 'English', total: 35 }, { subjectName: 'Basic Science', total: 79 }], profile: { principalRemark: '' } };

@@ -7,6 +7,7 @@ import {
   HEAD_COMMENTS, HEAD_COMMENT_GROUPS, analysePerformance, suggestHeadComments,
 } from '../comments/headComments';
 import { getPreviousAverages, saveHeadComment } from '../service/resultEngineService';
+import Overlay from '../../../shared/components/Overlay';
 
 // Two comment helpers on the score sheet, both plain matching in the browser (no AI, no cost):
 // the class teacher's (answer a few questions → closest of 100 comments) and the head's (the
@@ -18,14 +19,17 @@ const CHIP_OFF = 'border-slate-300 bg-white text-slate-700 hover:border-[#2447d8
 const SMALL_BUTTON = 'rounded-lg border border-[#2447d8] bg-white px-3 py-1 text-xs font-bold text-[#2447d8] hover:bg-[#2447d8] hover:text-white disabled:opacity-50 dark:bg-slate-900 dark:text-sky-300 dark:border-sky-400';
 const PRIMARY_BUTTON = 'rounded-lg bg-[#2447d8] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50';
 const CARD = 'rounded-xl border border-slate-200 bg-white p-3 dark:border-white/10 dark:bg-slate-900';
-const TAB = active => `rounded-lg px-3 py-1 text-xs font-bold ${active ? 'bg-[#0b1f3a] text-white dark:bg-sky-500 dark:text-slate-950' : 'text-slate-700 dark:text-slate-200'}`;
 
 const LEVEL_LABEL = { nursery: 'nursery', primary: 'primary', secondary: 'secondary' };
 
-/** The class teacher's helper: Find a suitable comment (questions) or Browse the 100. */
-export function TeacherCommentAssistant({ className = '', disabled = false, onUse }) {
+/**
+ * The class teacher's helper, in a pop-up: (1) tick what describes the learner, (2) the suggested
+ * comments pop up, (3) "Use this comment" puts it in the remark and closes everything. Browsing all
+ * 100 is one step away.
+ */
+export function TeacherCommentAssistant({ className = '', studentName = '', disabled = false, onUse }) {
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState('find');
+  const [step, setStep] = useState('pick');
   const [chosen, setChosen] = useState([]);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -33,86 +37,105 @@ export function TeacherCommentAssistant({ className = '', disabled = false, onUs
   const [levelOnly, setLevelOnly] = useState(Boolean(level));
   const usedLevel = levelOnly ? level : '';
   const matches = useMemo(() => matchTeacherComments(chosen, { level: usedLevel }), [chosen, usedLevel]);
-  const browsed = useMemo(() => (mode === 'browse' ? browseTeacherComments({ query, category, level: usedLevel }) : []), [mode, query, category, usedLevel]);
+  const browsed = useMemo(() => (step === 'browse' ? browseTeacherComments({ query, category, level: usedLevel }) : []), [step, query, category, usedLevel]);
   const toggle = tag => setChosen(current => (current.includes(tag) ? current.filter(item => item !== tag) : [...current, tag]));
+  const close = () => { setOpen(false); setStep('pick'); setChosen([]); setQuery(''); setCategory(''); };
+  const use = text => { onUse(text); close(); };
+  const title = step === 'suggest' ? 'Suggested comments' : step === 'browse' ? 'All comments' : 'Find a suitable comment';
 
-  if (!open) {
-    return (
+  return (
+    <>
       <button type="button" className={`mt-2 ${SMALL_BUTTON}`} disabled={disabled} onClick={() => setOpen(true)}>
         Find a suitable comment
       </button>
-    );
-  }
-  return (
-    <div className="mt-2 space-y-3 rounded-xl border border-[#7cc4e8]/60 bg-sky-50 p-3 dark:border-white/10 dark:bg-slate-800" aria-label="Comment helper">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex gap-1" role="tablist">
-          <button type="button" role="tab" aria-selected={mode === 'find'} className={TAB(mode === 'find')} onClick={() => setMode('find')}>Find a suitable comment</button>
-          <button type="button" role="tab" aria-selected={mode === 'browse'} className={TAB(mode === 'browse')} onClick={() => setMode('browse')}>Browse comments</button>
-        </div>
-        <button type="button" className="text-xs font-bold text-slate-700 underline dark:text-slate-200" onClick={() => setOpen(false)}>Close</button>
-      </div>
-      {level ? (
-        <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
-          <input type="checkbox" checked={levelOnly} onChange={event => setLevelOnly(event.target.checked)} />
-          Only comments suited to {LEVEL_LABEL[level]} classes
-        </label>
-      ) : null}
+      {open ? (
+        <Overlay label={title} onClose={close} size="max-w-2xl">
+          <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-white/10">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">{title}</h2>
+              <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300">
+                {step === 'pick' ? `Tick everything that describes ${studentName || 'the learner'}: strengths and areas to improve together.`
+                  : step === 'suggest' ? `Closest comments for ${studentName || 'the learner'}. Press Use this comment to put it on the result.`
+                    : 'Search the 100 comments and press Use.'}
+              </p>
+            </div>
+            <button type="button" aria-label="Close" className="rounded-lg px-2 py-1 text-lg font-bold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800" onClick={close}>×</button>
+          </div>
 
-      {mode === 'find' ? (
-        <>
-          <p className={`text-xs ${RESULT_BODY}`}>Choose everything that describes the learner — strengths and areas to improve together. The closest comments come up below.</p>
-          {COMMENT_QUESTIONS.map(question => (
-            <fieldset key={question.key}>
-              <legend className={`text-xs font-bold ${RESULT_HEADING}`}>{question.label}</legend>
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {question.options.map(option => (
-                  <button key={option.tag} type="button" aria-pressed={chosen.includes(option.tag)} className={`${CHIP} ${chosen.includes(option.tag) ? CHIP_ON : CHIP_OFF}`} onClick={() => toggle(option.tag)}>
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-          ))}
-          {chosen.length ? (
-            <div className="space-y-2">
-              <p className={`micro-label ${RESULT_LABEL}`}>Suggested comments</p>
-              {matches.length ? matches.map((comment, index) => (
+          <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+            {level && step !== 'suggest' ? (
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                <input type="checkbox" checked={levelOnly} onChange={event => setLevelOnly(event.target.checked)} />
+                Only comments suited to {LEVEL_LABEL[level]} classes
+              </label>
+            ) : null}
+
+            {step === 'pick' ? COMMENT_QUESTIONS.map(question => (
+              <fieldset key={question.key}>
+                <legend className="text-sm font-bold text-slate-900 dark:text-white">{question.label}</legend>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {question.options.map(option => (
+                    <button key={option.tag} type="button" aria-pressed={chosen.includes(option.tag)} className={`${CHIP} ${chosen.includes(option.tag) ? CHIP_ON : CHIP_OFF}`} onClick={() => toggle(option.tag)}>
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+            )) : null}
+
+            {step === 'suggest' ? (
+              matches.length ? matches.map((comment, index) => (
                 <div key={comment.id} className={CARD}>
                   <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
                     {index === 0 ? 'Best match · ' : ''}{comment.matched.length} matching characteristic{comment.matched.length === 1 ? '' : 's'}
                   </p>
                   <p className="mt-1 text-sm text-slate-900 dark:text-slate-100">{comment.text}</p>
                   <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">{comment.matched.map(tag => tagInfo(tag)?.label).join(' · ')}</p>
-                  <button type="button" className={`mt-2 ${SMALL_BUTTON}`} disabled={disabled} onClick={() => onUse(comment.text)}>Use this comment</button>
+                  <button type="button" className={`mt-2 ${PRIMARY_BUTTON}`} onClick={() => use(comment.text)}>Use this comment</button>
                 </div>
-              )) : <p className={`text-sm ${RESULT_BODY}`}>No comment fits these choices together. Try fewer choices, or browse the comments.</p>}
-              <button type="button" className="text-xs font-bold text-slate-700 underline dark:text-slate-200" onClick={() => setChosen([])}>Clear choices</button>
-            </div>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_11rem]">
-            <input className={RESULT_INPUT} aria-label="Search comments" placeholder="Search, e.g. punctual, improved, friendly" value={query} onChange={event => setQuery(event.target.value)} />
-            <select className={RESULT_INPUT} aria-label="Comment group" value={category} onChange={event => setCategory(event.target.value)}>
-              <option value="">All groups</option>
-              {COMMENT_CATEGORIES.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
-            </select>
+              )) : <p className="text-sm text-slate-800 dark:text-slate-100">No comment fits these choices together. Go back and choose fewer, or browse all comments.</p>
+            ) : null}
+
+            {step === 'browse' ? (
+              <>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_11rem]">
+                  <input className={RESULT_INPUT} aria-label="Search comments" placeholder="Search, e.g. punctual, improved, friendly" value={query} onChange={event => setQuery(event.target.value)} />
+                  <select className={RESULT_INPUT} aria-label="Comment group" value={category} onChange={event => setCategory(event.target.value)}>
+                    <option value="">All groups</option>
+                    {COMMENT_CATEGORIES.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+                  </select>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-300">{browsed.length} comment{browsed.length === 1 ? '' : 's'}</p>
+                <ul className="space-y-2">
+                  {browsed.map(comment => (
+                    <li key={comment.id} className={`${CARD} flex items-start justify-between gap-3`}>
+                      <p className="text-sm text-slate-900 dark:text-slate-100"><span className="font-bold text-slate-600 dark:text-slate-300">{comment.id}.</span> {comment.text}</p>
+                      <button type="button" className={PRIMARY_BUTTON} onClick={() => use(comment.text)}>Use</button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
           </div>
-          <p className={`text-xs ${RESULT_BODY}`}>{browsed.length} comment{browsed.length === 1 ? '' : 's'}</p>
-          <ul className="max-h-80 space-y-2 overflow-y-auto pr-1">
-            {browsed.map(comment => (
-              <li key={comment.id} className={`${CARD} flex items-start justify-between gap-3`}>
-                <p className="text-sm text-slate-900 dark:text-slate-100"><span className="font-bold text-slate-600 dark:text-slate-300">{comment.id}.</span> {comment.text}</p>
-                <button type="button" className={SMALL_BUTTON} disabled={disabled} onClick={() => onUse(comment.text)}>Use</button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      <p className="text-[11px] text-slate-600 dark:text-slate-300">“Use” puts the comment in the box above, where you can change any word before saving.</p>
-    </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-5 py-3 dark:border-white/10">
+            {step === 'pick' ? (
+              <>
+                <button type="button" className="text-xs font-bold text-slate-700 underline dark:text-slate-200" onClick={() => setStep('browse')}>Browse all comments instead</button>
+                <button type="button" className={PRIMARY_BUTTON} disabled={!chosen.length} onClick={() => setStep('suggest')}>
+                  Show suggested comments{chosen.length ? ` (${chosen.length} chosen)` : ''}
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className={SMALL_BUTTON} onClick={() => setStep('pick')}>← Back to the choices</button>
+                <span className="text-[11px] text-slate-700 dark:text-slate-300">You can still edit the comment on the result after using it.</span>
+              </>
+            )}
+          </div>
+        </Overlay>
+      ) : null}
+    </>
   );
 }
 
