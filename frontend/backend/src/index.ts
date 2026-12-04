@@ -35875,6 +35875,21 @@ function renderBrandingSocialLinks(
   </div>`
 }
 
+/**
+ * A school website's contact details: what the school typed in its Contact section, else the
+ * school's saved address and its public contact email and phone (never the owner's own sign-in
+ * email or phone, which are private).
+ */
+function contactWithTenant(tenant: any, meta: any = {}) {
+  const md = tenant?.metadata && typeof tenant.metadata === 'object' ? tenant.metadata : {}
+  return {
+    ...meta,
+    address: meta?.address || [tenant?.addressLine, tenant?.city, tenant?.state, tenant?.country].filter(Boolean).join(', '),
+    phone: meta?.phone || String(md.contactPhone || ''),
+    email: meta?.email || String(md.contactEmail || ''),
+  }
+}
+
 function subdomainFooter(schoolName: string, branding: any = {}, contact: any = {}) {
   const phone = contact.phone || branding?.phone || ''
   const email = contact.email || branding?.email || ''
@@ -36309,7 +36324,7 @@ function renderSchoolHome(tenant: any, branding: any, sections: any[], events: a
 
   <section class="section"><div class="split"><div><p class="section-kicker">Begin Your Journey</p><h2>${escHtml(admissions?.title || 'Begin Your Admission Journey')}</h2><p>${escHtml(admissions?.content || 'Learn about enrolment, admission requirements, school visits, and how to begin your application.')}</p><div class="hero-actions"><a class="btn-primary" href="/admissions">Learn More About Admissions</a></div></div>${admissions?.image_url ? renderMedia(admissions.image_url, 'Admissions') : renderLoginPanel(schoolName, logoUrl, true, options)}</div></section>
 
-  ${subdomainFooter(schoolName, branding, contactMeta)}
+  ${subdomainFooter(schoolName, branding, contactWithTenant(tenant, contactMeta))}
   ${loginScript()}
   <script>(function(){var s=document.querySelectorAll('.hero-bg-slide');if(s.length<2)return;var i=0;setInterval(function(){s[i].classList.remove('is-active');i=(i+1)%s.length;s[i].classList.add('is-active');},6500);})();</script>`
 
@@ -36425,7 +36440,7 @@ function renderContentPage(tenant: any, branding: any, sections: any[], key: str
       </div>
       ${Array.isArray(meta.programs) && meta.programs.length ? `<div class="cards" style="margin-top:34px">${meta.programs.map((item: string) => `<div class="info-card"><h3>${escHtml(item)}</h3><p>${escHtml(section?.content || fallbackCopy)}</p></div>`).join('')}</div>` : ''}
     </main>
-    ${subdomainFooter(schoolName, branding, parseMeta(sectionByKey(sections, 'contact')))}`
+    ${subdomainFooter(schoolName, branding, contactWithTenant(tenant, parseMeta(sectionByKey(sections, 'contact'))))}`
   return baseHtml(`${fallbackTitle} - ${schoolName}`, body, buildTenantSocialMetadata(tenant, branding, sections))
 }
 
@@ -36507,7 +36522,7 @@ function renderAdmissionsPage(tenant: any, branding: any, sections: any[], optio
         </div>
       </div>
     </section>
-    ${subdomainFooter(schoolName, branding, parseMeta(sectionByKey(sections, 'contact')))}
+    ${subdomainFooter(schoolName, branding, contactWithTenant(tenant, parseMeta(sectionByKey(sections, 'contact'))))}
     ${loginScript()}
     ${admissionFormScript()}`
   return baseHtml(`Admissions - ${schoolName}`, body, buildTenantSocialMetadata(tenant, branding, sections))
@@ -36558,7 +36573,7 @@ function renderGalleryPage(tenant: any, branding: any, sections: any[]) {
     ${subdomainNavbar(schoolName, tenant.requestedSubdomain, logoUrl)}
     <header class="page-hero"><p class="eyebrow">Gallery</p><h1>${escHtml(gallery?.title || 'School Gallery')}</h1><p>${escHtml(gallery?.content || 'Photos and videos from campus life, learning, events, and activities.')}</p></header>
     <main class="section">${urls.length ? `<div class="gallery-grid">${urls.map((url: string) => renderMedia(url, 'School gallery')).join('')}</div>` : '<div class="placeholder-media">Upload photos and videos from Website settings.</div>'}</main>
-    ${subdomainFooter(schoolName, branding, parseMeta(sectionByKey(sections, 'contact')))}`
+    ${subdomainFooter(schoolName, branding, contactWithTenant(tenant, parseMeta(sectionByKey(sections, 'contact'))))}`
   return baseHtml(`Gallery - ${schoolName}`, body, buildTenantSocialMetadata(tenant, branding, sections))
 }
 
@@ -36584,7 +36599,7 @@ function renderSchoolOpportunities(tenant: any, branding: any, vacancies: any[])
   <main class="section">
     ${cardsHtml}
   </main>
-  ${subdomainFooter(schoolName, branding)}`
+  ${subdomainFooter(schoolName, branding, contactWithTenant(tenant))}`
   return baseHtml(`Opportunities - ${schoolName}`, body, buildTenantSocialMetadata(tenant, branding))
 }
 
@@ -36602,7 +36617,7 @@ function renderEventsPage(tenant: any, branding: any, events: any[]) {
   <main class="section">
     ${eventsHtml}
   </main>
-  ${subdomainFooter(schoolName, branding)}
+  ${subdomainFooter(schoolName, branding, contactWithTenant(tenant))}
   ${newsEngagementScript()}`
 
   return baseHtml(`News - ${schoolName}`, body, buildTenantSocialMetadata(tenant, branding))
@@ -36652,7 +36667,7 @@ function renderContactPage(tenant: any, branding: any, sections: any[] = [], opt
   const logoUrl = branding?.logoUrl || null
   const website = branding?.website || null
   const contact = sectionByKey(sections, 'contact')
-  const meta = parseMeta(contact)
+  const meta = contactWithTenant(tenant, parseMeta(contact))
 
   const body = `
   ${subdomainNavbar(schoolName, tenant.requestedSubdomain, logoUrl)}
