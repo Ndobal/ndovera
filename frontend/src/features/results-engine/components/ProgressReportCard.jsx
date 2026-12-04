@@ -1,4 +1,5 @@
 import React from 'react';
+import SchoolNameLine from './SchoolNameLine';
 import SignatureLine from './SignatureLine';
 import { SchoolSeal, ratingValue } from './ResultReportCard';
 
@@ -34,16 +35,16 @@ function Letterhead({ branding, title, record }) {
   const middle = words.length >= 3 ? Math.floor(words.length / 2) : -1;
   return (
     <header className="flex items-center gap-3 border-b-2 pb-2" style={{ borderColor: branding.primaryColor }}>
-      {branding.logoUrl ? <img src={branding.logoUrl} alt="" className="h-20 w-20 shrink-0 object-contain" /> : <div className="h-20 w-20 shrink-0" />}
+      {branding.logoUrl ? <img src={branding.logoUrl} alt="" className="h-14 w-14 shrink-0 object-contain sm:h-20 sm:w-20" /> : <div className="h-14 w-14 shrink-0 sm:h-20 sm:w-20" />}
       <div className="min-w-0 flex-1 text-center">
-        <h1 className="text-xl font-black uppercase leading-tight tracking-tight sm:text-3xl" style={{ fontFamily: 'Georgia, serif' }}>
-          {words.map((word, index) => <span key={index} style={{ color: index === middle ? branding.accentColor : '#0f172a' }}>{word} </span>)}
-        </h1>
+        <SchoolNameLine name={branding.schoolName || 'School'} max={30} min={13} className="font-black uppercase tracking-tight" style={{ fontFamily: 'Georgia, serif' }}>
+          {words.map((word, index) => <span key={index} style={{ color: index === middle ? branding.accentColor : '#0f172a' }}>{word}{index < words.length - 1 ? ' ' : ''}</span>)}
+        </SchoolNameLine>
         {branding.address ? <p className="text-xs font-bold sm:text-sm" style={{ color: branding.accentColor }}>{branding.address}</p> : null}
         {branding.website ? <p className="text-xs font-semibold text-[#1e3a8a]">{branding.website}</p> : null}
         <p className="mt-1 text-base font-black uppercase tracking-wide text-[#b91c1c]" style={{ fontFamily: 'Georgia, serif' }}>{title}</p>
       </div>
-      {record.student?.photoUrl ? <img src={record.student.photoUrl} alt="" className="h-24 w-20 shrink-0 rounded object-cover" /> : <div className="h-20 w-20 shrink-0" />}
+      {record.student?.photoUrl ? <img src={record.student.photoUrl} alt="" className="h-16 w-14 shrink-0 rounded object-cover sm:h-24 sm:w-20" /> : <div className="h-14 w-14 shrink-0 sm:h-20 sm:w-20" />}
     </header>
   );
 }

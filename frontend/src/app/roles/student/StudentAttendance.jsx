@@ -3,17 +3,21 @@ import StudentSectionShell from './StudentSectionShell';
 import { getStoredAuth } from '../../../features/auth/services/authApi';
 import { getSession, getStudentAttendance } from '../../../features/school/services/schoolApi';
 
+const HALF_DAY = /^(morning|afternoon|part)/;
+
 function stateScore(state) {
   if (!state) return 0;
   const s = state.toLowerCase();
   if (s.startsWith('present')) return 1;
-  if (s.startsWith('late')) return 0.5;
+  // Present only in the morning or only in the afternoon is half a day, as on the report card.
+  if (s.startsWith('late') || HALF_DAY.test(s)) return 0.5;
   return 0; // absent/other
 }
 
 function niceBadge(state) {
   const s = (state || '').toLowerCase();
   if (s.startsWith('present')) return { label: 'Present', cls: 'px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700 border border-emerald-300' };
+  if (HALF_DAY.test(s)) return { label: s.startsWith('afternoon') ? 'Afternoon only' : 'Morning only', cls: 'px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-300' };
   if (s.startsWith('late')) return { label: 'Late', cls: 'px-3 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700 border border-sky-300' };
   if (s.startsWith('excused')) return { label: 'Excused', cls: 'px-3 py-1 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-700 border border-indigo-300' };
   return { label: state || 'Unknown', cls: 'px-3 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-700 border border-rose-300' };
@@ -23,6 +27,7 @@ function normalizeStatus(state) {
   const s = (state || '').toLowerCase();
   if (s.startsWith('present')) return 'Present';
   if (s.startsWith('late')) return 'Late';
+  if (HALF_DAY.test(s)) return s.startsWith('afternoon') ? 'Afternoon only' : 'Morning only';
   if (s.startsWith('excused')) return 'Excused';
   if (s.startsWith('absent')) return 'Absent';
   return state || 'Unknown';
@@ -126,7 +131,7 @@ export default function StudentAttendance() {
     records.forEach(r => {
       const s = (r.status || '').toLowerCase();
       if (s.startsWith('present')) totals.present += 1;
-      else if (s.startsWith('late')) totals.late += 1;
+      else if (s.startsWith('late') || HALF_DAY.test(s)) totals.late += 1;
       else totals.absent += 1;
       score += stateScore(r.status);
     });
@@ -146,7 +151,7 @@ export default function StudentAttendance() {
               <div className="text-3xl font-extrabold mono-metric burgundy-text text-slate-100">{summary.pct}%</div>
               <div className="space-x-2">
                 <span className="glass-chip px-3 py-1 rounded-full text-xs">Present: <strong className="ml-1 burgundy-text">{summary.totals.present}</strong></span>
-                <span className="glass-chip px-3 py-1 rounded-full text-xs">Late: <strong className="ml-1 burgundy-text">{summary.totals.late}</strong></span>
+                <span className="glass-chip px-3 py-1 rounded-full text-xs">Late / half day: <strong className="ml-1 burgundy-text">{summary.totals.late}</strong></span>
                 <span className="glass-chip px-3 py-1 rounded-full text-xs">Absent: <strong className="ml-1 burgundy-text">{summary.totals.absent}</strong></span>
               </div>
             </div>
@@ -165,7 +170,7 @@ export default function StudentAttendance() {
               const s = (cell.status || '').toLowerCase();
               const cellClass = s.startsWith('present')
                 ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
-                : s.startsWith('late')
+                : s.startsWith('late') || HALF_DAY.test(s)
                   ? 'bg-sky-100 border-sky-300 text-sky-800'
                   : s.startsWith('excused')
                     ? 'bg-indigo-100 border-indigo-300 text-indigo-800'

@@ -29,6 +29,10 @@ const INPUT = 'w-full rounded-2xl border border-[#2447d8]/25 bg-white px-4 py-3 
 const PRIMARY_BUTTON = 'rounded-2xl bg-[#2447d8] px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#1b34a8] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#00ffff] dark:text-[#000000] dark:hover:bg-[#7dfcff]';
 const SECONDARY_BUTTON = 'rounded-2xl border border-[#2447d8]/30 bg-white px-4 py-2.5 text-sm font-semibold text-[#2447d8] transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-[#bf00ff]/35 dark:bg-black/25 dark:text-[#bf00ff] dark:hover:bg-[#140014]';
 const TODAY = new Date().toISOString().slice(0, 10);
+
+// A register mark is complete when both the morning and the afternoon are marked.
+const isMarked = mark => Boolean(mark?.morning && mark?.afternoon);
+const missesHalf = mark => mark?.morning === 'absent' || mark?.afternoon === 'absent';
 const ATTENDANCE_SETTINGS_CACHE_KEY = 'ndovera_staff_attendance_settings_v1';
 
 function formatDateTime(value) {
@@ -330,7 +334,7 @@ export default function TeacherAttendancePage() {
   const [managedClasses, setManagedClasses] = useState([]);
   const [selectedClassId, setSelectedClassId] = useState('');
   const [classStudents, setClassStudents] = useState([]);
-  // The class register: { [studentId]: { status: 'present' | 'absent', reason } }; `flagged` are the
+  // The class register: { [studentId]: { morning, afternoon: 'present' | 'absent', reason } }; `flagged` are the
   // learners the last submit was refused for (skipped, or absent without a reason).
   const [marks, setMarks] = useState({});
   const [flagged, setFlagged] = useState([]);
@@ -539,8 +543,11 @@ export default function TeacherAttendancePage() {
         const saved = {};
         (response?.attendance || []).forEach(row => {
           const status = String(row.status || '').toLowerCase();
-          if (status === 'present' || status === 'late') saved[row.studentId] = { status: 'present', reason: '' };
-          else if (status === 'absent' || status === 'excused') saved[row.studentId] = { status: 'absent', reason: row.notes || (status === 'excused' ? 'Excused' : '') };
+          const reason = row.notes || (status === 'excused' ? 'Excused' : '');
+          if (status === 'present' || status === 'late') saved[row.studentId] = { morning: 'present', afternoon: 'present', reason: '' };
+          else if (status.startsWith('morning')) saved[row.studentId] = { morning: 'present', afternoon: 'absent', reason };
+          else if (status.startsWith('afternoon')) saved[row.studentId] = { morning: 'absent', afternoon: 'present', reason };
+          else if (status === 'absent' || status === 'excused') saved[row.studentId] = { morning: 'absent', afternoon: 'absent', reason };
         });
         setMarks(saved);
       })
@@ -700,13 +707,13 @@ export default function TeacherAttendancePage() {
       return;
     }
     // Every learner must be marked, and every absence needs a reason, before anything is sent.
-    const skipped = classStudents.filter(student => !marks[student.id]?.status);
-    const noReason = classStudents.filter(student => marks[student.id]?.status === 'absent' && !String(marks[student.id]?.reason || '').trim());
+    const skipped = classStudents.filter(student => !isMarked(marks[student.id]));
+    const noReason = classStudents.filter(student => isMarked(marks[student.id]) && missesHalf(marks[student.id]) && !String(marks[student.id]?.reason || '').trim());
     if (skipped.length || noReason.length) {
       setFlagged([...skipped, ...noReason].map(student => student.id));
       setStudentError([
         skipped.length ? `Not submitted: ${skipped.length} learner${skipped.length === 1 ? ' is' : 's are'} not marked (${skipped.map(student => student.name).join(', ')}).` : '',
-        noReason.length ? `Give a reason for each absence (${noReason.map(student => student.name).join(', ')}).` : '',
+        noReason.length ? `Give a reason for each absence, morning or afternoon (${noReason.map(student => student.name).join(', ')}).` : '',
       ].filter(Boolean).join(' '));
       return;
     }
@@ -715,14 +722,14 @@ export default function TeacherAttendancePage() {
     try {
       const response = await saveClassRegister(selectedClassId, {
         date: studentDate,
-        marks: classStudents.map(student => ({ studentId: student.id, status: marks[student.id].status, reason: String(marks[student.id].reason || '').trim() })),
+        marks: classStudents.map(student => ({ studentId: student.id, morning: marks[student.id].morning, afternoon: marks[student.id].afternoon, reason: missesHalf(marks[student.id]) ? String(marks[student.id].reason || '').trim() : '' })),
       });
       if (!response?.success) {
         setFlagged([...(response?.skipped || []), ...(response?.noReason || [])]);
         setStudentError(response?.message || 'Could not record the attendance. Nothing was saved.');
         return;
       }
-      setStudentMessage(`Attendance recorded for ${studentDate}: ${response.present} present, ${response.absent} absent.`);
+      setStudentMessage(`Attendance recorded for ${studentDate}: ${response.present} present all day, ${response.part ? `${response.part} present half the day, ` : ''}${response.absent} absent all day.`);
     } catch (error) {
       setStudentError(error instanceof Error ? error.message : 'Could not record the attendance. Nothing was saved.');
     } finally {
@@ -1037,7 +1044,7 @@ export default function TeacherAttendancePage() {
               <div>
                 <p className={LABEL}>Student attendance</p>
                 <h2 className="mt-2 text-2xl font-black text-[#191970] dark:text-[#ffffff]">Mark Student Attendance</h2>
-                <p className={`${BODY} mt-2 max-w-3xl`}>Choose your class and the date, mark every learner present or absent (with the reason), then record the whole register at once. It is not recorded while anyone is skipped.</p>
+                <p className={`${BODY} mt-2 max-w-3xl`}>Choose your class and the date, mark every learner for the morning and the afternoon (✓ Both / ✗ Both marks the whole day), give the reason for any absence, then record the whole register at once. It is not recorded while anyone is skipped. Morning and afternoon count 1 each: a full day is 2, a full week 10.</p>
               </div>
               <span className="rounded-full border border-[#800020]/20 bg-white/70 px-3 py-1 text-xs font-bold uppercase tracking-[0.16em] text-[#800020] dark:border-[#bf00ff]/30 dark:bg-black/25 dark:text-[#bf00ff]">
                 {attendanceClasses.length} Managed Class{attendanceClasses.length === 1 ? '' : 'es'}
@@ -1073,9 +1080,10 @@ export default function TeacherAttendancePage() {
                       <thead className="bg-slate-100 text-xs uppercase tracking-[0.12em] text-[#191970] dark:bg-black/30 dark:text-white">
                         <tr>
                           <th className="px-3 py-2">Learner</th>
-                          <th className="px-3 py-2 text-center">Present</th>
-                          <th className="px-3 py-2 text-center">Absent</th>
-                          <th className="px-3 py-2">Reason for absence</th>
+                          <th className="px-3 py-2 text-center">Morning</th>
+                          <th className="px-3 py-2 text-center">Afternoon</th>
+                          <th className="px-3 py-2 text-center">Whole day</th>
+                          <th className="px-3 py-2">Reason</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1086,17 +1094,33 @@ export default function TeacherAttendancePage() {
                             <tr key={student.id} className={`border-t border-[#2447d8]/10 dark:border-white/10 ${isFlagged ? 'bg-rose-50 dark:bg-rose-950/60' : 'bg-white dark:bg-black/20'}`}>
                               <td className="px-3 py-2 font-semibold text-[#191970] dark:text-white">
                                 <span className="mr-2 text-xs text-slate-600 dark:text-slate-300">{index + 1}.</span>{student.name}
-                                {isFlagged ? <span className="ml-2 text-xs font-bold text-rose-800 dark:text-rose-200">{mark.status ? 'needs a reason' : 'not marked'}</span> : null}
+                                {isFlagged ? <span className="ml-2 text-xs font-bold text-rose-800 dark:text-rose-200">{isMarked(mark) ? 'needs a reason' : mark.morning || mark.afternoon ? `${mark.morning ? 'afternoon' : 'morning'} not marked` : 'not marked'}</span> : null}
                               </td>
+                              {['morning', 'afternoon'].map(halfKey => (
+                                <td key={halfKey} className="px-3 py-2">
+                                  <div className="flex items-center justify-center gap-1" role="radiogroup" aria-label={`${student.name} ${halfKey}`}>
+                                    {[['present', 'Present', 'border-emerald-700 bg-emerald-700 text-white'], ['absent', 'Absent', 'border-rose-700 bg-rose-700 text-white']].map(([value, label, on]) => (
+                                      <button key={value} type="button" role="radio" aria-checked={mark[halfKey] === value} aria-label={`${student.name} ${halfKey} ${value}`}
+                                        onClick={() => setMark(student.id, { [halfKey]: value })}
+                                        className={`rounded-lg border px-2 py-1 text-xs font-bold ${mark[halfKey] === value ? on : 'border-slate-300 bg-white text-slate-700 dark:border-white/20 dark:bg-slate-900 dark:text-slate-200'}`}>
+                                        {label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </td>
+                              ))}
                               <td className="px-3 py-2 text-center">
-                                <input type="radio" name={`mark-${student.id}`} aria-label={`${student.name} present`} className="h-5 w-5 accent-emerald-700" checked={mark.status === 'present'} onChange={() => setMark(student.id, { status: 'present', reason: '' })} />
-                              </td>
-                              <td className="px-3 py-2 text-center">
-                                <input type="radio" name={`mark-${student.id}`} aria-label={`${student.name} absent`} className="h-5 w-5 accent-rose-700" checked={mark.status === 'absent'} onChange={() => setMark(student.id, { status: 'absent' })} />
+                                <div className="flex items-center justify-center gap-1">
+                                  <button type="button" aria-label={`${student.name} present all day`} title="Present morning and afternoon" onClick={() => setMark(student.id, { morning: 'present', afternoon: 'present' })}
+                                    className="rounded-lg border border-emerald-700 bg-white px-2 py-1 text-xs font-bold text-emerald-800 dark:bg-slate-900 dark:text-emerald-300">✓ Both</button>
+                                  <button type="button" aria-label={`${student.name} absent all day`} title="Absent morning and afternoon" onClick={() => setMark(student.id, { morning: 'absent', afternoon: 'absent' })}
+                                    className="rounded-lg border border-rose-700 bg-white px-2 py-1 text-xs font-bold text-rose-800 dark:bg-slate-900 dark:text-rose-300">✗ Both</button>
+                                </div>
                               </td>
                               <td className="px-3 py-2">
-                                {mark.status === 'absent' ? (
-                                  <input type="text" aria-label={`Reason ${student.name} is absent`} value={mark.reason || ''} maxLength={300} placeholder="e.g. Sick, travelled, family event"
+                                {missesHalf(mark) ? (
+                                  <input type="text" aria-label={`Reason ${student.name} was absent`} value={mark.reason || ''} maxLength={300}
+                                    placeholder={mark.morning === 'absent' && mark.afternoon === 'absent' ? 'e.g. Sick, travelled' : 'e.g. Hospital in the morning · Left early'}
                                     onChange={event => setMark(student.id, { reason: event.target.value })}
                                     className="w-full rounded-xl border border-[#2447d8]/25 bg-white px-3 py-1.5 text-sm text-[#191970] dark:border-[#bf00ff]/35 dark:bg-black/30 dark:text-white" />
                                 ) : <span className="text-xs text-slate-600 dark:text-slate-300">—</span>}
@@ -1114,7 +1138,7 @@ export default function TeacherAttendancePage() {
                     {studentLoading ? 'Saving Attendance...' : 'Record Student Attendance'}
                   </button>
                   <span className={BODY}>
-                    {registerLoading ? 'Checking this day’s register…' : `${classStudents.filter(student => marks[student.id]?.status).length} of ${classStudents.length} marked`}
+                    {registerLoading ? 'Checking this day’s register…' : `${classStudents.filter(student => isMarked(marks[student.id])).length} of ${classStudents.length} marked`}
                   </span>
                 </div>
               </form>

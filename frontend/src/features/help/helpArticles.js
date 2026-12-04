@@ -5,7 +5,7 @@ import { FEATURE_GUIDES } from './featureGuides';
  * Versioned, reviewed UI instructions only. No tenant data, private records or
  * unverified destinations are stored in this catalogue.
  */
-export const HELP_ARTICLE_VERSION = '2026-12-04.2';
+export const HELP_ARTICLE_VERSION = '2026-12-04.3';
 export const HELP_ARTICLES = Object.freeze([
   // Step-by-step guides for the real pages come first: they name the menu item and buttons.
   ...FEATURE_GUIDES,

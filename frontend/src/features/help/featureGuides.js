@@ -216,12 +216,14 @@ export const FEATURE_GUIDES = [
   },
   {
     id: 'mark-attendance', title: 'Mark the daily register', roles: STAFF, category: 'Attendance', page: 'attendance',
-    keywords: 'attendance register mark present absent late daily roll call class register',
+    keywords: 'attendance register mark present absent late daily roll call class register morning afternoon half day hospital left early',
     steps: [
-      'Open Attendance and choose your class and today’s date.',
-      'Mark each student present, absent or late, and save.',
-      'Parents can be told about absences where Parent Notifications are switched on.',
+      'Open Attendance › Mark Students and choose your class and the date. Every learner in the class is listed.',
+      'Mark each learner for the Morning and the Afternoon (Present or Absent). ✓ Both or ✗ Both marks the whole day at once; a learner at the hospital in the morning is Absent in the morning and Present in the afternoon.',
+      'Give the reason for any absence, morning or afternoon.',
+      'Press Record Student Attendance. Nothing is recorded while any learner (or half of a day) is left unmarked; the rows to fix are shown in red.',
     ],
+    tips: ['Morning and afternoon count 1 each on the report card: a full day is 2 and a full week present is 10.', 'Opening a day already marked shows its marks; recording again replaces them.'],
   },
   {
     id: 'see-results', title: 'See results and report cards', roles: ['student', 'parent'], category: 'Results', page: 'results',

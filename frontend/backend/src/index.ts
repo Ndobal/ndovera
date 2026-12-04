@@ -2183,17 +2183,21 @@ async function autoReportDetails(db: D1Database, tenantId: string, classId: stri
       const chunk = ids.slice(i, i + 80)
       const rows = ((await db.prepare(`SELECT student_id, lower(trim(coalesce(status, 'present'))) AS st, COUNT(DISTINCT date) AS n FROM student_attendance_school
         WHERE tenant_id = ? AND date >= ? AND date <= ? AND student_id IN (${chunk.map(() => '?').join(',')}) GROUP BY student_id, st`).bind(tenantId, from, to, ...chunk).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+      // Counted in halves: morning and afternoon. A full day is 2 present, "Morning only" or
+      // "Afternoon only" 1 present and 1 absent, a day away 2 absent (a full week present = 10).
       for (const row of rows) {
         const entry = marks.get(String(row.student_id)) || { present: 0, absent: 0 }
-        if (String(row.st).includes('absent') || String(row.st).includes('excus')) entry.absent += Number(row.n || 0)
-        else entry.present += Number(row.n || 0)
+        const days = Number(row.n || 0)
+        if (String(row.st).includes('absent') || String(row.st).includes('excus')) entry.absent += days * 2
+        else if (/^(morning|afternoon|part)/.test(String(row.st))) { entry.present += days; entry.absent += days }
+        else entry.present += days * 2
         marks.set(String(row.student_id), entry)
       }
     }
   }
   for (const student of students) {
     const details: Record<string, string> = {}
-    if (opened) details.timesOpened = String(opened)
+    if (opened) details.timesOpened = String(opened * 2)
     const mark = marks.get(String(student.id || ''))
     if (mark) { details.daysPresent = String(mark.present); details.daysAbsent = String(mark.absent) }
     const dob = String(student.dateOfBirth || '').slice(0, 10)
@@ -17988,14 +17992,22 @@ app.post('/api/classrooms/:classroomId/attendance/register', authenticate, async
 
     const roster = await listStudentsForClass(c.env.APP_DB, actor.tenantId, classroomId)
     if (!roster.length) return c.json({ success: false, message: 'This class has no students.' }, 400)
+    // Each learner is marked for the morning and the afternoon: present both = 2 (Present), one of
+    // them = 1 (Morning only / Afternoon only), neither = 0 (Absent). A week of full days is 10.
+    const half = (value: unknown) => { const text = String(value || '').trim().toLowerCase(); return text === 'present' || text === 'absent' ? text : '' }
     const marks = new Map<string, { status: string, reason: string }>()
     for (const mark of Array.isArray(body.marks) ? body.marks.slice(0, 500) : []) {
-      const status = String(mark?.status || '').trim().toLowerCase()
-      if (status !== 'present' && status !== 'absent') continue
-      marks.set(String(mark?.studentId || ''), { status: status === 'present' ? 'Present' : 'Absent', reason: String(mark?.reason || '').trim().slice(0, 300) })
+      const morning = half(mark?.morning)
+      const afternoon = half(mark?.afternoon)
+      if (!morning || !afternoon) continue
+      const status = morning === 'present' && afternoon === 'present' ? 'Present'
+        : morning === 'absent' && afternoon === 'absent' ? 'Absent'
+          : morning === 'present' ? 'Morning only' : 'Afternoon only'
+      marks.set(String(mark?.studentId || ''), { status, reason: String(mark?.reason || '').trim().slice(0, 300) })
     }
     const skipped = roster.filter(student => !marks.has(student.id))
-    const noReason = roster.filter(student => marks.get(student.id)?.status === 'Absent' && !marks.get(student.id)?.reason)
+    // Any half missed (absent, hospital in the morning, left early) needs a reason.
+    const noReason = roster.filter(student => marks.has(student.id) && marks.get(student.id)!.status !== 'Present' && !marks.get(student.id)!.reason)
     if (skipped.length || noReason.length) {
       const parts = [
         skipped.length ? `Not marked: ${skipped.map(student => student.name).join(', ')}.` : '',
@@ -18009,7 +18021,7 @@ app.post('/api/classrooms/:classroomId/attendance/register', authenticate, async
     const recordedBy = actor.actorName || actor.actorId
     const rows = roster.map(student => {
       const mark = marks.get(student.id)!
-      return [`stua_${actor.tenantId}_${student.id}_${date}`, actor.tenantId, student.id, classroomId, date, mark.status, mark.status === 'Absent' ? mark.reason : null, recordedBy, now, now]
+      return [`stua_${actor.tenantId}_${student.id}_${date}`, actor.tenantId, student.id, classroomId, date, mark.status, mark.status === 'Present' ? null : mark.reason, recordedBy, now, now]
     })
     const statements = []
     for (let start = 0; start < rows.length; start += 9) {
@@ -18019,7 +18031,8 @@ app.post('/api/classrooms/:classroomId/attendance/register', authenticate, async
     }
     await c.env.APP_DB.batch(statements)
     const absent = rows.filter(row => row[5] === 'Absent').length
-    return c.json({ success: true, date, saved: rows.length, present: rows.length - absent, absent })
+    const part = rows.filter(row => row[5] === 'Morning only' || row[5] === 'Afternoon only').length
+    return c.json({ success: true, date, saved: rows.length, present: rows.length - absent - part, part, absent })
   } catch (error) {
     return c.json({ success: false, message: 'Could not save the register. Nothing was saved; try again.' }, 500)
   }

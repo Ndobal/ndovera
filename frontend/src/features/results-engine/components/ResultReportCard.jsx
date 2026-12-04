@@ -1,4 +1,5 @@
 import React from 'react';
+import SchoolNameLine from './SchoolNameLine';
 import SignatureLine from './SignatureLine';
 import ResultPaperBackdrop from './ResultPaperBackdrop';
 
@@ -124,12 +125,15 @@ export default function ResultReportCard({ record, branding, scoreModel, qrDataU
 
         {/* Letterhead */}
         <header className="result-record-print-gradient overflow-hidden rounded-2xl text-white" style={{ background: `linear-gradient(135deg, ${primary} 0%, ${accent} 100%)` }}>
-          <div className="flex flex-col items-center gap-3 px-5 py-5 text-center sm:flex-row sm:text-left">
-            {branding.logoUrl ? <img src={branding.logoUrl} alt={branding.schoolName || 'School logo'} className="h-20 w-20 shrink-0 rounded-2xl border border-white/30 bg-white p-1.5 object-contain" /> : null}
-            <div className="min-w-0 flex-1">
-              <h1 className="text-2xl font-black uppercase tracking-tight md:text-3xl">{branding.schoolName || 'School Result'}</h1>
+          <div className="flex flex-wrap items-center gap-3 px-4 py-4 sm:flex-nowrap sm:px-5 sm:py-5">
+            {/* The logo sits beside the school's name; the name stays on one line unless it is too long. */}
+            <div className="flex min-w-0 flex-1 basis-full items-center gap-3 sm:basis-auto">
+              {branding.logoUrl ? <img src={branding.logoUrl} alt={branding.schoolName || 'School logo'} className="h-14 w-14 shrink-0 rounded-2xl border border-white/30 bg-white p-1.5 object-contain sm:h-20 sm:w-20" /> : null}
+              <div className="min-w-0 flex-1">
+              <SchoolNameLine name={branding.schoolName || 'School Result'} max={30} min={14} className="font-black uppercase tracking-tight" />
               {branding.motto ? <p className="mt-0.5 text-sm italic text-white/90">“{branding.motto}”</p> : null}
               {branding.address || branding.website ? <p className="mt-1 text-xs text-white/80">{[branding.address, branding.website].filter(Boolean).join(' · ')}</p> : null}
+              </div>
             </div>
             <div className="rounded-xl bg-white/15 px-4 py-2 text-center">
               <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-white/80">{branding.reportTitle}</p>

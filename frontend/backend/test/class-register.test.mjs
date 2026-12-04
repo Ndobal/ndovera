@@ -94,22 +94,22 @@ test('the register is refused while anyone is skipped or absent without a reason
   const db = await setup()
   const path = '/api/classrooms/jss1/attendance/register'
 
-  const skipped = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', status: 'present' }]))
+  const skipped = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', morning: 'present', afternoon: 'present' }]))
   assert.equal(skipped.status, 400)
   assert.match(skipped.body.message, /Nothing was saved\. Not marked: Bola/)
   assert.deepEqual(skipped.body.skipped, ['s-2'])
 
-  const noReason = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', status: 'present' }, { studentId: 's-2', status: 'absent', reason: '  ' }]))
+  const noReason = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', morning: 'present', afternoon: 'present' }, { studentId: 's-2', morning: 'absent', afternoon: 'absent', reason: '  ' }]))
   assert.equal(noReason.status, 400)
   assert.match(noReason.body.message, /Give a reason for: Bola/)
   assert.equal((() => { try { return db.db.prepare(`SELECT COUNT(*) AS n FROM student_attendance_school`).get().n } catch { return 0 } })(), 0, 'nothing saved')
 
   // A student of another class is ignored; a subject teacher cannot mark the register.
-  assert.equal((await call(db, 'maths', 'POST', path, register([{ studentId: 's-1', status: 'present' }, { studentId: 's-2', status: 'present' }]))).status, 403)
+  assert.equal((await call(db, 'maths', 'POST', path, register([{ studentId: 's-1', morning: 'present', afternoon: 'present' }, { studentId: 's-2', morning: 'present', afternoon: 'present' }]))).status, 403)
   let queries = 0
   const prepare = db.prepare.bind(db)
   db.prepare = sql => { queries += 1; return prepare(sql) }
-  const saved = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', status: 'present' }, { studentId: 's-2', status: 'absent', reason: 'Sick (malaria)' }, { studentId: 's-4', status: 'present' }]))
+  const saved = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', morning: 'present', afternoon: 'present' }, { studentId: 's-2', morning: 'absent', afternoon: 'absent', reason: 'Sick (malaria)' }, { studentId: 's-4', morning: 'present', afternoon: 'present' }]))
   db.prepare = prepare
   assert.equal(saved.status, 200, JSON.stringify(saved.body))
   assert.deepEqual([saved.body.saved, saved.body.present, saved.body.absent], [2, 1, 1])
@@ -117,8 +117,18 @@ test('the register is refused while anyone is skipped or absent without a reason
   const rows = db.db.prepare(`SELECT student_id, status, notes FROM student_attendance_school ORDER BY student_id`).all().map(row => ({ ...row }))
   assert.deepEqual(rows, [{ student_id: 's-1', status: 'Present', notes: null }, { student_id: 's-2', status: 'Absent', notes: 'Sick (malaria)' }])
 
+  // Hospital in the morning: absent then, present in the afternoon — needs a reason; only one half marked is skipped.
+  const halfNoReason = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', morning: 'absent', afternoon: 'present' }, { studentId: 's-2', morning: 'present', afternoon: 'present' }]))
+  assert.equal(halfNoReason.status, 400)
+  assert.match(halfNoReason.body.message, /Give a reason for: Ada/)
+  const oneHalf = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', morning: 'present' }, { studentId: 's-2', morning: 'present', afternoon: 'present' }]))
+  assert.match(oneHalf.body.message, /Not marked: Ada/)
+  const afternoonOnly = await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', morning: 'absent', afternoon: 'present', reason: 'Hospital' }, { studentId: 's-2', morning: 'present', afternoon: 'absent', reason: 'Left early' }]))
+  assert.deepEqual([afternoonOnly.body.present, afternoonOnly.body.part, afternoonOnly.body.absent], [0, 2, 0])
+  assert.deepEqual(db.db.prepare(`SELECT student_id, status FROM student_attendance_school ORDER BY student_id`).all().map(row => row.status), ['Afternoon only', 'Morning only'])
+
   // Marking again the same day replaces the day's marks, and the class register shows them.
-  assert.equal((await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', status: 'present' }, { studentId: 's-2', status: 'present' }]))).status, 200)
+  assert.equal((await call(db, 'classTeacher', 'POST', path, register([{ studentId: 's-1', morning: 'present', afternoon: 'present' }, { studentId: 's-2', morning: 'present', afternoon: 'present' }]))).status, 200)
   const day = await call(db, 'classTeacher', 'GET', `/api/classrooms/jss1/attendance?date=${DAY}`)
   assert.deepEqual(day.body.attendance.map(row => [row.studentId, row.status]).sort(), [['s-1', 'Present'], ['s-2', 'Present']])
 

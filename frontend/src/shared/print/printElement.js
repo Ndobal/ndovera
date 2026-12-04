@@ -5,6 +5,8 @@
 // longer than one page lost every page after the first. This copies the element and the
 // page's styles into a hidden frame and prints that instead, every page and nothing else.
 
+import { fitAllOneLine } from '../../features/results-engine/components/SchoolNameLine';
+
 const PRINT_CSS = `
   @page { size: A4; margin: 10mm; }
   html, body { background: #ffffff !important; margin: 0; padding: 0; height: auto !important; overflow: visible !important; }
@@ -46,7 +48,8 @@ export async function printElement(element, { title } = {}) {
   if (!element || typeof document === 'undefined') return false;
   const frame = document.createElement('iframe');
   frame.setAttribute('aria-hidden', 'true');
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+  // Laid out at the A4 text width (190 mm) off screen, so one-line names can be fitted to the paper.
+  frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:718px;height:10px;border:0;visibility:hidden;';
   document.body.appendChild(frame);
   try {
     const frameDoc = frame.contentDocument;
@@ -54,6 +57,7 @@ export async function printElement(element, { title } = {}) {
     frameDoc.write(buildPrintDocument(element, { title: title || document.title, styles: pageStyles(document), baseUrl: window.location.origin + '/' }));
     frameDoc.close();
     await whenLoaded(frameDoc);
+    try { fitAllOneLine(frameDoc); } catch { /* the name keeps its screen size */ }
     frame.contentWindow.focus();
     frame.contentWindow.print();
     return true;

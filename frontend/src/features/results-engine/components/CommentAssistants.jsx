@@ -8,6 +8,7 @@ import {
 } from '../comments/headComments';
 import { getPreviousAverages, saveHeadComment } from '../service/resultEngineService';
 import Overlay from '../../../shared/components/Overlay';
+import { withLearnerName } from '../comments/learnerName';
 
 // Two comment helpers on the score sheet, both plain matching in the browser (no AI, no cost):
 // the class teacher's (answer a few questions → closest of 100 comments) and the head's (the
@@ -35,6 +36,8 @@ export function TeacherCommentAssistant({ className = '', studentName = '', disa
   const [category, setCategory] = useState('');
   const level = levelOfClass(className);
   const [levelOnly, setLevelOnly] = useState(Boolean(level));
+  const [addName, setAddName] = useState(true);
+  const named = text => (addName ? withLearnerName(text, studentName) : text);
   const usedLevel = levelOnly ? level : '';
   const matches = useMemo(() => matchTeacherComments(chosen, { level: usedLevel }), [chosen, usedLevel]);
   const browsed = useMemo(() => (step === 'browse' ? browseTeacherComments({ query, category, level: usedLevel }) : []), [step, query, category, usedLevel]);
@@ -63,6 +66,12 @@ export function TeacherCommentAssistant({ className = '', studentName = '', disa
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+            {studentName && step !== 'pick' ? (
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                <input type="checkbox" checked={addName} onChange={event => setAddName(event.target.checked)} />
+                Put {studentName}&apos;s name in the comment
+              </label>
+            ) : null}
             {level && step !== 'suggest' ? (
               <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
                 <input type="checkbox" checked={levelOnly} onChange={event => setLevelOnly(event.target.checked)} />
@@ -89,9 +98,9 @@ export function TeacherCommentAssistant({ className = '', studentName = '', disa
                   <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
                     {index === 0 ? 'Best match · ' : ''}{comment.matched.length} matching characteristic{comment.matched.length === 1 ? '' : 's'}
                   </p>
-                  <p className="mt-1 text-sm text-slate-900 dark:text-slate-100">{comment.text}</p>
+                  <p className="mt-1 text-sm text-slate-900 dark:text-slate-100">{named(comment.text)}</p>
                   <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">{comment.matched.map(tag => tagInfo(tag)?.label).join(' · ')}</p>
-                  <button type="button" className={`mt-2 ${PRIMARY_BUTTON}`} onClick={() => use(comment.text)}>Use this comment</button>
+                  <button type="button" className={`mt-2 ${PRIMARY_BUTTON}`} onClick={() => use(named(comment.text))}>Use this comment</button>
                 </div>
               )) : <p className="text-sm text-slate-800 dark:text-slate-100">No comment fits these choices together. Go back and choose fewer, or browse all comments.</p>
             ) : null}
@@ -109,8 +118,8 @@ export function TeacherCommentAssistant({ className = '', studentName = '', disa
                 <ul className="space-y-2">
                   {browsed.map(comment => (
                     <li key={comment.id} className={`${CARD} flex items-start justify-between gap-3`}>
-                      <p className="text-sm text-slate-900 dark:text-slate-100"><span className="font-bold text-slate-600 dark:text-slate-300">{comment.id}.</span> {comment.text}</p>
-                      <button type="button" className={PRIMARY_BUTTON} onClick={() => use(comment.text)}>Use</button>
+                      <p className="text-sm text-slate-900 dark:text-slate-100"><span className="font-bold text-slate-600 dark:text-slate-300">{comment.id}.</span> {named(comment.text)}</p>
+                      <button type="button" className={PRIMARY_BUTTON} onClick={() => use(named(comment.text))}>Use</button>
                     </li>
                   ))}
                 </ul>
@@ -160,6 +169,8 @@ export function HeadCommentAssistant({ sheet, student, bands, onSaved }) {
   const [previous, setPrevious] = useState({ state: 'loading', average: null, label: '' });
   const [status, setStatus] = useState({ saving: false, message: '', error: '' });
   const [browse, setBrowse] = useState('');
+  const [addName, setAddName] = useState(true);
+  const named = comment => (addName ? withLearnerName(comment, student?.name) : comment);
 
   useEffect(() => {
     let live = true;
@@ -201,6 +212,12 @@ export function HeadCommentAssistant({ sheet, student, bands, onSaved }) {
       <div>
         <p className="micro-label text-[#8a6a2f] dark:text-[#c9a96e]">Head's comment · HoS, Owner, Head Teacher or Principal</p>
         <p className="mt-1 text-xs text-slate-700 dark:text-slate-200">Suggested from this learner's results on this sheet. Edit any word, then save.</p>
+        {student?.name ? (
+          <label className="mt-2 flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+            <input type="checkbox" checked={addName} onChange={event => setAddName(event.target.checked)} />
+            Put {student.name}&apos;s name in the comment
+          </label>
+        ) : null}
       </div>
 
       {analysis.subjects ? (
@@ -228,8 +245,8 @@ export function HeadCommentAssistant({ sheet, student, bands, onSaved }) {
           {suggestions.map((comment, index) => (
             <div key={`${comment.id}-${index}`} className={CARD}>
               <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">{index === 0 ? 'Best match · ' : ''}{groupLabel(comment.group)} · {comment.why}</p>
-              <p className="mt-1 text-sm text-slate-900 dark:text-slate-100">{comment.text}</p>
-              <button type="button" className={`mt-2 ${SMALL_BUTTON}`} disabled={published} onClick={() => setText(comment.text)}>Use this comment</button>
+              <p className="mt-1 text-sm text-slate-900 dark:text-slate-100">{named(comment.text)}</p>
+              <button type="button" className={`mt-2 ${SMALL_BUTTON}`} disabled={published} onClick={() => setText(named(comment.text))}>Use this comment</button>
             </div>
           ))}
         </div>
@@ -246,8 +263,8 @@ export function HeadCommentAssistant({ sheet, student, bands, onSaved }) {
         <ul className="space-y-2">
           {browseList.map(comment => (
             <li key={comment.id} className={`${CARD} flex items-start justify-between gap-3`}>
-              <p className="text-sm text-slate-900 dark:text-slate-100">{comment.text}</p>
-              <button type="button" className={SMALL_BUTTON} disabled={published} onClick={() => setText(comment.text)}>Use</button>
+              <p className="text-sm text-slate-900 dark:text-slate-100">{named(comment.text)}</p>
+              <button type="button" className={SMALL_BUTTON} disabled={published} onClick={() => setText(named(comment.text))}>Use</button>
             </li>
           ))}
         </ul>

@@ -47,10 +47,12 @@ function formatNaira(value) {
 
 function normalizeAttendanceRate(records = []) {
   if (!records.length) return 0;
-  const positiveStatuses = records.filter(record => {
+  // Present only in the morning or only in the afternoon counts half, as on the report card.
+  const positiveStatuses = records.reduce((sum, record) => {
     const status = String(record?.status || '').trim().toLowerCase();
-    return status === 'present' || status === 'late';
-  }).length;
+    if (status === 'present' || status === 'late') return sum + 1;
+    return /^(morning|afternoon|part)/.test(status) ? sum + 0.5 : sum;
+  }, 0);
   return Math.round((positiveStatuses / records.length) * 100);
 }
 

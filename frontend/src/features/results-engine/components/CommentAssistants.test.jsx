@@ -22,3 +22,21 @@ test('the comment pop-up: pick, see the suggestions, use one — it closes and t
   fireEvent.click(screen.getByRole('button', { name: 'Find a suitable comment' }));
   expect(screen.getByRole('button', { name: /Show suggested comments/ }).disabled).toBe(true);
 });
+
+test("the chosen comment carries the learner's name, unless switched off", async () => {
+  const onUse = jest.fn();
+  render(<TeacherCommentAssistant className="Primary 4" studentName="Ada Obi" onUse={onUse} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Find a suitable comment' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Friendly and cooperative' }));
+  fireEvent.click(screen.getByRole('button', { name: /Show suggested comments/ }));
+  await screen.findAllByRole('button', { name: 'Use this comment' });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Use this comment' })[0]);
+  expect(onUse.mock.calls[0][0]).toMatch(/^Ada Obi /);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Find a suitable comment' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Friendly and cooperative' }));
+  fireEvent.click(screen.getByRole('button', { name: /Show suggested comments/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /Put Ada Obi's name/ }));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Use this comment' })[0]);
+  expect(onUse.mock.calls[1][0]).not.toMatch(/Ada Obi/);
+});
