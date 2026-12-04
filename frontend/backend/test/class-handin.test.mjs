@@ -379,3 +379,43 @@ test('the HoS or Owner approves a handed-in class, and "publish all approved" se
   assert.ok(records.body.records[0].payload.subjects.length >= 2)
   assert.match(records.body.records[0].verificationUrl, /result-verification/)
 })
+
+test('nursery and primary: the class teacher teaches every subject without a teacher of its own; secondary is left alone', async () => {
+  const db = await setup()
+  try { db.db.exec(`ALTER TABLE classes ADD COLUMN standard_level TEXT`) } catch {}
+  // A school's own name ("Grade 2") is read through its standard level (Primary 3).
+  db.db.exec(`INSERT INTO classes (id, tenantId, name, arm, classTeacherId) VALUES ('pry3', 'school-a', 'Grade 2', '', NULL);
+    UPDATE classes SET standard_level = 'Primary 3' WHERE id = 'pry3';
+    INSERT INTO subjects VALUES ('p-maths', 'school-a', 'Mathematics', 'pry3', NULL, 'x'), ('p-eng', 'school-a', 'English', 'pry3', NULL, 'x'), ('p-french', 'school-a', 'French', 'pry3', 't-fash', 'x');`)
+  const teacherOf = id => db.db.prepare('SELECT teacherId FROM subjects WHERE id = ?').get(id).teacherId
+  const setClassTeacher = (classId, teacherId) => call(db, 'owner', 'PUT', `/api/school/classes/${classId}`, { classTeacherId: teacherId })
+
+  // The class teacher takes the subjects with no teacher; French keeps its own.
+  assert.equal((await setClassTeacher('pry3', 't-james')).status, 200)
+  assert.deepEqual([teacherOf('p-maths'), teacherOf('p-eng'), teacherOf('p-french')], ['t-james', 't-james', 't-fash'])
+  // A new class teacher takes them over; French is still its own.
+  await setClassTeacher('pry3', 't-eng')
+  assert.deepEqual([teacherOf('p-maths'), teacherOf('p-eng'), teacherOf('p-french')], ['t-eng', 't-eng', 't-fash'])
+
+  // English is given its own teacher: it stays with them when the class teacher changes.
+  assert.equal((await call(db, 'owner', 'PUT', '/api/school/subjects/p-eng', { teacherId: 't-math' })).status, 200)
+  await setClassTeacher('pry3', 't-james')
+  assert.deepEqual([teacherOf('p-maths'), teacherOf('p-eng')], ['t-james', 't-math'])
+  // Its own teacher cleared: back to the class teacher.
+  await call(db, 'owner', 'PUT', '/api/school/subjects/p-eng', { teacherId: '' })
+  assert.equal(teacherOf('p-eng'), 't-james')
+
+  // A subject added to the class starts with the class teacher.
+  const added = await call(db, 'owner', 'POST', '/api/school/subjects', { name: 'Basic Science', classId: 'pry3' })
+  assert.equal(added.status, 201, JSON.stringify(added.body))
+  assert.equal(teacherOf(added.body.id), 't-james')
+
+  // No class teacher: the subjects that followed the class teacher are cleared; French keeps its own.
+  await setClassTeacher('pry3', '')
+  assert.deepEqual([teacherOf('p-maths'), teacherOf('p-eng'), teacherOf('p-french')], [null, null, 't-fash'])
+
+  // JSS 1 is secondary: its class teacher does not take its subjects.
+  db.db.exec(`INSERT INTO subjects (id, tenantId, name, classId, teacherId, createdAt) VALUES ('j-agric', 'school-a', 'Agricultural Science', 'jss1', NULL, 'x')`)
+  await setClassTeacher('jss1', 't-asst')
+  assert.equal(teacherOf('j-agric'), null)
+})

@@ -20283,6 +20283,39 @@ async function ensureClassesTable(db: D1Database) {
   _initializedTables.add('classes')
 }
 
+// ─── Nursery and primary: the class teacher teaches every subject ────────────
+// In a nursery or primary class the class teacher is the teacher of every subject that has no
+// teacher of its own. Those subjects are marked teacher_from_class = 1, so they follow the class
+// teacher when it changes and clear when it is removed; a subject the school gives its own
+// teacher (teacher_from_class = 0) is never touched. JSS and SS classes are left alone.
+
+const subjectFromClassDbs = new WeakSet<object>()
+async function ensureSubjectFromClassColumn(db: D1Database) {
+  if (subjectFromClassDbs.has(db as object)) return
+  await db.prepare(`ALTER TABLE subjects ADD COLUMN teacher_from_class INTEGER NOT NULL DEFAULT 0`).run().catch(() => null)
+  subjectFromClassDbs.add(db as object)
+}
+
+/** Nursery and primary (Creche … Primary 6), read from the class's standard level, else its name. */
+function isSingleTeacherClass(classRow: Record<string, any> | null) {
+  const level = levelOf(String(classRow?.standard_level || '').trim() || String(classRow?.name || ''))
+  return Boolean(level && level.rank <= 6)
+}
+
+/** Give a nursery or primary class's subjects without their own teacher to the class teacher (or clear them). */
+async function applyClassTeacherToSubjects(db: D1Database, tenantId: string, classId: string) {
+  if (!tenantId || !classId) return 0
+  await ensureSubjectFromClassColumn(db)
+  await ensureClassStandardLevel(db)
+  const classRow = await db.prepare(`SELECT id, name, standard_level, classTeacherId FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first() as Record<string, any> | null
+  if (!classRow) return 0
+  const teacherId = String(classRow.classTeacherId || '').trim()
+  const result = isSingleTeacherClass(classRow) && teacherId
+    ? await db.prepare(`UPDATE subjects SET teacherId = ?, teacher_from_class = 1 WHERE tenantId = ? AND classId = ? AND (COALESCE(teacherId, '') = '' OR teacher_from_class = 1)`).bind(teacherId, tenantId, classId).run()
+    : await db.prepare(`UPDATE subjects SET teacherId = NULL, teacher_from_class = 0 WHERE tenantId = ? AND classId = ? AND teacher_from_class = 1`).bind(tenantId, classId).run()
+  return Number(result?.meta?.changes || 0)
+}
+
 async function ensureSubjectsTable(db: D1Database) {
   if (_initializedTables.has('subjects')) return
   await db.prepare(SUBJECTS_TABLE_SQL).run()
@@ -28298,6 +28331,8 @@ app.put('/api/school/classes/:classId', authenticate, async (c) => {
       ...(normalizedTeacherId !== undefined ? { classTeacherId: normalizedTeacherId } : {}),
     }
     await syncTeacherClassAssignment(c.env.APP_DB, tenantId, updatedClass, existingClass.classTeacherId)
+    // Nursery and primary: the class teacher teaches the subjects that have no teacher of their own.
+    if (normalizedTeacherId !== undefined || name !== undefined) await applyClassTeacherToSubjects(c.env.APP_DB, tenantId, classId)
 
     if (teacherIds !== undefined || classTeacherId !== undefined) {
       const requestedTeacherIds = Array.isArray(teacherIds) ? teacherIds : []
@@ -28378,6 +28413,7 @@ app.put('/api/school/classes', authenticate, async (c) => {
         classId,
         tenantId,
       ).run()
+      await applyClassTeacherToSubjects(c.env.APP_DB, tenantId, classId)
 
       const canonicalTeacherIds = (await Promise.all(
         Array.from(new Set([
@@ -28510,6 +28546,7 @@ app.post('/api/school/subjects', authenticate, async (c) => {
 
     await ensureSubjectsTable(c.env.APP_DB)
     await c.env.APP_DB.prepare(`INSERT INTO subjects (id, tenantId, name, classId, teacherId, createdAt) VALUES (?, ?, ?, ?, ?, ?)`).bind(id, tenantId, name, normalizedClassId, normalizedTeacherId, new Date().toISOString()).run()
+    if (normalizedClassId && !normalizedTeacherId) await applyClassTeacherToSubjects(c.env.APP_DB, tenantId, normalizedClassId)
     return c.json({ success: true, id }, 201)
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : 'Could not add subject.' }, 500)
@@ -28559,6 +28596,7 @@ app.post('/api/school/classes/:classId/subjects/bulk', authenticate, async (c) =
         .bind(id, tenantId, trimmed, classId, resolvedTeacherId, new Date().toISOString()).run()
       added++
     }
+    if (added && !resolvedTeacherId) await applyClassTeacherToSubjects(c.env.APP_DB, tenantId, classId)
     return c.json({ success: true, added, skipped }, 201)
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : 'Could not add subjects.' }, 500)
@@ -28604,7 +28642,11 @@ app.put('/api/school/subjects/:subjectId', authenticate, async (c) => {
       return c.json({ error: 'Assign the subject to a class before assigning a teacher.' }, 400)
     }
     if (classId !== undefined) { sets.push('classId = ?'); vals.push(normalizedClassId) }
-    if (teacherId !== undefined) { sets.push('teacherId = ?'); vals.push(normalizedTeacherId) }
+    if (teacherId !== undefined) {
+      await ensureSubjectFromClassColumn(c.env.APP_DB)
+      // A teacher chosen for the subject is its own; it no longer follows the class teacher.
+      sets.push('teacherId = ?', 'teacher_from_class = 0'); vals.push(normalizedTeacherId)
+    }
     if (sets.length === 0) {
       if (renamed || name !== undefined) return c.json({ success: true, renamed })
       return c.json({ error: 'Nothing to update.' }, 400)
@@ -28612,6 +28654,8 @@ app.put('/api/school/subjects/:subjectId', authenticate, async (c) => {
     if (teacherId !== undefined || classId !== undefined) await syncTeachingLedger(c.env.APP_DB, tenantId)
     vals.push(subjectId, tenantId)
     await c.env.APP_DB.prepare(`UPDATE subjects SET ${sets.join(', ')} WHERE id = ? AND tenantId = ?`).bind(...vals).run()
+    // No teacher of its own (cleared, or moved to another class): a nursery or primary class teacher takes it.
+    if (normalizedClassId && !normalizedTeacherId && (teacherId !== undefined || classId !== undefined)) await applyClassTeacherToSubjects(c.env.APP_DB, tenantId, normalizedClassId)
     return c.json({ success: true, renamed })
   } catch (err) {
     if (err instanceof SubjectRenameError) return c.json({ error: err.message }, err.status as any)
@@ -28690,6 +28734,7 @@ app.post('/api/school/subjects/assignments/bulk', authenticate, async (c) => {
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
 
   const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  await ensureSubjectFromClassColumn(c.env.APP_DB)
   const teacherId = await resolveAssignableStaffIdentifier(c.env.APP_DB, tenantId, body.teacherId, {
     requireTeachingCapability: true,
     label: 'Assigned teacher',
@@ -28748,7 +28793,7 @@ app.post('/api/school/subjects/assignments/bulk', authenticate, async (c) => {
     await syncTeachingLedger(c.env.APP_DB, tenantId)
     for (const subjectId of subjectIds) {
       await c.env.APP_DB.prepare(
-        `UPDATE subjects SET teacherId = ? WHERE id = ? AND tenantId = ?`
+        `UPDATE subjects SET teacherId = ?, teacher_from_class = 0 WHERE id = ? AND tenantId = ?`
       ).bind(teacherId, subjectId, tenantId).run()
     }
 
@@ -37210,6 +37255,7 @@ app.post('/api/school/academic/sessions/:sessionId/teaching-assignments/carry-fo
     for (const classId of result.classTeacherClassIds) {
       const classRow = await c.env.APP_DB.prepare(`SELECT * FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first() as Record<string, any> | null
       if (classRow) await syncTeacherClassAssignment(c.env.APP_DB, tenantId, classRow, null).catch(() => null)
+      await applyClassTeacherToSubjects(c.env.APP_DB, tenantId, classId).catch(() => null)
     }
     await syncTeachingLedger(c.env.APP_DB, tenantId)
     await addAudit(c.env.APP_DB, tenantId, {
