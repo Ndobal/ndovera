@@ -52,6 +52,8 @@ import AmiHomeShowcase from '../../app/roles/ami/AmiHomeShowcase';
 import AmiPassCodes from '../../app/roles/ami/AmiPassCodes';
 import AmiCountryPrices from '../../app/roles/ami/AmiCountryPrices';
 import { FeaturesPageBody, HomeFeatures } from '../../features/public/FeaturesSections';
+import MeetingsPage from '../../features/meetings/MeetingsPage';
+import * as meetingsMock from '../../features/meetings/meetingsApi';
 import SchoolEmailPanel from '../../features/communications/SchoolEmailPanel';
 import * as schoolEmailApi from '../../features/communications/schoolEmailApi';
 import PassPayPage from '../../features/practice-arena/PassPayPage';
@@ -102,6 +104,7 @@ jest.mock('../../features/classroom/studentTasks', () => ({
 jest.mock('../hooks/useFeatureFlags', () => () => ({ featureFlags: { aurasEnabled: true, farmingModeEnabled: true } }));
 jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.requireActual('../../features/communications/communicationsApi'), getInbox: jest.fn(() => Promise.resolve({ items: [] })), getMyChoices: jest.fn(), saveMyChoices: jest.fn(() => Promise.resolve({})), markInboxRead: jest.fn(() => Promise.resolve({})) }));
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
+jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
 jest.mock('jspdf', () => ({ jsPDF: jest.fn() }));
 jest.mock('html2canvas', () => jest.fn());
 jest.mock('../../features/library/libraryService', () => ({ ...jest.requireActual('../../features/library/libraryService'), listBooks: jest.fn(), myLoans: jest.fn(), listLoans: jest.fn(), libraryReport: jest.fn(), findBorrowers: jest.fn() }));
@@ -830,4 +833,30 @@ test('the Growth Centre is readable: conversations, a chat with staff, approved 
   expectReadable(container, 'Growth Centre gaps');
   fireEvent.click(screen.getByRole('tab', { name: 'How it is going' }));
   expectReadable(container, 'Growth Centre figures');
+});
+
+test('parent–teacher meetings are readable: the parent booking, the teacher’s times and requests, the head’s whole school', async () => {
+  const meeting = (extra) => ({ id: 'm1', studentId: 's1', studentName: 'Ada Obi', className: 'JSS 1A', parentId: 'p1', parentName: 'Mrs Obi', teacherId: 't1', teacherName: 'Mrs Class', startsAt: '2030-01-10T09:00', minutes: 15, mode: 'in_person', place: 'Staff room', topic: 'Reading', status: 'confirmed', waitingFor: '', reason: '', attendance: '', outcome: '', followUps: [], ...extra });
+  const held = meeting({ id: 'm2', startsAt: '2024-01-10T09:00', status: 'held', attendance: 'held', outcome: 'Read nightly.', privateNotes: 'Family move.', followUps: [{ text: 'Sign the log', owner: 'parent', dueOn: '', done: false, doneBy: '' }] });
+  meetingsMock.getMeetingsContext.mockResolvedValue({ success: true, side: 'parent', children: [{ id: 's1', name: 'Ada Obi', className: 'JSS 1A', teachers: [{ id: 't1', name: 'Mrs Class', roles: ['Class teacher'] }] }],
+    slots: [{ id: 'x1', teacherId: 't1', teacherName: 'Mrs Class', startsAt: '2030-01-10T10:00', minutes: 15, mode: 'in_person', place: '', status: 'open' }],
+    meetings: [meeting({ status: 'proposed', waitingFor: 'parent', reason: 'I teach then' }), { ...held, privateNotes: undefined }] });
+  const parent = render(<MeetingsPage />);
+  await screen.findByText('Book a meeting');
+  fireEvent.change(screen.getByRole('combobox', { name: 'Teacher' }), { target: { value: 't1' } });
+  await screen.findByRole('radio', { name: /Thu 10 Jan, 10:00/ });
+  fireEvent.click(screen.getByRole('radio', { name: /Thu 10 Jan, 10:00/ }));
+  expectReadable(parent.container, 'Meetings (parent)');
+  parent.unmount();
+
+  meetingsMock.getMeetingsContext.mockResolvedValue({ success: true, side: 'leader', slots: [{ id: 'x1', teacherId: 'h1', startsAt: '2030-01-10T10:00', minutes: 15, mode: 'in_person', status: 'open' }, { id: 'x2', teacherId: 'h1', startsAt: '2030-01-10T10:15', minutes: 15, mode: 'in_person', status: 'booked' }],
+    meetings: [meeting({ status: 'requested', waitingFor: 'teacher' }), held], school: [held, meeting({ status: 'cancelled', reason: 'Travelling' })] });
+  meetingsMock.getMeetingsReport.mockResolvedValue({ success: true, report: { total: 2, byStatus: { held: 1, cancelled: 1 }, teachers: [{ teacherId: 't1', teacherName: 'Mrs Class', total: 2, held: 1, missed: 0, waiting: 0 }], openActions: 1 } });
+  const staff = render(<MeetingsPage />);
+  await screen.findByText(/Waiting for your answer/);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit the record' }));
+  expectReadable(staff.container, 'Meetings (teacher)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Whole school' }));
+  await screen.findByText('The last 90 days');
+  expectReadable(staff.container, 'Meetings (whole school)');
 });

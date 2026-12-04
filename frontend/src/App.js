@@ -111,6 +111,7 @@ const MyBusPage = lazyPage(() => import('./features/transport/MyBusPage'));
 const HealthRegisterPage = lazyPage(() => import('./features/health/HealthRegisterPage'));
 const HealthReportPage = lazyPage(() => import('./features/health/HealthReportPage'));
 const ParentHealthPage = lazyPage(() => import('./features/health/ParentHealthPage'));
+const MeetingsPage = lazyPage(() => import('./features/meetings/MeetingsPage'));
 const PublicHomePage = lazyPage(() => import('./features/public/pages/PublicHomePage'));
 const PublicSitePage = lazyPage(() => import('./features/public/pages/PublicSitePage'));
 const PublicLegalPage = lazyPage(() => import('./features/public/pages/PublicLegalPage'));
@@ -340,6 +341,8 @@ function AnimatedRoutes({ auth, onLogin }) {
         <Route path="/roles/clinic/emergencies" element={<RoleGuard auth={auth} expectedRole="clinic"><RouteTransition><HealthRegisterPage /></RouteTransition></RoleGuard>} />
         <Route path="/roles/parent/health" element={<RoleGuard auth={auth} expectedRole="parent"><RouteTransition><ParentHealthPage /></RouteTransition></RoleGuard>} />
         <Route path="/roles/:role/health" element={<RequireAuth auth={auth}><RouteTransition><HealthReportPage /></RouteTransition></RequireAuth>} />
+        {/* Parent–teacher meetings: parents book, staff offer times and record (the server decides which view). */}
+        <Route path="/roles/:role/meetings" element={<RequireAuth auth={auth}><RouteTransition><MeetingsPage /></RouteTransition></RequireAuth>} />
         <Route path="/roles/owner/transport" element={<RoleGuard auth={auth} expectedRole="owner"><RouteTransition><TransportAdminPage /></RouteTransition></RoleGuard>} />
         <Route path="/roles/hos/transport" element={<RoleGuard auth={auth} expectedRole="hos"><RouteTransition><TransportAdminPage /></RouteTransition></RoleGuard>} />
         <Route path="/roles/transport/routes" element={<RoleGuard auth={auth} expectedRole="transport"><RouteTransition><TransportAdminPage /></RouteTransition></RoleGuard>} />

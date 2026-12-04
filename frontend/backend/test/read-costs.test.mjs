@@ -153,3 +153,13 @@ test('a class\'s published results and the term\'s approved classes are read by 
   assert.doesNotMatch(plan(db, `SELECT id FROM result_publications WHERE batch_id = 'b' AND tenant_id = 't' ORDER BY student_id LIMIT 16`), /TEMP B-TREE/)
   assert.match(plan(db, `SELECT class_id FROM result_batches WHERE tenant_id = 't' AND session_name = 's' AND term_name = 'x' AND status = 'submitted' AND approved_at IS NOT NULL`), /idx_result_batches_tenant_term/)
 })
+
+test('a school’s events (its website, its events list) are read by the school, not by walking every school’s events', () => {
+  const db = new D1Shim()
+  db.db.exec(`CREATE TABLE school_events (id TEXT PRIMARY KEY, tenant_id TEXT, title TEXT, description TEXT, event_date TEXT, media_urls TEXT, created_at TEXT, updated_at TEXT)`)
+  db.db.exec(indexed('idx_school_events_tenant_date'))
+  const steps = plan(db, `SELECT * FROM school_events WHERE tenant_id = 'a' ORDER BY event_date DESC LIMIT 10`)
+  assert.match(steps, /SEARCH school_events USING INDEX idx_school_events_tenant_date/)
+  assert.doesNotMatch(steps, /TEMP B-TREE/)
+  assert.match(source, /SELECT \* FROM school_events WHERE tenant_id = \? ORDER BY event_date DESC LIMIT 200/)
+})

@@ -477,6 +477,7 @@ import type { ChargeInput } from './aiPay'
 import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
 import { SIGNATURE_ADMINS, SignatureError, getSignatures, removeSignature, resultSignatures, saveSignature } from './staffSignatures'
+import { MEETING_LEADERS, MODE_LABELS, MeetingError, addSlots, listMeetings, listTeacherSlots, meetingReport, openSlotsFor, recordMeeting, removeSlot, requestMeeting, respondToMeeting, setFollowUpDone, takeTodaysReminders, whenLabel, type Viewer } from './meetings'
 import { LIBRARY_MANAGERS, LibraryError, archiveBook, closeLoan, lendBook, libraryReport, listBooks, listLoans, markChargePaid, saveBook } from './schoolLibrary'
 import { InvoicePaymentError, METHOD_LABELS, assignPaymentReceipt, claimInvoicePayment, keepLegacyPayment, decideInvoiceClaim, ensureInvoicePaymentTables, koboOf, listBillPayments, listInvoicePayments, normalizeBankAccount, recordInvoicePayment, withdrawInvoicePayment } from './invoicePayments'
 import {
@@ -10572,6 +10573,8 @@ const READ_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_settings_class ON settings(json_extract(payload, '$.classId'))`,
   // The night builder's curriculum planning walks topics in this order (15,000 rows a page before).
   `CREATE INDEX IF NOT EXISTS idx_curriculum_topics_stamp ON curriculum_topics(updated_at, id)`,
+  // A school's events: every page of its website and its events list read them, and the table had no index.
+  `CREATE INDEX IF NOT EXISTS idx_school_events_tenant_date ON school_events(tenant_id, event_date)`,
 ]
 let readIndexesReady = false
 async function ensureReadIndexes(db: D1Database) {
@@ -11467,6 +11470,195 @@ app.get('/api/school-library/mine', authenticate, async (c) => {
   try { return c.json({ success: true, loans: await listLoans(c.env.APP_DB, tenantId, { borrowerIds: ids.filter(Boolean), limit: 60 }) }) }
   catch (error) { return libraryFailure(c, error, 'Could not load the loans.') }
 })
+
+// ─── Parent–teacher meetings (meetings.ts) ───────────────────────────────────
+// Parents book their children's teachers; teachers offer times, answer and record the outcome;
+// the Owner and Head of School see the whole school. Notices go to the in-app inbox.
+
+function meetingFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof MeetingError || error instanceof TransportError) return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+async function meetingActor(c: any) {
+  const base = await transportActor(c)
+  const leader = base.roles.some(role => MEETING_LEADERS.includes(role)) || MEETING_LEADERS.includes(base.role)
+  if (base.role !== 'parent' && NOT_STAFF.includes(base.role)) throw new MeetingError('Meetings are for parents and staff.', 403)
+  const side: Viewer['side'] = base.role === 'parent' ? 'parent' : leader ? 'leader' : 'teacher'
+  return { ...base, side, viewer: { id: base.actorId, side, name: base.actorName } }
+}
+
+/** The teachers a child can meet: class teacher, co-teachers, subject teachers, then the Head of School. */
+async function childTeachers(db: D1Database, tenantId: string, classId: string) {
+  const ids = new Map<string, string[]>()
+  const add = (id: unknown, label: string) => {
+    const key = String(id || '').trim()
+    if (!key) return
+    ids.set(key, [...(ids.get(key) || []), label])
+  }
+  if (classId) {
+    const [classRow, members, subjects] = await Promise.all([
+      db.prepare(`SELECT classTeacherId FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first().catch(() => null) as Promise<Record<string, any> | null>,
+      db.prepare(`SELECT user_id FROM class_memberships WHERE tenant_id = ? AND class_id = ? AND membership_role = 'teacher' LIMIT 10`).bind(tenantId, classId).all().catch(() => ({ results: [] })),
+      db.prepare(`SELECT name, teacherId FROM subjects WHERE tenantId = ? AND classId = ? AND COALESCE(teacherId, '') != '' LIMIT 40`).bind(tenantId, classId).all().catch(() => ({ results: [] })),
+    ])
+    add(classRow?.classTeacherId, 'Class teacher')
+    for (const row of (members.results || []) as Record<string, any>[]) add(row.user_id, 'Class teacher')
+    for (const row of (subjects.results || []) as Record<string, any>[]) add(row.teacherId, String(row.name || 'Subject'))
+  }
+  const keys = [...ids.keys()]
+  const people = keys.length ? ((await db.prepare(`SELECT id, email, name FROM users WHERE tenantId = ? AND (id IN (SELECT value FROM json_each(?)) OR lower(email) IN (SELECT lower(value) FROM json_each(?))) LIMIT 60`)
+    .bind(tenantId, JSON.stringify(keys), JSON.stringify(keys)).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[] : []
+  const teachers = new Map<string, { id: string, name: string, roles: string[] }>()
+  for (const person of people) {
+    const roles = [...(ids.get(String(person.id)) || []), ...(ids.get(String(person.email || '')) || []), ...(ids.get(String(person.email || '').toLowerCase()) || [])]
+    const current = teachers.get(String(person.id))
+    teachers.set(String(person.id), { id: String(person.id), name: String(person.name || person.email || 'Teacher'), roles: [...new Set([...(current?.roles || []), ...roles])] })
+  }
+  const heads = ((await db.prepare(`SELECT id, name FROM users WHERE tenantId = ? AND lower(role) = 'hos' AND (status IS NULL OR lower(status) = 'active') LIMIT 2`).bind(tenantId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  for (const head of heads) if (!teachers.has(String(head.id))) teachers.set(String(head.id), { id: String(head.id), name: String(head.name || 'Head of School'), roles: ['Head of School'] })
+  return [...teachers.values()]
+}
+
+/** A notice in someone's in-app inbox, linking to their meetings page. */
+async function meetingNotice(db: D1Database, tenantId: string, userId: string, role: 'parent' | 'teacher', title: string, body: string) {
+  if (!userId) return
+  await ensureEngineTables(db)
+  const person = await db.prepare(`SELECT role FROM users WHERE id = ? AND tenantId = ?`).bind(userId, tenantId).first().catch(() => null) as Record<string, any> | null
+  const linkRole = role === 'parent' ? 'parent' : (normalizeRole(String(person?.role || 'teacher')) || 'teacher')
+  await db.prepare(`INSERT INTO comm_inbox (id, tenant_id, user_id, event_id, title, body, link, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(`cib_${crypto.randomUUID()}`, tenantId, userId, `meeting:${Date.now()}`, title.slice(0, 200), body.slice(0, 2000), `/roles/${linkRole}/meetings`, new Date().toISOString()).run()
+}
+
+app.get('/api/meetings/context', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    const db = c.env.APP_DB
+    if (actor.side === 'parent') {
+      const childIds = await transportChildIds(db, actor.tenantId, actor.actorId, actor.role, actor.settings)
+      const people = await transportPeople(db, actor.tenantId, childIds.slice(0, 10))
+      const children = []
+      for (const childId of childIds.slice(0, 10)) {
+        const person = people.get(childId)
+        if (!person) continue
+        // eslint-disable-next-line no-await-in-loop
+        children.push({ id: childId, name: person.name, className: person.className, teachers: await childTeachers(db, actor.tenantId, person.classId) })
+      }
+      const teacherIds = [...new Set(children.flatMap(child => child.teachers.map(teacher => teacher.id)))]
+      const [slots, meetings] = await Promise.all([openSlotsFor(db, actor.tenantId, teacherIds), listMeetings(db, actor.tenantId, actor.viewer, { parentId: actor.actorId, limit: 60 })])
+      return c.json({ success: true, side: 'parent', me: { id: actor.actorId, name: actor.actorName }, children, slots, meetings })
+    }
+    const [slots, mine, school] = await Promise.all([
+      listTeacherSlots(db, actor.tenantId, actor.actorId),
+      listMeetings(db, actor.tenantId, actor.viewer, { teacherId: actor.actorId, limit: 80 }),
+      actor.side === 'leader' ? listMeetings(db, actor.tenantId, actor.viewer, { limit: 120 }) : Promise.resolve([]),
+    ])
+    return c.json({ success: true, side: actor.side, me: { id: actor.actorId, name: actor.actorName }, slots, meetings: mine, school })
+  } catch (error) { return meetingFailure(c, error, 'Could not load meetings.') }
+})
+
+app.post('/api/meetings/slots', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    if (actor.side === 'parent') throw new MeetingError('Only staff offer meeting times.', 403)
+    return c.json({ success: true, ...(await addSlots(c.env.APP_DB, actor.tenantId, { id: actor.actorId, name: actor.actorName }, await c.req.json().catch(() => ({})))) }, 201)
+  } catch (error) { return meetingFailure(c, error, 'Could not add the times.') }
+})
+
+app.delete('/api/meetings/slots/:id', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    if (actor.side === 'parent') throw new MeetingError('Only staff offer meeting times.', 403)
+    return c.json({ success: true, ...(await removeSlot(c.env.APP_DB, actor.tenantId, actor.actorId, c.req.param('id'))) })
+  } catch (error) { return meetingFailure(c, error, 'Could not remove the time.') }
+})
+
+app.post('/api/meetings', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    if (actor.side !== 'parent') throw new MeetingError('Parents book meetings here.', 403)
+    const db = c.env.APP_DB
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const studentId = String(body.studentId || '')
+    if (!(await transportChildIds(db, actor.tenantId, actor.actorId, actor.role, actor.settings)).includes(studentId)) throw new MeetingError('Choose one of your children.', 403)
+    const child = (await transportPeople(db, actor.tenantId, [studentId])).get(studentId)
+    if (!child) throw new MeetingError('Child not found.', 404)
+    const teacher = (await childTeachers(db, actor.tenantId, child.classId)).find(item => item.id === String(body.teacherId || ''))
+    if (!teacher) throw new MeetingError('Choose one of your child\'s teachers.', 403)
+    const meeting = await requestMeeting(db, actor.tenantId, {
+      parent: { id: actor.actorId, name: actor.actorName }, student: { id: child.id, name: child.name, className: child.className }, teacher: { id: teacher.id, name: teacher.name },
+      slotId: body.slotId ? String(body.slotId) : undefined, startsAt: body.startsAt, minutes: body.minutes, mode: body.mode, topic: body.topic,
+    })
+    await meetingNotice(db, actor.tenantId, teacher.id, 'teacher', meeting.status === 'confirmed' ? `Meeting booked: ${child.name}'s parent` : `Meeting request: ${child.name}'s parent`,
+      `${actor.actorName} ${meeting.status === 'confirmed' ? 'booked' : 'asks for'} ${whenLabel(meeting.startsAt)} (${MODE_LABELS[meeting.mode] || meeting.mode}). Topic: ${meeting.topic}`).catch(() => {})
+    return c.json({ success: true, meeting }, 201)
+  } catch (error) { return meetingFailure(c, error, 'Could not book the meeting.') }
+})
+
+const MEETING_ACTION_WORDS: Record<string, string> = { accept: 'confirmed', propose: 'suggested another time for', decline: 'declined', cancel: 'cancelled' }
+
+app.post('/api/meetings/:id/respond', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const meeting = await respondToMeeting(c.env.APP_DB, actor.tenantId, c.req.param('id'), actor.viewer, body)
+    const toParent = actor.side !== 'parent'
+    const when = `${whenLabel(meeting.startsAt)} (${MODE_LABELS[meeting.mode] || meeting.mode}${meeting.place ? `, ${meeting.place}` : ''})`
+    await meetingNotice(c.env.APP_DB, actor.tenantId, toParent ? meeting.parentId : meeting.teacherId, toParent ? 'parent' : 'teacher',
+      `Meeting about ${meeting.studentName}: ${meeting.status}`,
+      `${actor.actorName} ${MEETING_ACTION_WORDS[String(body.action)] || 'changed'} the meeting: ${when}.${meeting.reason ? ` Reason: ${meeting.reason}` : ''}`).catch(() => {})
+    return c.json({ success: true, meeting })
+  } catch (error) { return meetingFailure(c, error, 'Could not change the meeting.') }
+})
+
+app.post('/api/meetings/:id/record', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    const meeting = await recordMeeting(c.env.APP_DB, actor.tenantId, c.req.param('id'), actor.viewer, await c.req.json().catch(() => ({})))
+    if (meeting.outcome || meeting.followUps.length) {
+      await meetingNotice(c.env.APP_DB, actor.tenantId, meeting.parentId, 'parent', `Meeting about ${meeting.studentName}: notes`,
+        `${meeting.outcome || 'Follow-up actions were agreed.'}${meeting.followUps.length ? ` (${meeting.followUps.length} follow-up action${meeting.followUps.length === 1 ? '' : 's'})` : ''}`).catch(() => {})
+    }
+    return c.json({ success: true, meeting })
+  } catch (error) { return meetingFailure(c, error, 'Could not record the meeting.') }
+})
+
+app.post('/api/meetings/:id/follow-ups/:index', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    return c.json({ success: true, meeting: await setFollowUpDone(c.env.APP_DB, actor.tenantId, c.req.param('id'), actor.viewer, Number(c.req.param('index')), body.done !== false) })
+  } catch (error) { return meetingFailure(c, error, 'Could not change the follow-up.') }
+})
+
+app.get('/api/meetings/report', authenticate, async (c) => {
+  try {
+    const actor = await meetingActor(c)
+    if (actor.side !== 'leader') throw new MeetingError('For the Owner and Head of School.', 403)
+    const from = String(c.req.query('from') || `${new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10)}T00:00`)
+    const to = String(c.req.query('to') || '9999-12-31T23:59')
+    return c.json({ success: true, report: await meetingReport(c.env.APP_DB, actor.tenantId, from, to) })
+  } catch (error) { return meetingFailure(c, error, 'Could not load the report.') }
+})
+
+/** Morning reminders (07:15 Lagos) for today's confirmed meetings, to the parent and the teacher. */
+async function sendMeetingReminders(db: D1Database, at: Date) {
+  const due = await takeTodaysReminders(db, at)
+  if (!due.length) return 0
+  await ensureEngineTables(db)
+  const stamp = new Date().toISOString()
+  const statements = due.flatMap(meeting => {
+    const body = `${whenLabel(meeting.startsAt)} (${MODE_LABELS[meeting.mode] || meeting.mode}${meeting.place ? `, ${meeting.place}` : ''}). Topic: ${meeting.topic}`
+    return [
+      [meeting.parentId, 'parent', `Today: meeting with ${meeting.teacherName} about ${meeting.studentName}`],
+      [meeting.teacherId, 'teacher', `Today: meeting with ${meeting.parentName} about ${meeting.studentName}`],
+    ].map(([userId, role, title]) => db.prepare(`INSERT INTO comm_inbox (id, tenant_id, user_id, event_id, title, body, link, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(`cib_${crypto.randomUUID()}`, meeting.tenantId, userId, `meeting-reminder:${meeting.id}`, title.slice(0, 200), body.slice(0, 2000), role === 'parent' ? '/roles/parent/meetings' : '/roles/teacher/meetings', stamp))
+  })
+  for (let index = 0; index < statements.length; index += 50) await db.batch(statements.slice(index, index + 50))
+  return due.length
+}
 
 // Save content
 app.post('/api/save-content', authenticate, async (c) => {
@@ -27948,7 +28140,7 @@ app.get('/api/school/events', authenticate, async (c) => {
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   try {
     await c.env.APP_DB.prepare(INIT_SCHOOL_EVENTS).run()
-    const rows = await c.env.APP_DB.prepare(`SELECT * FROM school_events WHERE tenant_id = ? ORDER BY event_date DESC`).bind(tenantId).all()
+    const rows = await c.env.APP_DB.prepare(`SELECT * FROM school_events WHERE tenant_id = ? ORDER BY event_date DESC LIMIT 200`).bind(tenantId).all()
     const events = (rows.results || []).map((e: any) => ({ ...e, mediaUrls: JSON.parse(e.media_urls || '[]') }))
     return c.json({ success: true, events })
   } catch { return c.json({ success: true, events: [] }) }
@@ -41918,6 +42110,8 @@ export default {
     }
     // Growth Centre chats older than two years are erased, on the first of each month (02:40 Lagos).
     if (at.getUTCDate() === 1 && at.getUTCHours() === 1 && at.getUTCMinutes() === 40) ctx.waitUntil(purgeOldConversations(env.APP_DB, at).catch(error => console.error('Chat purge failed', error)))
+    // Parent–teacher meetings happening today: a reminder to both sides (07:15 Lagos; one indexed read).
+    if (at.getUTCHours() === 6 && at.getUTCMinutes() === 15) ctx.waitUntil(sendMeetingReminders(env.APP_DB, at).then(sent => { if (sent) console.log('Meeting reminders', sent) }).catch(error => console.error('Meeting reminders failed', error)))
     // Terms calendar reminders, once a day (07:00 Lagos): published entries only, each once.
     if (at.getUTCHours() === 6 && at.getUTCMinutes() === 0) {
       ctx.waitUntil(sendTermsCalendarReminders(env.APP_DB, (userIds, tenantId, title, body, key) => deliverCalendarReminder(env.APP_DB, userIds, tenantId, title, body, key), at)
