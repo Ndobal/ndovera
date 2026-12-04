@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getAssignedClasses } from '../../classroom/classroomService';
+import { getAssignedClasses, removeStudentFromSubject, restoreStudentToSubject } from '../../classroom/classroomService';
 import { getSubjectGroups } from '../../school/services/schoolApi';
 import {
   changeExamPeriod,
@@ -356,6 +356,31 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
     }
   }
 
+  // A student who does not take a subject comes off it (their scores are kept, the subject is left
+  // off their result); "Put back" undoes it. Its teacher, the class teacher, ICT, HoS or Owner.
+  async function changeStudentSubject(student, subject, removing) {
+    if (!sheet || saving) return;
+    const name = student.name || 'this student';
+    const prompt = removing
+      ? `${name} does not take ${subject.subjectName}? It comes off their score sheet and their result. Any score typed is kept, and you can put them back.`
+      : `Put ${name} back on ${subject.subjectName}?`;
+    if (typeof window !== 'undefined' && !await askConfirm(prompt)) return;
+    if (!await saveDirty()) return;
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      if (removing) await removeStudentFromSubject(classId, subject.subjectId, student.id);
+      else await restoreStudentToSubject(classId, subject.subjectId, student.id);
+      setSheet(await getTeacherScoreSheet({ classId, mode: mode === 'practice' ? 'practice' : undefined }));
+      setMessage(removing ? `${name} is off ${subject.subjectName}.` : `${name} is back on ${subject.subjectName}.`);
+    } catch (changeError) {
+      setError(changeError.message || 'Unable to change this student's subjects.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function runAction(action, successMessage, failureMessage) {
     if (!sheet) return;
     setSaving(true);
@@ -684,6 +709,12 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                     reportCard={sheet.reportCard}
                     autoDetails={sheet.reportDetails?.[currentStudent.id] || {}}
                     onProfileExtraChange={handleProfileExtraChange}
+                    subjectChoice={!isPractice && !sheet.published ? {
+                      canChange: subjectId => Boolean(sheet.permissions?.canManageProfiles)
+                        || (sheet.subjects || []).some(subject => String(subject.id) === String(subjectId) && subject.ownSubject),
+                      onRemove: (student, row) => changeStudentSubject(student, row, true),
+                      onRestore: (student, subject) => changeStudentSubject(student, subject, false),
+                    } : null}
                     headComment={sheet.permissions?.canWriteHeadRemark ? { sheet, bands: sheet.settings?.metadata?.commentBands, onSaved: handleHeadRemarkSaved } : null}
                   />
                   {/* Kept in view at the foot of the screen (above the phone menu), so Next is never off-screen. */}

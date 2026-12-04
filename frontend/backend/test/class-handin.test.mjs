@@ -445,3 +445,34 @@ test('from the term after 2026/2027 First Term, results wait for an unpaid Ndove
   db.db.prepare(`UPDATE tenant_term_bills SET status = 'paid', paid_at = ? WHERE id = 'b2'`).run(now)
   assert.equal((await call(db, 'owner', 'POST', '/api/results/bulk-publish', { classIds: ['jss1'], session: '2026/2027', term: 'Second Term' })).status, 201)
 })
+
+test("a student who does not take a subject is taken off it by its teacher, the class teacher, ICT, HoS or Owner — and it leaves their result", async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  const remove = (who, subjectId, studentId) => call(db, who, 'POST', `/api/classrooms/jss1/subjects/${subjectId}/remove-student`, { studentId })
+  const restore = (who, subjectId, studentId) => call(db, who, 'DELETE', `/api/classrooms/jss1/subjects/${subjectId}/remove-student/${studentId}`)
+
+  // Bola had a Maths score typed before anyone noticed he does not take it.
+  await call(db, 'maths', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 0, 0, 0, true]]))
+  assert.equal((await remove('english', 'm1', 's-2')).status, 403, 'another subject teacher cannot')
+  assert.equal((await remove('maths', 'x9', 's-2')).status, 404)
+  assert.equal((await remove('maths', 'm1', 's-2')).status, 200, 'the Maths teacher can')
+  assert.equal((await remove('classTeacher', 'm1', 's-2')).status, 200, 'twice is fine')
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM subject_exclusions`).get().n, 1, 'recorded once')
+  for (const who of ['ict', 'hos', 'owner']) {
+    assert.equal((await restore(who, 'e1', 's-2')).status, 200)
+  }
+  const sheet = (await call(db, 'maths', 'GET', '/api/results/sheet?classId=jss1')).body
+  assert.deepEqual(sheet.exclusions, { m1: ['s-2'] })
+
+  // The class hands in without Bola's Maths, and his result leaves Maths off (the score is kept).
+  await call(db, 'english', 'POST', '/api/results/entries', scores('e1', [['s-1', 12, 12, 40], ['s-2', 11, 9, 35]]))
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+  const preview = (await call(db, 'hos', 'GET', '/api/results/preview?classId=jss1&studentId=s-2')).body
+  assert.deepEqual(preview.publications[0].payload.subjects.map(row => row.subjectName), ['English'])
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM result_ca_entries WHERE student_id = 's-2' AND subject_id = 'm1'`).get().n, 1)
+
+  // Put back: Maths is on his sheet again.
+  assert.equal((await restore('maths', 'm1', 's-2')).status, 200)
+  assert.deepEqual((await call(db, 'maths', 'GET', '/api/results/sheet?classId=jss1')).body.exclusions, {})
+})

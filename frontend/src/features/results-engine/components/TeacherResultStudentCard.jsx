@@ -38,6 +38,9 @@ export default function TeacherResultStudentCard({
   onProfileExtraChange = () => {},
   // { sheet, bands, onSaved } for the HoS, Owner, Head Teacher or Principal: the head's comment helper.
   headComment = null,
+  // { canChange(subjectId), onRemove(student, row), onRestore(student, subject) }: take a student off
+  // a subject they do not take (its teacher, the class teacher, ICT, HoS or Owner), or put them back.
+  subjectChoice = null,
 }) {
   const [behaviourOpen, setBehaviourOpen] = useState(behaviourOpenSaved);
   // Attendance: three counts in, the percentage worked out (present ÷ opened × 100).
@@ -125,7 +128,7 @@ export default function TeacherResultStudentCard({
                     </span>
                   )}
                   {row.missing && row.editable !== false && (
-                    <span className="block text-[10px] font-semibold text-amber-700">Not entered yet</span>
+                    <span className="block text-[10px] font-semibold text-amber-800 dark:text-amber-300">Not entered yet</span>
                   )}
                   {row.lockedByHandIn && (
                     <span className={`block text-[10px] font-normal ${RESULT_BODY}`}>Handed in</span>
@@ -135,6 +138,16 @@ export default function TeacherResultStudentCard({
                   )}
                   {row.heldAbove && (
                     <span className={`block text-[10px] font-normal ${RESULT_BODY}`}>Locked by a higher override</span>
+                  )}
+                  {subjectChoice?.canChange(row.subjectId) && (
+                    <button
+                      type="button"
+                      onClick={() => subjectChoice.onRemove(student, row)}
+                      aria-label={`${student.name} does not take ${row.subjectName}`}
+                      className="mt-1 block text-[11px] font-semibold text-rose-700 underline hover:text-rose-800 dark:text-rose-300 dark:hover:text-rose-200"
+                    >
+                      ✕ Doesn't take this subject
+                    </button>
                   )}
                 </td>
                 {caComponentDefinitions.map(component => {
@@ -180,6 +193,27 @@ export default function TeacherResultStudentCard({
           </tbody>
         </table>
       </div>
+
+      {Array.isArray(student.excludedSubjects) && student.excludedSubjects.length > 0 && (
+        <div className={`flex flex-wrap items-center gap-2 text-xs ${RESULT_BODY}`}>
+          <span className="font-semibold">Does not take:</span>
+          {student.excludedSubjects.map(subject => (
+            <span key={subject.subjectId} className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-3 py-1 text-slate-800 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
+              {subject.subjectName}
+              {subjectChoice?.canChange(subject.subjectId) && (
+                <button
+                  type="button"
+                  onClick={() => subjectChoice.onRestore(student, subject)}
+                  aria-label={`Put ${student.name} back on ${subject.subjectName}`}
+                  className="font-semibold text-emerald-700 underline hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200"
+                >
+                  Put back
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
 
       {permissions?.canManageProfiles && (
         <section className={`${RESULT_INNER_SURFACE} p-4`}>

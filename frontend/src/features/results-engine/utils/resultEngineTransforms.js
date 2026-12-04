@@ -186,7 +186,11 @@ function buildSubjectRows(entries = [], gradingScale = [], settings = {}, contex
   const editableSubjects = Array.isArray(context.editableSubjects) ? context.editableSubjects : [];
   const editableIds = new Set(editableSubjects.map(subject => String(subject?.id || '')));
   const myRank = Number(context.overrideRank || 0);
-  const byId = new Map(entries.map(entry => [String(entry?.subjectId || ''), entry]));
+  const excluded = context.excludedSubjectIds || new Set();
+  // A subject the student does not take is off their sheet, even where a score was typed (kept).
+  const byId = new Map(entries
+    .filter(entry => !excluded.has(String(entry?.subjectId || '')))
+    .map(entry => [String(entry?.subjectId || ''), entry]));
   editableSubjects.forEach(subject => {
     const subjectId = String(subject?.id || '');
     if (byId.has(subjectId) || (context.excludedSubjectIds || new Set()).has(subjectId)) return;
@@ -281,6 +285,12 @@ export function normalizeTeacherSheetResponse(data = {}) {
       average,
       grade: computeGrade(average, gradingScale),
       late,
+      // Subjects this student does not take (shown with a "Put back" button).
+      excludedSubjects: [...excludedSubjectIds].map(subjectId => ({
+        subjectId,
+        subjectName: String(editableSubjects.find(subject => String(subject?.id || '') === subjectId)?.name
+          || (entryMap.get(studentId) || []).find(entry => String(entry?.subjectId || '') === subjectId)?.subjectName || 'Subject'),
+      })),
       rows: handedIn && !late ? rows.map(row => ({ ...row, editable: false, lockedByHandIn: true })) : rows,
       profile: normalizeStudentProfile(profile),
     };
@@ -305,6 +315,7 @@ export function normalizeTeacherSheetResponse(data = {}) {
     configurationError: String(data?.configurationError || ''),
     permissions: data?.permissions || {},
     subjects: Array.isArray(data?.subjects) ? data.subjects : [],
+    exclusions,
     caSubmissions,
     batch: data?.batch || {},
     status: batchStatus,

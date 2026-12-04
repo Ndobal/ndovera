@@ -175,13 +175,13 @@ export const FEATURE_GUIDES = [
   // ── Results and attendance ───────────────────────────────────────────────
   {
     id: 'enter-scores', title: 'Enter C.A. and exam scores', roles: STAFF, category: 'Results', page: { teacher: 'scores', owner: 'academics', hos: 'academics' },
-    keywords: 'scores ca continuous assessment exam score sheet enter marks subject scores offline ca hand in',
+    keywords: 'scores ca continuous assessment exam score sheet enter marks subject scores offline ca hand in does not take subject remove student from subject not offering subject put back',
     steps: [
       'Teachers: open Subject Scores, choose the class and subject, and enter each student’s scores. They save as you go (Offline CA works without internet and sends when you are back online).',
       'When a subject is complete, hand it in to the class teacher.',
       'The class teacher hands the whole class in once every subject is in.',
     ],
-    tips: ['Handed in by mistake? The class teacher opens the class and presses ↩ Take back hand-in to correct; the HoS or Owner can also send it back.', 'The C.A. score sheet is the only source of results: change a score there, not on the report card.', 'Scores are never cut down automatically; a score above the maximum is shown so you can correct it.'],
+    tips: ['A student who does not take a subject: press ✕ Doesn’t take this subject under the subject on their score sheet. It comes off their sheet and result, nobody is asked for that score, and any score typed is kept. "Put back" under the table undoes it. The subject’s teacher, the class teacher, ICT, HoS or Owner can do it.', 'Handed in by mistake? The class teacher opens the class and presses ↩ Take back hand-in to correct; the HoS or Owner can also send it back.', 'The C.A. score sheet is the only source of results: change a score there, not on the report card.', 'Scores are never cut down automatically; a score above the maximum is shown so you can correct it.'],
   },
   {
     id: 'result-attendance', title: 'Enter attendance on report cards', roles: STAFF, category: 'Results', page: { teacher: 'class-report', owner: 'academics', hos: 'academics' },

@@ -2214,6 +2214,11 @@ async function autoReportDetails(db: D1Database, tenantId: string, classId: stri
 
 /** The result payloads, with the 1st- and 2nd-term totals and the report-card details loaded when the term's template needs them. */
 async function buildResultPayloadsWithHistory(db: D1Database, tenantId: string, params: Parameters<typeof buildPublishedResultPayloads>[0]) {
+  // A subject a student does not take is left off their result (any score entered is kept).
+  const excluded = await listClassSubjectExclusions(db, tenantId, String(params.batch?.classId || ''))
+  if (Object.keys(excluded).length) {
+    params = { ...params, entries: params.entries.filter(entry => !(excluded[String(entry.subjectId || '')] || []).includes(String(entry.studentId || ''))) }
+  }
   const template = progressTemplate(templateForTerm(params.settings, params.batch?.termName))
   const studentIds = params.students.map(student => String(student.id || ''))
   const [earlierTotals, autoDetails] = await Promise.all([
@@ -29603,33 +29608,41 @@ app.post('/api/school/subjects/assignments/bulk', authenticate, async (c) => {
 })
 
 // ─── Subject exclusions (remove/restore student from a subject) ───────────────
+// Who may take a student off a subject (or put them back): the HoS, Owner and ICT, the class
+// teacher (and assistant class teacher), and the subject's own teacher for that subject.
+async function subjectExclusionAccess(c: any, classroomId: string, subjectId: string, studentId: string) {
+  const access = await resolveResultClassAccess(c.env.APP_DB, c.var.user || {}, classroomId)
+  if (!access.tenantId) return { error: c.json({ error: 'No tenant.' }, 400) }
+  if (!access.classRow) return { error: c.json({ error: 'Class not found.' }, 404) }
+  const subject = access.subjectRows.find(row => String(row.id) === subjectId)
+  if (!subject) return { error: c.json({ error: 'That subject is not taught in this class.' }, 404) }
+  const ownSubject = access.allowedSubjectRows.some(row => String(row.id) === subjectId)
+  if (!access.isElevatedManager && !access.isClassTeacher && !ownSubject) {
+    return { error: c.json({ error: "Only the subject's teacher, the class teacher, ICT, the HoS or the Owner can change who takes this subject." }, 403) }
+  }
+  if (!studentId) return { error: c.json({ error: 'studentId required.' }, 400) }
+  await c.env.APP_DB.prepare(`CREATE TABLE IF NOT EXISTS subject_exclusions (id TEXT PRIMARY KEY, tenantId TEXT, subjectId TEXT, classId TEXT, studentId TEXT, createdAt TEXT, createdBy TEXT)`).run()
+  // The score sheet and results read a class's exclusions by (tenantId, classId).
+  await c.env.APP_DB.prepare(`CREATE INDEX IF NOT EXISTS idx_subject_exclusions_class ON subject_exclusions(tenantId, classId, subjectId, studentId)`).run()
+  return { access, subject }
+}
+
 app.post('/api/classrooms/:classroomId/subjects/:subjectId/remove-student', authenticate, async (c) => {
-  const actor = c.var.user || {}
-  const role = actor.role
-  const tenantId = actor.tenantId
-  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   const classroomId = c.req.param('classroomId')
   const subjectId = c.req.param('subjectId')
-  const { studentId } = await c.req.json()
-  if (!studentId) return c.json({ error: 'studentId required.' }, 400)
+  const { studentId } = await c.req.json().catch(() => ({})) as Record<string, any>
   try {
-    await c.env.APP_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS subject_exclusions (id TEXT PRIMARY KEY, tenantId TEXT, subjectId TEXT, classId TEXT, studentId TEXT, createdAt TEXT, createdBy TEXT)`
-    ).run()
-    await ensureClassesTable(c.env.APP_DB)
-    const classRow = await c.env.APP_DB.prepare(
-      `SELECT id, classTeacherId FROM classes WHERE id = ? AND tenantId = ?`
-    ).bind(classroomId, tenantId).first() as Record<string, any> | null
-    if (!classRow) return c.json({ error: 'Class not found.' }, 404)
-    const isAdmin = hasRequiredRole(role, ['owner', 'hos', 'ict', 'ict_manager'])
-    const teacherIdentifiers = collectComparableIdentifiers([actor.id, actor.email, actor.sub].filter(Boolean))
-    const isClassTeacher = matchesComparableIdentifier(classRow.classTeacherId, teacherIdentifiers)
-      || await classHasMembershipTeacher(c.env.APP_DB, tenantId, classRow.id, teacherIdentifiers)
-    if (!isAdmin && !isClassTeacher) return c.json({ error: 'forbidden' }, 403)
-    const id = `excl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    await c.env.APP_DB.prepare(
-      `INSERT OR IGNORE INTO subject_exclusions (id, tenantId, subjectId, classId, studentId, createdAt, createdBy) VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(id, tenantId, subjectId, classroomId, studentId, new Date().toISOString(), actor.id || '').run()
+    const found = await subjectExclusionAccess(c, classroomId, subjectId, String(studentId || ''))
+    if (found.error) return found.error
+    const { access, subject } = found as { access: any, subject: Record<string, any> }
+    // Once per student and subject (the scores already entered are kept, only left off the result).
+    const already = await c.env.APP_DB.prepare(`SELECT 1 FROM subject_exclusions WHERE tenantId = ? AND subjectId = ? AND classId = ? AND studentId = ? LIMIT 1`)
+      .bind(access.tenantId, subjectId, classroomId, String(studentId)).first()
+    if (!already) {
+      await c.env.APP_DB.prepare(`INSERT INTO subject_exclusions (id, tenantId, subjectId, classId, studentId, createdAt, createdBy) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .bind(`excl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, access.tenantId, subjectId, classroomId, String(studentId), new Date().toISOString(), access.actorId).run()
+      await addAudit(c.env.APP_DB, access.tenantId, { action: 'studentRemovedFromSubject', data: { classId: classroomId, subjectId, subject: subject.name, studentId, by: access.actorName } }).catch(() => null)
+    }
     return c.json({ success: true })
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : 'Could not remove student.' }, 500)
@@ -29637,30 +29650,16 @@ app.post('/api/classrooms/:classroomId/subjects/:subjectId/remove-student', auth
 })
 
 app.delete('/api/classrooms/:classroomId/subjects/:subjectId/remove-student/:studentId', authenticate, async (c) => {
-  const actor = c.var.user || {}
-  const role = actor.role
-  const tenantId = actor.tenantId
-  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   const classroomId = c.req.param('classroomId')
   const subjectId = c.req.param('subjectId')
   const studentId = c.req.param('studentId')
   try {
-    await c.env.APP_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS subject_exclusions (id TEXT PRIMARY KEY, tenantId TEXT, subjectId TEXT, classId TEXT, studentId TEXT, createdAt TEXT, createdBy TEXT)`
-    ).run()
-    await ensureClassesTable(c.env.APP_DB)
-    const classRow = await c.env.APP_DB.prepare(
-      `SELECT id, classTeacherId FROM classes WHERE id = ? AND tenantId = ?`
-    ).bind(classroomId, tenantId).first() as Record<string, any> | null
-    if (!classRow) return c.json({ error: 'Class not found.' }, 404)
-    const isAdmin = hasRequiredRole(role, ['owner', 'hos', 'ict', 'ict_manager'])
-    const teacherIdentifiers = collectComparableIdentifiers([actor.id, actor.email, actor.sub].filter(Boolean))
-    const isClassTeacher = matchesComparableIdentifier(classRow.classTeacherId, teacherIdentifiers)
-      || await classHasMembershipTeacher(c.env.APP_DB, tenantId, classRow.id, teacherIdentifiers)
-    if (!isAdmin && !isClassTeacher) return c.json({ error: 'forbidden' }, 403)
-    await c.env.APP_DB.prepare(
-      `DELETE FROM subject_exclusions WHERE tenantId = ? AND subjectId = ? AND classId = ? AND studentId = ?`
-    ).bind(tenantId, subjectId, classroomId, studentId).run()
+    const found = await subjectExclusionAccess(c, classroomId, subjectId, studentId)
+    if (found.error) return found.error
+    const { access, subject } = found as { access: any, subject: Record<string, any> }
+    await c.env.APP_DB.prepare(`DELETE FROM subject_exclusions WHERE tenantId = ? AND subjectId = ? AND classId = ? AND studentId = ?`)
+      .bind(access.tenantId, subjectId, classroomId, studentId).run()
+    await addAudit(c.env.APP_DB, access.tenantId, { action: 'studentRestoredToSubject', data: { classId: classroomId, subjectId, subject: subject.name, studentId, by: access.actorName } }).catch(() => null)
     return c.json({ success: true })
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : 'Could not restore student.' }, 500)
