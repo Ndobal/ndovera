@@ -21,3 +21,7 @@ test('groups keep the menu order inside, Overview first, and the open page’s g
   expect(activeGroupKey(groups, '/roles/parent/fees/receipt/2')).toBe('money');
   expect(activeGroupKey(groups, '/roles/parent')).toBe('top');
 });
+
+test("leaders find results under Results: 'Results & Academics' is in the Results group", () => {
+  expect(groupOf({ name: 'Results & Academics' })).toBe('results');
+});

@@ -334,14 +334,21 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
     if (await saveDirty()) setStudentIndex(index);
   }
 
+  // Sends a handed-in class back to draft so the teachers can correct it (the class teacher can do
+  // this after an accidental hand-in; the HoS / Owner to return it for corrections).
   async function reopenBatch() {
     if (!sheet) return;
+    const leader = Boolean(sheet.permissions?.canApproveCa);
+    const prompt = leader
+      ? `Send ${sheet.className || 'this class'}'s results back to the teachers to correct? The class goes back to draft, any approval is withdrawn, and the class teacher hands it in again when it is ready.`
+      : `Take back the hand-in for ${sheet.className || 'this class'}? The class goes back to draft so scores and remarks can be corrected; hand it in again when it is ready.`;
+    if (typeof window !== 'undefined' && !await askConfirm(prompt)) return;
     setSaving(true);
     setError('');
     setMessage('');
     try {
       setSheet(await reopenTeacherResults(sheet));
-      setMessage('Reopened as a draft.');
+      setMessage(leader ? 'Sent back to the teachers: the class is a draft again and can be corrected.' : 'The hand-in is taken back: correct the class and hand it in again.');
     } catch (reopenError) {
       setError(reopenError.message || 'Unable to reopen this result batch.');
     } finally {
@@ -496,7 +503,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
             </button>
           )}
           {(sheet?.submitted || practicePublished) && (sheet.permissions?.canHandIn || sheet.permissions?.canManageProfiles) && (
-            <button type="button" onClick={reopenBatch} disabled={saving} className={RESULT_SECONDARY_BUTTON}>Reopen draft</button>
+            <button type="button" onClick={reopenBatch} disabled={saving} className={RESULT_SECONDARY_BUTTON}>{practicePublished ? 'Reopen draft' : sheet.permissions?.canApproveCa ? '↩ Send back to teachers to correct' : '↩ Take back hand-in to correct'}</button>
           )}
           {isPractice && sheet?.submitted && sheet?.permissions?.canPublish && (
             <button type="button" onClick={publishPractice} disabled={saving} className={RESULT_BUTTON}>Publish (practice)</button>

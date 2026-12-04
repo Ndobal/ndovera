@@ -181,7 +181,7 @@ export const FEATURE_GUIDES = [
       'When a subject is complete, hand it in to the class teacher.',
       'The class teacher hands the whole class in once every subject is in.',
     ],
-    tips: ['The C.A. score sheet is the only source of results: change a score there, not on the report card.', 'Scores are never cut down automatically; a score above the maximum is shown so you can correct it.'],
+    tips: ['Handed in by mistake? The class teacher opens the class and presses ↩ Take back hand-in to correct; the HoS or Owner can also send it back.', 'The C.A. score sheet is the only source of results: change a score there, not on the report card.', 'Scores are never cut down automatically; a score above the maximum is shown so you can correct it.'],
   },
   {
     id: 'result-attendance', title: 'Enter attendance on report cards', roles: STAFF, category: 'Results', page: { teacher: 'class-report', owner: 'academics', hos: 'academics' },
@@ -206,13 +206,13 @@ export const FEATURE_GUIDES = [
   },
   {
     id: 'publish-results', title: 'Approve, publish and print results', roles: OWNER_HOS, category: 'Results', page: 'academics',
-    keywords: 'publish results approve report cards print pdf zip download release results parents see results',
+    keywords: 'publish results approve report cards print pdf zip download release results parents see results send back return reopen correct mistake owner hos',
     steps: [
-      'Once class teachers hand in their classes, open Academics (the school’s results).',
+      'Once class teachers hand in their classes, open Results & Academics. Each class shows “Submitted — awaiting approval”; open it to check the scores.',
       'Check and approve each class, then press Publish for the approved ones. Parents and students see results only after publishing.',
       'Print report cards or download a ZIP with one PDF per student.',
     ],
-    tips: ['Results are held when Ndovera’s invoice for the term is unpaid; paying releases them.'],
+    tips: ['To return a class for corrections, open it and press ↩ Send back to teachers to correct: it becomes a draft again and the class teacher hands it in again.', 'To return one subject, open the class’s last step (Hand in) and press Return on that subject, with a note for its teacher.', 'Results are held when Ndovera’s invoice for the term is unpaid; paying releases them.'],
   },
   {
     id: 'mark-attendance', title: 'Mark the daily register', roles: STAFF, category: 'Attendance', page: 'attendance',

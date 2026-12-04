@@ -260,7 +260,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Overview', path: '/roles/hos' },
       { name: 'Setup Centre', path: '/roles/hos/setup' },
       { name: 'People', path: '/roles/hos/people' },
-      { name: 'Academics', path: '/roles/hos/academics' },
+      { name: 'Results & Academics', path: '/roles/hos/academics' },
       { name: 'Admissions', path: '/roles/hos/admissions' },
       { name: 'Admissions Chat', path: '/roles/hos/growth' },
       { name: 'Finance', path: '/roles/hos/finance' },
@@ -354,7 +354,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Parent Notifications', path: '/roles/owner/communications' },
       { name: 'Close School', path: '/roles/owner/school-closure' },
       { name: 'Attendance', path: '/roles/owner/attendance' },
-      { name: 'Academics', path: '/roles/owner/academics' },
+      { name: 'Results & Academics', path: '/roles/owner/academics' },
       { name: 'Championships', path: '/roles/owner/championships' },
       { name: 'Competitions', path: '/roles/owner/competitions' },
       { name: 'Birthdays', path: '/roles/owner/birthdays' },
@@ -564,7 +564,7 @@ function buildRoleSidebarItems(roleKey) {
   if (roleKey === 'principal') {
     return [
       { name: 'Overview', path: '/roles/principal' },
-      { name: 'Academics', path: '/roles/principal/academics' },
+      { name: 'Results & Academics', path: '/roles/principal/academics' },
       { name: 'Discipline', path: '/roles/principal/discipline' },
       { name: 'Staff', path: '/roles/principal/staff' },
       { name: 'Submissions & Compliance', path: '/roles/principal/compliance' },
@@ -580,7 +580,7 @@ function buildRoleSidebarItems(roleKey) {
   if (roleKey === 'viceprincipal') {
     return [
       { name: 'Overview', path: '/roles/viceprincipal' },
-      { name: 'Academics', path: '/roles/viceprincipal/academics' },
+      { name: 'Results & Academics', path: '/roles/viceprincipal/academics' },
       { name: 'Discipline', path: '/roles/viceprincipal/discipline' },
       { name: 'Staff', path: '/roles/viceprincipal/staff' },
       { name: 'Submissions & Compliance', path: '/roles/viceprincipal/compliance' },
