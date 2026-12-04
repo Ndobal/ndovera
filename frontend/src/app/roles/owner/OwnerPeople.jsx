@@ -12,6 +12,7 @@ import LinkStudentsPanel from '../../../features/school/components/LinkStudentsP
 import FamilyTablePanel from '../../../features/school/components/FamilyTablePanel';
 import { askConfirm } from '../../../shared/components/AppDialog';
 import { parseCsv } from './peopleCsv';
+import SignatureCard from '../../../features/school/components/SignatureCard';
 
 const FILTER_TO_ROLE = { Teachers: 'teacher', Admin: 'admin', Students: 'student', Parents: 'parent' };
 
@@ -220,6 +221,9 @@ function UserProfileModal({ userId, onClose, isAdmin, currentUserId }) {
             <button onClick={onClose} className="text-[#800020] dark:text-slate-400 text-xl font-bold hover:text-red-600">✕</button>
           </div>
         </div>
+        {profile?.id && !['student', 'parent', 'caregiver'].includes(String(profile?.role || '').toLowerCase()) && !editing ? (
+          <div className="mb-4"><SignatureCard userId={profile.id} personName={profile.name} /></div>
+        ) : null}
 
         {viewFullProfile && profile?.id ? (
           <StudentProfilePage

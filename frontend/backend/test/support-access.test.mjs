@@ -90,3 +90,18 @@ test('support access: requested with a reason and hours, approved by the owner f
   const legacy = await sign({ id: 'o-1', role: 'owner', roles: ['owner'], tenantId: 'school-a', impersonatedBy: 'ami@ndovera.test', exp: Math.floor(Date.now() / 1000) + 600 }, SECRET)
   assert.equal((await raw(db, legacy, 'GET', '/api/school/access-requests')).status, 401)
 })
+
+test('a support session finds its school on every page (school details, branding, term bills, results), not "tenant not found"', async () => {
+  const db = await setup()
+  // As in production: the owner's account id is not their email, and their settings are keyed by email.
+  db.db.exec(`UPDATE users SET id = 'user_backfill_owner' WHERE email = 'owner@a.test'`)
+  const requested = await call(db, 'ami', 'POST', '/api/ami/school-access/request', { tenantId: 'school-a', reason: 'Results', hours: 2 })
+  await call(db, 'owner', 'POST', `/api/school/access-requests/${requested.body.grant.id}/decide`, { decision: 'approve', hours: 2 })
+  const opened = await call(db, 'ami', 'POST', `/api/ami/school-access/${requested.body.grant.id}/open`)
+  assert.equal(decode(opened.body.token).id, 'user_backfill_owner')
+  for (const path of ['/api/tenants/me', '/api/school/branding', '/api/tenants/term-bills', '/api/results/overview']) {
+    const response = await raw(db, opened.body.token, 'GET', path)
+    assert.notEqual(response.status, 404, `${path}: ${JSON.stringify(response.body)}`)
+    assert.doesNotMatch(JSON.stringify(response.body), /[Tt]enant not found/, path)
+  }
+})

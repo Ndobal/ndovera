@@ -1,4 +1,5 @@
 import React from 'react';
+import SignatureLine from './SignatureLine';
 import ResultPaperBackdrop from './ResultPaperBackdrop';
 
 // The report card itself, exactly as students and parents see it (and as the preview shows it):
@@ -214,15 +215,16 @@ export default function ResultReportCard({ record, branding, scoreModel, qrDataU
           <div>
             <p className={LABEL}>Class teacher's remark</p>
             <p className="mt-1 min-h-[2.5rem] text-[#0f172a]">{summary.teacherRemark || '—'}</p>
-            <p className="mt-4 border-t border-dashed border-[#94a3b8] pt-1 text-xs text-[#475569]">Class teacher's signature</p>
+            <SignatureLine signature={record.payload?.signatures?.classTeacher} label="Class teacher's signature" />
           </div>
           <div>
             <p className={LABEL}>Principal / Head's remark</p>
             <p className="mt-1 min-h-[2.5rem] text-[#0f172a]">{summary.principalRemark || '—'}</p>
-            <p className="mt-4 border-t border-dashed border-[#94a3b8] pt-1 text-xs text-[#475569]">
-              Principal's signature{record.payload?.approvals?.approvedBy ? ` · approved by ${record.payload.approvals.approvedBy}` : ''}
-              {record.publishedAt ? ` · ${new Date(record.publishedAt).toLocaleDateString()}` : ''}
-            </p>
+            <SignatureLine
+              signature={record.payload?.signatures?.head}
+              label="Principal's signature"
+              extra={`${record.payload?.approvals?.approvedBy ? ` · approved by ${record.payload.approvals.approvedBy}` : ''}${record.publishedAt ? ` · ${new Date(record.publishedAt).toLocaleDateString()}` : ''}`}
+            />
           </div>
           <div className="flex items-center justify-center gap-3">
             <SchoolSeal schoolName={branding.schoolName} sealUrl={branding.sealUrl} color={primary} />

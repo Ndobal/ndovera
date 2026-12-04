@@ -476,6 +476,7 @@ import { AI_PAY_START, AiPayError, chargeGeneration, kindOfAssessment, kindOfMat
 import type { ChargeInput } from './aiPay'
 import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
+import { SIGNATURE_ADMINS, SignatureError, getSignatures, removeSignature, resultSignatures, saveSignature } from './staffSignatures'
 import { LIBRARY_MANAGERS, LibraryError, archiveBook, closeLoan, lendBook, libraryReport, listBooks, listLoans, markChargePaid, saveBook } from './schoolLibrary'
 import { InvoicePaymentError, METHOD_LABELS, assignPaymentReceipt, claimInvoicePayment, keepLegacyPayment, decideInvoiceClaim, ensureInvoicePaymentTables, koboOf, listBillPayments, listInvoicePayments, normalizeBankAccount, recordInvoicePayment, withdrawInvoicePayment } from './invoicePayments'
 import {
@@ -1477,7 +1478,9 @@ async function resolveTenantForActor(c: any, requestedTenantId?: string) {
     return { actorId: null, settings: null, role: getActiveRole(currentUser), tenant: null, forbidden: false }
   }
 
-  const settings = await getSettings(c.env.APP_DB, actorId)
+  // Settings are keyed by email; a token may carry the account id instead (Ami's support
+  // sessions do), so look the person up either way.
+  const settings = await getSettings(c.env.APP_DB, actorId) || (await resolveSettingsIdentity(c.env.APP_DB, String(actorId)).catch(() => null))?.settings || null
   const role = normalizeRole(settings?.role) || getActiveRole(currentUser)
 
   if (role === 'ami') {
@@ -1485,7 +1488,8 @@ async function resolveTenantForActor(c: any, requestedTenantId?: string) {
     return { actorId, settings, role, tenant, forbidden: false }
   }
 
-  const tenantId = settings?.tenantId || settings?.schoolId
+  // The signed token's school is the fallback (checked by authenticate on every request).
+  const tenantId = settings?.tenantId || settings?.schoolId || currentUser.tenantId
   const tenant = tenantId
     ? await getTenantById(c.env.APP_DB, tenantId)
     : await getTenantByOwnerEmail(c.env.APP_DB, actorId)
@@ -2205,7 +2209,9 @@ async function buildResultPayloadsWithHistory(db: D1Database, tenantId: string, 
     template?.layout.cumulative ? loadEarlierTermTotals(db, tenantId, String(params.batch?.sessionName || ''), String(params.batch?.termName || ''), studentIds) : Promise.resolve(undefined),
     template ? autoReportDetails(db, tenantId, String(params.batch?.classId || ''), String(params.batch?.sessionName || ''), String(params.batch?.termName || ''), params.students).catch(() => undefined) : Promise.resolve(undefined),
   ])
-  return buildPublishedResultPayloads({ ...params, earlierTotals, autoDetails })
+  // The class teacher's and the head's signatures, as they are at publishing.
+  const signatures = await resultSignatures(db, tenantId, String(params.batch?.classId || '')).catch(() => null)
+  return buildPublishedResultPayloads({ ...params, earlierTotals, autoDetails, signatures })
 }
 
 function buildPublishedResultPayloads(params: {
@@ -2223,6 +2229,8 @@ function buildPublishedResultPayloads(params: {
   forAnalysis?: boolean,
   /** Details from the school's records (attendance, age, next term); typed values win. */
   autoDetails?: Map<string, Record<string, string>>,
+  /** The class teacher's and the head's signatures (staffSignatures.ts). */
+  signatures?: Awaited<ReturnType<typeof resultSignatures>> | null,
 }) {
   const gradeScale = normalizeResultScale(params.settings?.gradingScale, RESULT_DEFAULT_GRADING_SCALE)
   // The template this term uses, and (for the progress reports) its layout and page 2.
@@ -2313,6 +2321,7 @@ function buildPublishedResultPayloads(params: {
         branding,
         scoreModel: scoreSettings,
         settingsSnapshot: params.settings,
+        signatures: params.signatures || null,
         approvals: {
           submittedBy: params.batch.submittedBy || null,
           submittedAt: params.batch.submittedAt || null,
@@ -11297,6 +11306,57 @@ app.post('/api/ami/reset-owner-password', authenticate, async (c) => {
 
   await addAudit(c.env.APP_DB, ownerEmail, { action: 'amiResetOwnerPassword', data: { by: c.var.user?.name || 'ami', emailed } }).catch(() => {})
   return c.json({ success: true, email: ownerEmail, name: ownerName, resetUrl, whatsappUrl, emailed, emailError })
+})
+
+// ─── Staff signatures (staffSignatures.ts) ───────────────────────────────────
+// A member of staff uploads their own; the Owner, HoS or ICT may upload one for any member of staff.
+
+async function signatureTarget(c: any, requested: unknown) {
+  const tenantId = String(c.var.user?.tenantId || '').trim()
+  if (!tenantId) throw new SignatureError('No school.', 400)
+  const me = await findUserByIdentifier(c.env.APP_DB, String(c.var.user?.id || c.var.user?.email || '')).catch(() => null)
+  const myId = String(me?.id || c.var.user?.id || '')
+  const userId = String(requested || '').trim() || myId
+  if (userId !== myId && !hasRequiredRole(c.var.user.role, SIGNATURE_ADMINS)) throw new SignatureError(`Only the Owner, Head of School or ICT can set another person's signature.`, 403)
+  const person = await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE id = ? AND tenantId = ?`).bind(userId, tenantId).first() as Record<string, any> | null
+  if (!person) throw new SignatureError(`That person is not on the school's staff.`, 404)
+  if (['student', 'parent', 'caregiver'].includes(String(person.role || '').toLowerCase())) throw new SignatureError('Signatures are for members of staff.', 400)
+  return { tenantId, userId, name: String(person.name || '') }
+}
+const signatureFailure = (c: any, error: unknown, fallback: string) => {
+  if (error instanceof SignatureError) return c.json({ success: false, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, error: fallback }, 500)
+}
+
+/** The signature on file: yours, or (Owner/HoS/ICT) a member of staff's with ?userId=. */
+app.get('/api/staff/signature', authenticate, async (c) => {
+  try {
+    const target = await signatureTarget(c, c.req.query('userId'))
+    return c.json({ success: true, userId: target.userId, name: target.name, url: (await getSignatures(c.env.APP_DB, target.tenantId, [target.userId])).get(target.userId) || '' })
+  } catch (error) { return signatureFailure(c, error, 'Could not load the signature.') }
+})
+
+app.post('/api/staff/signature', authenticate, async (c) => {
+  try {
+    const form = await c.req.formData().catch(() => null)
+    const file = form?.get('file') as File | null
+    if (!file || typeof file === 'string') throw new SignatureError('Choose a picture of the signature.')
+    const target = await signatureTarget(c, form?.get('userId'))
+    if (!c.env.UPLOADS) throw new SignatureError('File storage is not available right now.', 503)
+    const url = await saveSignature(c.env.APP_DB, c.env.UPLOADS, { tenantId: target.tenantId, userId: target.userId, bytes: await file.arrayBuffer(), contentType: file.type, by: String(c.var.user?.name || c.var.user?.id || '') })
+    await addAudit(c.env.APP_DB, target.tenantId, { action: 'signatureUploaded', data: { userId: target.userId, name: target.name, by: c.var.user?.name || c.var.user?.id } }).catch(() => null)
+    return c.json({ success: true, url })
+  } catch (error) { return signatureFailure(c, error, 'Could not save the signature.') }
+})
+
+app.delete('/api/staff/signature', authenticate, async (c) => {
+  try {
+    const target = await signatureTarget(c, c.req.query('userId'))
+    await removeSignature(c.env.APP_DB, target.tenantId, target.userId)
+    await addAudit(c.env.APP_DB, target.tenantId, { action: 'signatureRemoved', data: { userId: target.userId, name: target.name, by: c.var.user?.name || c.var.user?.id } }).catch(() => null)
+    return c.json({ success: true })
+  } catch (error) { return signatureFailure(c, error, 'Could not remove the signature.') }
 })
 
 // ─── The school library (schoolLibrary.ts) ───────────────────────────────────

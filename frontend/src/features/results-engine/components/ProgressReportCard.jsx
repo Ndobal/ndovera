@@ -1,4 +1,5 @@
 import React from 'react';
+import SignatureLine from './SignatureLine';
 import { SchoolSeal, ratingValue } from './ResultReportCard';
 
 // The Nursery, Primary and Secondary report cards (templates in resultTemplates.ts), laid out
@@ -209,8 +210,9 @@ function Comments({ summary, record, branding, secondary, extra }) {
       <div className="space-y-2">
         {secondary ? <p className="text-xs font-black uppercase">Next term begins: <span className="ml-2 text-base text-[#dc2626]">{extra.resumptionDate || ''}</span></p> : null}
         {comment(secondary ? "Form teacher's comment:" : "Class teacher's comment:", summary.teacherRemark, '#1d4ed8')}
-        <p className="text-right text-[11px] text-[#475569]">Signature: ____________ {date ? `Date: ${date}` : ''}</p>
+        <div className="text-right"><SignatureLine compact signature={record.payload?.signatures?.classTeacher} label="Signature" extra={date ? ` · ${date}` : ''} /></div>
         {comment(secondary ? "Principal's comment:" : "Head teacher's comment:", summary.principalRemark, secondary ? '#1e3a8a' : '#15803d')}
+        <div className="text-right"><SignatureLine compact signature={record.payload?.signatures?.head} label="Signature" extra={date ? ` · ${date}` : ''} /></div>
         <p className="text-xs font-black text-[#0f172a]">Parent's signature &amp; date: ______________________</p>
       </div>
       <div className="flex items-end justify-center">

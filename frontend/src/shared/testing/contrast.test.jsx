@@ -12,6 +12,8 @@ import AmiPlatformAnalytics from '../../features/tenants/components/AmiPlatformA
 import AmiTenantGovernance from '../../features/tenants/components/AmiTenantGovernance';
 import { AutoInvoiceCard, BankAccountCard, BillPayments, PaymentClaims } from '../../features/tenants/components/AmiInvoicePayments';
 import AdminLibrary from '../../features/library/AdminLibrary';
+import SignatureCard from '../../features/school/components/SignatureCard';
+import SignatureLine from '../../features/results-engine/components/SignatureLine';
 import StudentLibrary from '../../features/library/StudentLibrary';
 import * as libraryMock from '../../features/library/libraryService';
 import * as tenantApiMock from '../../features/tenants/services/tenantApi';
@@ -289,6 +291,16 @@ test('the school library is readable: the desk with a book out and overdue, and 
   const parent = render(<StudentLibrary user={{ role: 'parent' }} />);
   await waitFor(() => expect(screen.getByText(/Library charges to pay/)).toBeInTheDocument());
   expectReadable(parent.container, 'Library for a parent');
+});
+
+test('signatures are readable: the upload card and the signature lines on a result', async () => {
+  const realFetch = global.fetch;
+  global.fetch = jest.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, url: '/files/signatures/x/abc.png', name: 'Mrs Patience' }) }));
+  try {
+    const { container } = render(<div className="bg-white p-4"><SignatureCard userId="t-1" personName="Mrs Patience" /><SignatureLine signature={{ name: 'Mrs Head', title: 'Head of School', url: '/files/signatures/x/def.png' }} label="Principal's signature" /><SignatureLine signature={null} label="Class teacher's signature" compact /></div>);
+    await waitFor(() => expect(screen.getByAltText('Signature on file')).toBeInTheDocument());
+    expectReadable(container, 'Signatures');
+  } finally { global.fetch = realFetch; }
 });
 
 test.each([
