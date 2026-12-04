@@ -29,8 +29,9 @@ canvas) is never good code, however it looks in one theme.
   `text-slate-500` on the command-centre canvas (`#eef1f6`) is 4.2:1 — use `text-slate-600`.
 - `.dark` sits on `<html>`. Light-only CSS must be written `:root:not(.dark) …`; a bare
   `:not(.dark) …` also matches `<body>` and fires in dark mode.
-- The command-centre sidebar (Ami, shareholders) is navy `#0b1f3a`: text there is white,
-  `slate-300` or gold `#c9a96e`, never `slate-500`–`slate-900`.
+- The command-centre sidebar (Ami, shareholders) is white in light mode (navy `#0b1f3a` / `slate-700`
+  text, dark gold `#8a6a2f` headings) and navy `#0b1f3a` in dark mode (white, `slate-300` or gold
+  `#c9a96e` text, never `slate-500`–`slate-900`).
 
 Enforced by `frontend/src/shared/testing/contrast.test.jsx` (uses `findContrastProblems` from
 `contrast.js`). Add every new page or panel to that test; a failing contrast test blocks the change.

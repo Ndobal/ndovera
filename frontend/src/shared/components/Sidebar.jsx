@@ -751,7 +751,7 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
       if (!featureFlags.farmingModeEnabled && (normalizedPath.includes('/farming') || normalizedPath.includes('/cashout'))) return false;
       return true;
     });
-  // Ndovera's own staff and shareholders get the command-centre look: a dark, grouped sidebar.
+  // Ndovera's own staff and shareholders get the command-centre look: a grouped sidebar, white in light mode, navy in dark.
   const commandTheme = roleKey === 'ami' || roleKey === 'shareholder';
   const schoolName = tenantBranding?.schoolName || auth?.user?.schoolName || auth?.user?.tenantName || 'NDOVERA';
   const schoolLogoUrl = tenantBranding?.logoUrl || auth?.user?.logoUrl || '';
@@ -833,7 +833,7 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
       ) : null}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[84vw] overflow-y-auto border-r transform transition-all duration-300 md:static md:z-auto md:max-w-none md:translate-x-0 ${commandTheme ? 'border-[#0a1a33] bg-[#0b1f3a] text-slate-200' : 'border-slate-200/60 dark:border-indigo-500/20 frost-panel dashboard-bg dark:bg-transparent'} ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[84vw] overflow-y-auto border-r transform transition-all duration-300 md:static md:z-auto md:max-w-none md:translate-x-0 ${commandTheme ? 'border-slate-200 bg-white text-slate-700 dark:border-[#0a1a33] dark:bg-[#0b1f3a] dark:text-slate-200' : 'border-slate-200/60 dark:border-indigo-500/20 frost-panel dashboard-bg dark:bg-transparent'} ${
           collapsed ? 'md:w-0 md:min-w-0 md:overflow-hidden md:border-0 md:opacity-0 md:pointer-events-none' : 'md:w-64'
         } ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
@@ -846,8 +846,8 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
               <div className="flex items-center gap-3">
                 <img src={`${process.env.PUBLIC_URL || ''}/apple-touch-icon.png`} alt="" className="h-11 w-11 rounded-xl bg-white p-1" />
                 <div>
-                  <p className="text-lg font-black tracking-tight text-white">NDOVERA</p>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#c9a96e]">{roleKey === 'shareholder' ? 'Shareholders' : 'Command Centre'}</p>
+                  <p className="text-lg font-black tracking-tight text-[#0b1f3a] dark:text-white">NDOVERA</p>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#8a6a2f] dark:text-[#c9a96e]">{roleKey === 'shareholder' ? 'Shareholders' : 'Command Centre'}</p>
                 </div>
               </div>
             ) : (() => {
@@ -891,8 +891,8 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
           </div>
         </div>
         <div className="px-4 pb-3">
-          <label className={`flex items-center gap-2 rounded-2xl border px-3 py-2 focus-within:ring-2 focus-within:ring-indigo-400 ${commandTheme ? 'border-white/15 bg-white/10 [&_input]:text-white' : 'border-slate-200/70 bg-white/80 dark:border-indigo-500/25 dark:bg-slate-950/40'}`}>
-            <MagnifyingGlassIcon className={`h-4 w-4 shrink-0 ${commandTheme ? 'text-slate-300' : 'text-slate-500 dark:text-slate-300'}`} aria-hidden="true" />
+          <label className={`flex items-center gap-2 rounded-2xl border px-3 py-2 focus-within:ring-2 focus-within:ring-indigo-400 ${commandTheme ? 'border-slate-200 bg-slate-50 dark:border-white/15 dark:bg-white/10' : 'border-slate-200/70 bg-white/80 dark:border-indigo-500/25 dark:bg-slate-950/40'}`}>
+            <MagnifyingGlassIcon className={`h-4 w-4 shrink-0 ${commandTheme ? 'text-slate-600 dark:text-slate-300' : 'text-slate-500 dark:text-slate-300'}`} aria-hidden="true" />
             <input
               ref={searchRef}
               type="search"
@@ -904,7 +904,7 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
               }}
               placeholder="Search… (press /)"
               aria-label="Search the app"
-              className={`w-full bg-transparent text-sm outline-none ${commandTheme ? 'text-white placeholder:text-slate-400' : 'text-slate-800 placeholder:text-slate-400 dark:text-white'}`}
+              className={`w-full bg-transparent text-sm outline-none ${commandTheme ? 'text-slate-900 placeholder:text-slate-500 dark:text-white dark:placeholder:text-slate-400' : 'text-slate-800 placeholder:text-slate-400 dark:text-white'}`}
             />
           </label>
         </div>
@@ -914,14 +914,14 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
               <ul className="space-y-1">
                 {results.map(entry => (
                   <li key={entry.path}>
-                    <button type="button" onClick={() => openResult(entry)} className={`w-full rounded-2xl px-3 py-2 text-left transition ${commandTheme ? 'hover:bg-white/10' : 'hover:bg-emerald-50 dark:hover:bg-indigo-500/20'}`}>
-                      <span className={`block text-sm font-semibold ${commandTheme ? 'text-white' : 'text-slate-800 dark:text-white'}`}>{entry.name}</span>
-                      <span className={`block text-[11px] ${commandTheme ? 'text-slate-300' : 'text-slate-600 dark:text-slate-400'}`}>{entry.section}</span>
+                    <button type="button" onClick={() => openResult(entry)} className={`w-full rounded-2xl px-3 py-2 text-left transition ${commandTheme ? 'hover:bg-slate-100 dark:hover:bg-white/10' : 'hover:bg-emerald-50 dark:hover:bg-indigo-500/20'}`}>
+                      <span className={`block text-sm font-semibold ${commandTheme ? 'text-slate-900 dark:text-white' : 'text-slate-800 dark:text-white'}`}>{entry.name}</span>
+                      <span className={`block text-[11px] ${commandTheme ? 'text-slate-600 dark:text-slate-300' : 'text-slate-600 dark:text-slate-400'}`}>{entry.section}</span>
                     </button>
                   </li>
                 ))}
               </ul>
-            ) : <p className={`px-3 text-sm ${commandTheme ? 'text-slate-300' : 'text-slate-600 dark:text-slate-300'}`}>Nothing found for “{query}”. Try another word — e.g. fees, receipt, class, results.</p>}
+            ) : <p className={`px-3 text-sm ${commandTheme ? 'text-slate-600 dark:text-slate-300' : 'text-slate-600 dark:text-slate-300'}`}>Nothing found for “{query}”. Try another word — e.g. fees, receipt, class, results.</p>}
           </div>
         ) : (
         commandTheme ? (
@@ -931,12 +931,12 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
               const heading = item.group && item.group !== sidebarItems[index - 1]?.group ? item.group : '';
               return (
                 <React.Fragment key={item.path}>
-                  {heading ? <p className="px-6 pb-1 pt-4 text-[10px] font-bold uppercase tracking-[0.22em] text-[#c9a96e]">{heading}</p> : null}
+                  {heading ? <p className="px-6 pb-1 pt-4 text-[10px] font-bold uppercase tracking-[0.22em] text-[#8a6a2f] dark:text-[#c9a96e]">{heading}</p> : null}
                   <NavLink
                     to={item.path}
                     onClick={onClose}
                     end
-                    className={({ isActive }) => `mx-3 flex items-center gap-3 rounded-lg border-l-4 px-3 py-2 text-sm font-semibold transition-colors ${isActive ? 'border-[#c9a96e] bg-white/10 text-white' : 'border-transparent text-slate-300 hover:bg-white/5 hover:text-white'}`}
+                    className={({ isActive }) => `mx-3 flex items-center gap-3 rounded-lg border-l-4 px-3 py-2 text-sm font-semibold transition-colors ${isActive ? 'border-[#c9a96e] bg-[#0b1f3a]/5 text-[#0b1f3a] dark:bg-white/10 dark:text-white' : 'border-transparent text-slate-700 hover:bg-slate-100 hover:text-[#0b1f3a] dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white'}`}
                   >
                     <Icon className="h-5 w-5 shrink-0" />
                     <span>{item.name}</span>
