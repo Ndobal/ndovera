@@ -36,6 +36,7 @@ function getSidebarIcon(name, path) {
   if (t.includes('finance') || t.includes('fee') || t.includes('payroll') || t.includes('payslip') || t.includes('receipt') || t.includes('expense') || t.includes('reconcil')) return BanknotesIcon;
   if (t.includes('meeting')) return UserGroupIcon;
   if (t.includes('school event')) return CalendarDaysIcon;
+  if (t.includes('canteen')) return ShoppingBagIcon;
   if (t.includes('people') || t.includes('staff') || t.includes('teacher') || t.includes('children') || t.includes('patient')) return UserGroupIcon;
   if (t.includes('school') || t.includes('tenant')) return BuildingOffice2Icon;
   if (t.includes('library')) return BookOpenIcon;
@@ -170,6 +171,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Birthdays', path: '/roles/student/birthdays' },
       { name: 'Clubs', path: '/roles/student/clubs' },
       { name: 'School Events', path: '/roles/student/school-events' },
+      { name: 'Canteen', path: '/roles/student/canteen' },
       { name: 'Timetable', path: '/roles/student/timetable' },
       { name: 'Attendance', path: '/roles/student/attendance' },
       { name: 'School Bus', path: '/roles/student/transport' },
@@ -201,6 +203,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Health', path: '/roles/parent/health' },
       { name: 'Teacher Meetings', path: '/roles/parent/meetings' },
       { name: 'School Events', path: '/roles/parent/school-events' },
+      { name: 'Canteen', path: '/roles/parent/canteen' },
       { name: 'Tuck Shop', path: '/roles/parent/tuck-shop' },
       { name: 'Ndovera AI', path: '/roles/parent/professor-vera' },
       { name: 'PTA Attendance', path: '/roles/parent/pta' },
@@ -231,6 +234,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Report Health Incident', path: '/roles/teacher/health' },
       { name: 'Parent Meetings', path: '/roles/teacher/meetings' },
       { name: 'School Events', path: '/roles/teacher/school-events' },
+      { name: 'Canteen', path: '/roles/teacher/canteen' },
       { name: 'Subject Scores', path: '/roles/teacher/scores' },
       { name: 'Offline CA', path: '/roles/teacher/offline-ca' },
       { name: 'Resource Library', path: '/roles/teacher/resources' },
@@ -263,6 +267,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Health', path: '/roles/hos/health' },
       { name: 'Parent Meetings', path: '/roles/hos/meetings' },
       { name: 'School Events', path: '/roles/hos/school-events' },
+      { name: 'Canteen', path: '/roles/hos/canteen' },
       { name: 'Supervision', path: '/roles/hos/classroom' },
       { name: 'Teacher Submissions', path: '/roles/hos/submissions' },
       { name: 'Submissions & Compliance', path: '/roles/hos/compliance' },
@@ -308,6 +313,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Payroll', path: '/roles/accountant/payroll' },
       { name: 'My Staff File', path: '/roles/accountant/staff/me' },
       { name: 'Reconciliation', path: '/roles/accountant/reconciliation' },
+      { name: 'Canteen', path: '/roles/accountant/canteen' },
       { name: 'Tuck Shop', path: '/roles/accountant/tuck-shop' },
       { name: 'Auras', path: '/roles/accountant/auras' },
       { name: 'Reports', path: '/roles/accountant/reports' },
@@ -328,6 +334,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Health', path: '/roles/owner/health' },
       { name: 'Parent Meetings', path: '/roles/owner/meetings' },
       { name: 'School Events', path: '/roles/owner/school-events' },
+      { name: 'Canteen', path: '/roles/owner/canteen' },
       { name: 'Payroll', path: '/roles/owner/payroll' },
       { name: 'Admissions', path: '/roles/owner/admissions' },
       { name: 'Admissions Chat', path: '/roles/owner/growth' },
@@ -413,6 +420,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Requisitions', path: '/roles/storekeeper/requisitions' },
       { name: 'Inventory', path: '/roles/storekeeper/inventory' },
       { name: 'Audits', path: '/roles/storekeeper/audits' },
+      { name: 'Canteen', path: '/roles/storekeeper/canteen' },
       { name: 'Reports', path: '/roles/storekeeper/reports' },
       { name: 'Settings', path: '/roles/storekeeper/settings' },
       { name: 'Payslip', path: '/roles/storekeeper/payslip' },

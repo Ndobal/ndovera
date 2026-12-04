@@ -477,6 +477,7 @@ import type { ChargeInput } from './aiPay'
 import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
 import { SIGNATURE_ADMINS, SignatureError, getSignatures, removeSignature, resultSignatures, saveSignature } from './staffSignatures'
+import { CANTEEN_MANAGERS, CanteenError, allowanceAccounts, canteenReport, expiringStock, getAllowance, listBatches, listProducts, listSales, receiveStock, recordSale, recordSettlement, saveProduct, setAllowance, voidSale, writeOff } from './canteen'
 import { EventError, addCost, addPeople, attendanceOf, eventsReport, getPlan, listCosts, listPeople, markAttendance, moneyOf, myRegistrations, plansFor, removeCost, savePlan, withdrawPerson } from './eventPlans'
 import { MEETING_LEADERS, MODE_LABELS, MeetingError, addSlots, listMeetings, listTeacherSlots, meetingReport, openSlotsFor, recordMeeting, removeSlot, requestMeeting, respondToMeeting, setFollowUpDone, takeTodaysReminders, whenLabel, type Viewer } from './meetings'
 import { LIBRARY_MANAGERS, LibraryError, archiveBook, closeLoan, lendBook, libraryReport, listBooks, listLoans, markChargePaid, saveBook } from './schoolLibrary'
@@ -11887,6 +11888,183 @@ app.get('/api/events-report', authenticate, async (c) => {
     const total = (key: 'budgetKobo' | 'spentKobo' | 'receivedKobo' | 'registered' | 'came') => rows.reduce((sum, row) => sum + Number(row[key] || 0), 0)
     return c.json({ success: true, from, to, events: rows, totals: { events: rows.length, registered: total('registered'), came: total('came'), budgetKobo: total('budgetKobo'), spentKobo: total('spentKobo'), receivedKobo: total('receivedKobo') } })
   } catch (error) { return eventFailure(c, error, 'Could not load the report.') }
+})
+
+// ─── The canteen and school store (canteen.ts) ───────────────────────────────
+// The Owner, HoS, accountant and storekeeper run it (products, stock, sales, reports, accounts);
+// students and staff see the menu and their purchases; parents set a child's weekly allowance
+// and see what the child bought and what is owed.
+
+function canteenFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof CanteenError || error instanceof TransportError) return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+async function canteenActor(c: any) {
+  const actor = await transportActor(c)
+  const manager = CANTEEN_MANAGERS.includes(actor.role) || actor.roles.some(role => CANTEEN_MANAGERS.includes(role))
+  return { ...actor, manager }
+}
+
+function requireCanteenManager(actor: { manager: boolean }) {
+  if (!actor.manager) throw new CanteenError('For the people running the canteen.', 403)
+}
+
+app.get('/api/canteen', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    const db = c.env.APP_DB
+    const since = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10)
+    if (actor.manager) {
+      const [products, sales, expiring] = await Promise.all([listProducts(db, actor.tenantId, { includeInactive: true }), listSales(db, actor.tenantId, {}), expiringStock(db, actor.tenantId)])
+      return c.json({ success: true, side: 'manager', products, sales, expiring, lowStock: products.filter(product => product.active && product.stock <= product.reorderLevel) })
+    }
+    const menu = (await listProducts(db, actor.tenantId)).filter(product => product.stock > 0).map(product => ({ id: product.id, name: product.name, category: product.category, priceKobo: product.priceKobo }))
+    if (actor.role === 'parent') {
+      const ids = (await transportChildIds(db, actor.tenantId, actor.actorId, 'parent', actor.settings)).slice(0, 10)
+      const people = await transportPeople(db, actor.tenantId, ids)
+      const sales = await listSales(db, actor.tenantId, { buyerIds: ids, from: since, limit: 150 })
+      const children = []
+      for (const id of ids) {
+        const person = people.get(id)
+        if (!person) continue
+        // eslint-disable-next-line no-await-in-loop
+        children.push({ id, name: person.name, className: person.className, allowance: await getAllowance(db, actor.tenantId, id), purchases: sales.filter(sale => sale.buyerId === id).map(sale => ({ ...sale, lines: sale.lines.map(line => ({ name: line.name, qty: line.qty, priceKobo: line.priceKobo })) })) })
+      }
+      return c.json({ success: true, side: 'parent', menu, children })
+    }
+    const purchases = await listSales(db, actor.tenantId, { buyerIds: [actor.actorId], from: since, limit: 100 })
+    return c.json({ success: true, side: 'buyer', menu, purchases: purchases.map(sale => ({ ...sale, lines: sale.lines.map(line => ({ name: line.name, qty: line.qty, priceKobo: line.priceKobo })) })), allowance: actor.role === 'student' ? await getAllowance(db, actor.tenantId, actor.actorId) : null })
+  } catch (error) { return canteenFailure(c, error, 'Could not load the canteen.') }
+})
+
+app.post('/api/canteen/products', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    return c.json({ success: true, product: await saveProduct(c.env.APP_DB, actor.tenantId, await c.req.json().catch(() => ({}))) })
+  } catch (error) { return canteenFailure(c, error, 'Could not save the product.') }
+})
+
+app.post('/api/canteen/stock', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    return c.json({ success: true, ...(await receiveStock(c.env.APP_DB, actor.tenantId, await c.req.json().catch(() => ({})), actor.actorName)) }, 201)
+  } catch (error) { return canteenFailure(c, error, 'Could not record the stock.') }
+})
+
+app.get('/api/canteen/batches', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    return c.json({ success: true, batches: await listBatches(c.env.APP_DB, actor.tenantId) })
+  } catch (error) { return canteenFailure(c, error, 'Could not load the deliveries.') }
+})
+
+app.post('/api/canteen/write-off', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    const result = await writeOff(c.env.APP_DB, actor.tenantId, await c.req.json().catch(() => ({})), actor.actorName)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'canteenWriteOff', data: { ...result, by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, ...result })
+  } catch (error) { return canteenFailure(c, error, 'Could not write it off.') }
+})
+
+/** Students and staff of this school, to sell to (typed search, 20 at most). */
+app.get('/api/canteen/buyers', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    const q = String(c.req.query('q') || '').trim().toLowerCase().slice(0, 60)
+    if (q.length < 2) return c.json({ success: true, people: [] })
+    const rows = ((await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND (status IS NULL OR lower(status) = 'active') AND lower(coalesce(role, '')) NOT IN ('parent', 'caregiver') AND lower(name) LIKE ? ORDER BY name COLLATE NOCASE LIMIT 20`)
+      .bind(actor.tenantId, `%${q}%`).all()).results || []) as Record<string, any>[]
+    return c.json({ success: true, people: rows.map(row => ({ id: String(row.id), name: String(row.name || ''), role: String(row.role || '').toLowerCase() })) })
+  } catch (error) { return canteenFailure(c, error, 'Could not search.') }
+})
+
+app.post('/api/canteen/sales', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    const db = c.env.APP_DB
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    let buyer: { id: string, name: string, role: string } | null = null
+    if (body.buyerId) {
+      const person = await db.prepare(`SELECT id, name, role FROM users WHERE id = ? AND tenantId = ?`).bind(String(body.buyerId), actor.tenantId).first() as Record<string, any> | null
+      if (!person) throw new CanteenError('Choose a student or member of staff of this school.')
+      buyer = { id: String(person.id), name: String(person.name || ''), role: String(person.role || '').toLowerCase() }
+    }
+    const sale = await recordSale(db, actor.tenantId, { lines: Array.isArray(body.lines) ? body.lines : [], method: String(body.method || ''), buyer }, actor.actorName)
+    return c.json({ success: true, sale }, 201)
+  } catch (error) { return canteenFailure(c, error, 'Could not record the sale.') }
+})
+
+app.post('/api/canteen/sales/:id/void', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const sale = await voidSale(c.env.APP_DB, actor.tenantId, c.req.param('id'), body.reason)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'canteenSaleUndone', data: { saleId: sale.id, total: sale.totalKobo / 100, reason: sale.voidReason, by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, sale })
+  } catch (error) { return canteenFailure(c, error, 'Could not undo the sale.') }
+})
+
+app.get('/api/canteen/sales', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    return c.json({ success: true, sales: await listSales(c.env.APP_DB, actor.tenantId, { day: normalizeIsoDateValue(c.req.query('day')) || undefined }) })
+  } catch (error) { return canteenFailure(c, error, 'Could not load the sales.') }
+})
+
+app.get('/api/canteen/report', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    return c.json({ success: true, report: await canteenReport(c.env.APP_DB, actor.tenantId, String(c.req.query('from') || ''), String(c.req.query('to') || '')) })
+  } catch (error) { return canteenFailure(c, error, 'Could not load the report.') }
+})
+
+/** Students on allowance: what each owes, to collect from parents. */
+app.get('/api/canteen/accounts', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    const accounts = await allowanceAccounts(c.env.APP_DB, actor.tenantId)
+    const people = await transportPeople(c.env.APP_DB, actor.tenantId, accounts.map(account => account.studentId))
+    return c.json({ success: true, accounts: accounts.map(account => ({ ...account, name: people.get(account.studentId)?.name || 'Student', className: people.get(account.studentId)?.className || '' })).sort((a, b) => b.owedKobo - a.owedKobo) })
+  } catch (error) { return canteenFailure(c, error, 'Could not load the accounts.') }
+})
+
+app.post('/api/canteen/accounts/:studentId/payments', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    requireCanteenManager(actor)
+    const studentId = c.req.param('studentId')
+    const student = await c.env.APP_DB.prepare(`SELECT id FROM users WHERE id = ? AND tenantId = ? AND lower(role) = 'student'`).bind(studentId, actor.tenantId).first()
+    if (!student) throw new CanteenError('Student not found.', 404)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const allowance = await recordSettlement(c.env.APP_DB, actor.tenantId, studentId, body, actor.actorName)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'canteenAccountPaid', data: { studentId, amount: body.amount, by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, allowance })
+  } catch (error) { return canteenFailure(c, error, 'Could not record the payment.') }
+})
+
+/** A parent sets a child's weekly canteen allowance (0 stops it). */
+app.put('/api/canteen/allowance/:studentId', authenticate, async (c) => {
+  try {
+    const actor = await canteenActor(c)
+    if (actor.role !== 'parent') throw new CanteenError('Parents set allowances.', 403)
+    const studentId = c.req.param('studentId')
+    if (!(await transportChildIds(c.env.APP_DB, actor.tenantId, actor.actorId, 'parent', actor.settings)).includes(studentId)) throw new CanteenError('Choose one of your children.', 403)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    return c.json({ success: true, allowance: await setAllowance(c.env.APP_DB, actor.tenantId, studentId, body.weeklyLimit, { id: actor.actorId, name: actor.actorName }) })
+  } catch (error) { return canteenFailure(c, error, 'Could not save the allowance.') }
 })
 
 // Save content

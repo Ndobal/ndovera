@@ -113,6 +113,7 @@ const HealthReportPage = lazyPage(() => import('./features/health/HealthReportPa
 const ParentHealthPage = lazyPage(() => import('./features/health/ParentHealthPage'));
 const MeetingsPage = lazyPage(() => import('./features/meetings/MeetingsPage'));
 const SchoolEventsPage = lazyPage(() => import('./features/events/SchoolEventsPage'));
+const CanteenPage = lazyPage(() => import('./features/canteen/CanteenPage'));
 const PublicHomePage = lazyPage(() => import('./features/public/pages/PublicHomePage'));
 const PublicSitePage = lazyPage(() => import('./features/public/pages/PublicSitePage'));
 const PublicLegalPage = lazyPage(() => import('./features/public/pages/PublicLegalPage'));
@@ -346,6 +347,8 @@ function AnimatedRoutes({ auth, onLogin }) {
         <Route path="/roles/:role/meetings" element={<RequireAuth auth={auth}><RouteTransition><MeetingsPage /></RouteTransition></RequireAuth>} />
         {/* School events: the people running them plan; everyone else registers (the server decides). */}
         <Route path="/roles/:role/school-events" element={<RequireAuth auth={auth}><RouteTransition><SchoolEventsPage /></RouteTransition></RequireAuth>} />
+        {/* Canteen & school store: managers sell and keep stock; parents set allowances; buyers see the menu (the server decides which view). */}
+        <Route path="/roles/:role/canteen" element={<RequireAuth auth={auth}><RouteTransition><CanteenPage /></RouteTransition></RequireAuth>} />
         <Route path="/roles/owner/transport" element={<RoleGuard auth={auth} expectedRole="owner"><RouteTransition><TransportAdminPage /></RouteTransition></RoleGuard>} />
         <Route path="/roles/hos/transport" element={<RoleGuard auth={auth} expectedRole="hos"><RouteTransition><TransportAdminPage /></RouteTransition></RoleGuard>} />
         <Route path="/roles/transport/routes" element={<RoleGuard auth={auth} expectedRole="transport"><RouteTransition><TransportAdminPage /></RouteTransition></RoleGuard>} />

@@ -54,6 +54,8 @@ import AmiCountryPrices from '../../app/roles/ami/AmiCountryPrices';
 import { FeaturesPageBody, HomeFeatures } from '../../features/public/FeaturesSections';
 import SchoolEventsPage from '../../features/events/SchoolEventsPage';
 import * as eventsMock from '../../features/events/eventsApi';
+import CanteenPage from '../../features/canteen/CanteenPage';
+import * as canteenMock from '../../features/canteen/canteenApi';
 import MeetingsPage from '../../features/meetings/MeetingsPage';
 import * as meetingsMock from '../../features/meetings/meetingsApi';
 import SchoolEmailPanel from '../../features/communications/SchoolEmailPanel';
@@ -107,6 +109,7 @@ jest.mock('../hooks/useFeatureFlags', () => () => ({ featureFlags: { aurasEnable
 jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.requireActual('../../features/communications/communicationsApi'), getInbox: jest.fn(() => Promise.resolve({ items: [] })), getMyChoices: jest.fn(), saveMyChoices: jest.fn(() => Promise.resolve({})), markInboxRead: jest.fn(() => Promise.resolve({})) }));
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
+jest.mock('../../features/canteen/canteenApi', () => ({ ...jest.requireActual('../../features/canteen/canteenApi'), getCanteen: jest.fn(), listBatches: jest.fn(), getReport: jest.fn(), getAccounts: jest.fn(), findBuyers: jest.fn() }));
 jest.mock('../../features/events/eventsApi', () => ({ ...jest.requireActual('../../features/events/eventsApi'), listEvents: jest.fn(), getEvent: jest.fn(), getEventsReport: jest.fn() }));
 jest.mock('jspdf', () => ({ jsPDF: jest.fn() }));
 jest.mock('html2canvas', () => jest.fn());
@@ -887,4 +890,39 @@ test('school events are readable: registering, planning with people and money, t
   fireEvent.click(screen.getByRole('tab', { name: 'Report' }));
   await screen.findByText(/1 events/);
   expectReadable(manager.container, 'School events (report)');
+});
+
+test('the canteen is readable: selling, stock, report, accounts, parent and buyer views', async () => {
+  const pie = { id: 'p1', name: 'Meat pie', category: 'Snacks', priceKobo: 50000, costKobo: 30000, stock: 3, reorderLevel: 5, active: true };
+  canteenMock.getCanteen.mockResolvedValue({ success: true, side: 'manager', products: [pie, { ...pie, id: 'p2', name: 'Old cake', active: false }], lowStock: [pie],
+    sales: [{ id: 's1', soldOn: '2030-03-02', soldAt: '2030-03-02T09:15:00Z', method: 'cash', totalKobo: 50000, buyerName: 'Ada', lines: [{ name: 'Meat pie', qty: 1 }], voided: false }, { id: 's2', soldOn: '2030-03-02', soldAt: '2030-03-02T09:20:00Z', method: 'pos', totalKobo: 50000, lines: [{ name: 'Meat pie', qty: 1 }], voided: true, voidReason: 'Wrong item' }],
+    expiring: [{ batchId: 'b1', productId: 'p1', productName: 'Meat pie', remaining: 2, expiresOn: '2030-03-01', expired: true, supplier: 'Mama Put' }] });
+  canteenMock.listBatches.mockResolvedValue({ success: true, batches: [{ batchId: 'b1', productName: 'Meat pie', quantity: 10, remaining: 2, unitCostKobo: 30000, receivedOn: '2030-02-20', expiresOn: '2030-03-01', supplier: 'Mama Put' }] });
+  canteenMock.getReport.mockResolvedValue({ success: true, report: { sales: 1, revenueKobo: 50000, costOfGoodsKobo: 30000, grossProfitKobo: 20000, writtenOffKobo: 0, profitKobo: 20000, stockBoughtKobo: 300000, byMethod: { cash: 50000, transfer: 0, pos: 0, allowance: 0 }, bestSellers: [{ name: 'Meat pie', qty: 1 }] } });
+  canteenMock.getAccounts.mockResolvedValue({ success: true, accounts: [{ studentId: 'st1', name: 'Ada Obi', className: 'JSS 1A', weeklyLimitKobo: 200000, owedKobo: 50000 }] });
+  const manager = render(<CanteenPage />);
+  await screen.findByRole('button', { name: 'One more Meat pie' });
+  expectReadable(manager.container, 'Canteen (sell)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Products & stock' }));
+  await screen.findByText(/Deliveries \(last 90 days\)/);
+  await screen.findByText(/2030-02-20/);
+  expectReadable(manager.container, 'Canteen (stock)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Report' }));
+  await screen.findByText('Gross profit');
+  expectReadable(manager.container, 'Canteen (report)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Allowance accounts' }));
+  await screen.findByText(/owes ₦500/);
+  expectReadable(manager.container, 'Canteen (accounts)');
+  manager.unmount();
+
+  canteenMock.getCanteen.mockResolvedValue({ success: true, side: 'parent', menu: [{ id: 'p1', name: 'Meat pie', priceKobo: 50000 }], children: [{ id: 's1', name: 'Ada Obi', className: 'JSS 1A', allowance: { weeklyLimitKobo: 200000, spentThisWeekKobo: 50000, leftThisWeekKobo: 150000, owedKobo: 50000 }, purchases: [] }] });
+  const parent = render(<CanteenPage />);
+  await screen.findByText(/owed to the school/);
+  expectReadable(parent.container, 'Canteen (parent)');
+  parent.unmount();
+
+  canteenMock.getCanteen.mockResolvedValue({ success: true, side: 'buyer', menu: [{ id: 'p1', name: 'Meat pie', priceKobo: 50000 }], allowance: { weeklyLimitKobo: 200000, spentThisWeekKobo: 0, leftThisWeekKobo: 200000, owedKobo: 0 }, purchases: [{ id: 'x1', soldOn: '2030-03-02', method: 'cash', totalKobo: 50000, lines: [{ name: 'Meat pie', qty: 1 }], voided: false }] });
+  const buyer = render(<CanteenPage />);
+  await screen.findByText('My purchases (last 60 days)');
+  expectReadable(buyer.container, 'Canteen (buyer)');
 });
