@@ -10,7 +10,7 @@ import {
   submitStaffAttendanceActivity,
   uploadStaffAttendanceFace,
 } from '../../../features/school/services/schoolApi';
-import { getAssignedClasses, getClassStudents, recordAttendance } from '../../../features/classroom/classroomService';
+import { getAssignedClasses, getAttendanceForDate, getClassStudents, saveClassRegister } from '../../../features/classroom/classroomService';
 import {
   flushStaffAttendanceQueue,
   getQueuedStaffAttendanceActions,
@@ -330,10 +330,12 @@ export default function TeacherAttendancePage() {
   const [managedClasses, setManagedClasses] = useState([]);
   const [selectedClassId, setSelectedClassId] = useState('');
   const [classStudents, setClassStudents] = useState([]);
-  const [selectedStudentId, setSelectedStudentId] = useState('');
+  // The class register: { [studentId]: { status: 'present' | 'absent', reason } }; `flagged` are the
+  // learners the last submit was refused for (skipped, or absent without a reason).
+  const [marks, setMarks] = useState({});
+  const [flagged, setFlagged] = useState([]);
+  const [registerLoading, setRegisterLoading] = useState(false);
   const [studentDate, setStudentDate] = useState(TODAY);
-  const [studentStatus, setStudentStatus] = useState('Present');
-  const [studentNotes, setStudentNotes] = useState('');
   const [studentLoading, setStudentLoading] = useState(false);
   const [studentMessage, setStudentMessage] = useState('');
   const [studentError, setStudentError] = useState('');
@@ -511,33 +513,46 @@ export default function TeacherAttendancePage() {
   useEffect(() => {
     if (!selectedClassId) {
       setClassStudents([]);
-      setSelectedStudentId('');
       return;
     }
 
     let cancelled = false;
     getClassStudents(selectedClassId)
-      .then(response => {
-        if (cancelled) return;
-        const students = response?.students || [];
-        setClassStudents(students);
-        setSelectedStudentId(currentStudentId => (
-          students.some(student => student.id === currentStudentId)
-            ? currentStudentId
-            : String(students[0]?.id || '')
-        ));
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setClassStudents([]);
-          setSelectedStudentId('');
-        }
-      });
+      .then(response => { if (!cancelled) setClassStudents(response?.students || []); })
+      .catch(() => { if (!cancelled) setClassStudents([]); });
 
     return () => {
       cancelled = true;
     };
   }, [selectedClassId]);
+
+  // The day's marks already saved for the class are shown (marking again replaces them).
+  useEffect(() => {
+    setMarks({});
+    setFlagged([]);
+    if (!selectedClassId || !studentDate) return undefined;
+    let cancelled = false;
+    setRegisterLoading(true);
+    Promise.resolve().then(() => getAttendanceForDate(selectedClassId, studentDate))
+      .then(response => {
+        if (cancelled) return;
+        const saved = {};
+        (response?.attendance || []).forEach(row => {
+          const status = String(row.status || '').toLowerCase();
+          if (status === 'present' || status === 'late') saved[row.studentId] = { status: 'present', reason: '' };
+          else if (status === 'absent' || status === 'excused') saved[row.studentId] = { status: 'absent', reason: row.notes || (status === 'excused' ? 'Excused' : '') };
+        });
+        setMarks(saved);
+      })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setRegisterLoading(false); });
+    return () => { cancelled = true; };
+  }, [selectedClassId, studentDate]);
+
+  const setMark = (studentId, change) => {
+    setMarks(current => ({ ...current, [studentId]: { reason: '', ...current[studentId], ...change } }));
+    setFlagged(current => current.filter(id => id !== studentId));
+  };
 
   const queueSignInPayload = useCallback(async (payload, qrCodeValue) => {
     await queueStaffAttendanceAction(payload);
@@ -678,32 +693,38 @@ export default function TeacherAttendancePage() {
 
   async function handleStudentAttendanceSubmit(event) {
     event.preventDefault();
-    if (!selectedClassId || !selectedStudentId || !studentDate || !studentStatus) {
-      setStudentError('Choose the class, student, date, and attendance status first.');
+    setStudentError('');
+    setStudentMessage('');
+    if (!selectedClassId || !studentDate) {
+      setStudentError('Choose the class and the date first.');
+      return;
+    }
+    // Every learner must be marked, and every absence needs a reason, before anything is sent.
+    const skipped = classStudents.filter(student => !marks[student.id]?.status);
+    const noReason = classStudents.filter(student => marks[student.id]?.status === 'absent' && !String(marks[student.id]?.reason || '').trim());
+    if (skipped.length || noReason.length) {
+      setFlagged([...skipped, ...noReason].map(student => student.id));
+      setStudentError([
+        skipped.length ? `Not submitted: ${skipped.length} learner${skipped.length === 1 ? ' is' : 's are'} not marked (${skipped.map(student => student.name).join(', ')}).` : '',
+        noReason.length ? `Give a reason for each absence (${noReason.map(student => student.name).join(', ')}).` : '',
+      ].filter(Boolean).join(' '));
       return;
     }
 
     setStudentLoading(true);
-    setStudentError('');
-    setStudentMessage('');
     try {
-      const response = await recordAttendance(selectedClassId, {
-        studentId: selectedStudentId,
+      const response = await saveClassRegister(selectedClassId, {
         date: studentDate,
-        status: studentStatus,
-        notes: studentNotes,
+        marks: classStudents.map(student => ({ studentId: student.id, status: marks[student.id].status, reason: String(marks[student.id].reason || '').trim() })),
       });
-
       if (!response?.success) {
-        setStudentError(response?.message || 'Could not record student attendance.');
+        setFlagged([...(response?.skipped || []), ...(response?.noReason || [])]);
+        setStudentError(response?.message || 'Could not record the attendance. Nothing was saved.');
         return;
       }
-
-      const selectedStudent = classStudents.find(student => student.id === selectedStudentId);
-      setStudentMessage(`Recorded ${studentStatus} for ${selectedStudent?.name || 'the selected student'} on ${studentDate}.`);
-      setStudentNotes('');
+      setStudentMessage(`Attendance recorded for ${studentDate}: ${response.present} present, ${response.absent} absent.`);
     } catch (error) {
-      setStudentError(error instanceof Error ? error.message : 'Could not record student attendance.');
+      setStudentError(error instanceof Error ? error.message : 'Could not record the attendance. Nothing was saved.');
     } finally {
       setStudentLoading(false);
     }
@@ -1016,7 +1037,7 @@ export default function TeacherAttendancePage() {
               <div>
                 <p className={LABEL}>Student attendance</p>
                 <h2 className="mt-2 text-2xl font-black text-[#191970] dark:text-[#ffffff]">Mark Student Attendance</h2>
-                <p className={`${BODY} mt-2 max-w-3xl`}>Choose your managed class, then record present, late, absent, or excused attendance for a student.</p>
+                <p className={`${BODY} mt-2 max-w-3xl`}>Choose your class and the date, mark every learner present or absent (with the reason), then record the whole register at once. It is not recorded while anyone is skipped.</p>
               </div>
               <span className="rounded-full border border-[#800020]/20 bg-white/70 px-3 py-1 text-xs font-bold uppercase tracking-[0.16em] text-[#800020] dark:border-[#bf00ff]/30 dark:bg-black/25 dark:text-[#bf00ff]">
                 {attendanceClasses.length} Managed Class{attendanceClasses.length === 1 ? '' : 'es'}
@@ -1028,44 +1049,73 @@ export default function TeacherAttendancePage() {
                 No class with attendance permissions is assigned to this teacher account yet.
               </div>
             ) : (
-              <form onSubmit={handleStudentAttendanceSubmit} className="mt-5 grid gap-4 lg:grid-cols-2">
-                <label className="text-sm font-semibold text-[#2447d8] dark:text-[#bf00ff]">
-                  Managed Class
-                  <select value={selectedClassId} onChange={event => setSelectedClassId(event.target.value)} className={`${INPUT} mt-2`}>
-                    {attendanceClasses.map(classroom => (
-                      <option key={classroom.id} value={classroom.id}>{classroom.className}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="text-sm font-semibold text-[#2447d8] dark:text-[#bf00ff]">
-                  Student
-                  <select value={selectedStudentId} onChange={event => setSelectedStudentId(event.target.value)} className={`${INPUT} mt-2`}>
-                    {classStudents.map(student => (
-                      <option key={student.id} value={student.id}>{student.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="text-sm font-semibold text-[#2447d8] dark:text-[#bf00ff]">
-                  Attendance Date
-                  <input type="date" value={studentDate} onChange={event => setStudentDate(event.target.value)} className={`${INPUT} mt-2`} />
-                </label>
-                <label className="text-sm font-semibold text-[#2447d8] dark:text-[#bf00ff]">
-                  Status
-                  <select value={studentStatus} onChange={event => setStudentStatus(event.target.value)} className={`${INPUT} mt-2`}>
-                    <option value="Present">Present</option>
-                    <option value="Late">Late</option>
-                    <option value="Absent">Absent</option>
-                    <option value="Excused">Excused</option>
-                  </select>
-                </label>
-                <label className="text-sm font-semibold text-[#2447d8] dark:text-[#bf00ff] lg:col-span-2">
-                  Notes
-                  <textarea value={studentNotes} onChange={event => setStudentNotes(event.target.value)} rows={4} className={`${INPUT} mt-2 min-h-[120px] resize-y`} placeholder="Optional note for the attendance record" />
-                </label>
-                <div className="lg:col-span-2 flex flex-wrap gap-3">
-                  <button type="submit" className={PRIMARY_BUTTON} disabled={studentLoading || !selectedClassId || !selectedStudentId}>
+              <form onSubmit={handleStudentAttendanceSubmit} className="mt-5 space-y-4" noValidate>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="text-sm font-semibold text-[#2447d8] dark:text-white">
+                    Managed Class
+                    <select value={selectedClassId} onChange={event => setSelectedClassId(event.target.value)} className={`${INPUT} mt-2`}>
+                      {attendanceClasses.map(classroom => (
+                        <option key={classroom.id} value={classroom.id}>{classroom.className}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-sm font-semibold text-[#2447d8] dark:text-white">
+                    Attendance Date
+                    <input type="date" value={studentDate} onChange={event => setStudentDate(event.target.value)} className={`${INPUT} mt-2`} />
+                  </label>
+                </div>
+
+                {classStudents.length === 0 ? (
+                  <p className={BODY}>No learners in this class yet.</p>
+                ) : (
+                  <div className="overflow-x-auto rounded-2xl border border-[#2447d8]/15 dark:border-[#bf00ff]/25">
+                    <table className="w-full min-w-[34rem] text-left text-sm" aria-label="Class register">
+                      <thead className="bg-slate-100 text-xs uppercase tracking-[0.12em] text-[#191970] dark:bg-black/30 dark:text-white">
+                        <tr>
+                          <th className="px-3 py-2">Learner</th>
+                          <th className="px-3 py-2 text-center">Present</th>
+                          <th className="px-3 py-2 text-center">Absent</th>
+                          <th className="px-3 py-2">Reason for absence</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {classStudents.map((student, index) => {
+                          const mark = marks[student.id] || {};
+                          const isFlagged = flagged.includes(student.id);
+                          return (
+                            <tr key={student.id} className={`border-t border-[#2447d8]/10 dark:border-white/10 ${isFlagged ? 'bg-rose-50 dark:bg-rose-950/60' : 'bg-white dark:bg-black/20'}`}>
+                              <td className="px-3 py-2 font-semibold text-[#191970] dark:text-white">
+                                <span className="mr-2 text-xs text-slate-600 dark:text-slate-300">{index + 1}.</span>{student.name}
+                                {isFlagged ? <span className="ml-2 text-xs font-bold text-rose-800 dark:text-rose-200">{mark.status ? 'needs a reason' : 'not marked'}</span> : null}
+                              </td>
+                              <td className="px-3 py-2 text-center">
+                                <input type="radio" name={`mark-${student.id}`} aria-label={`${student.name} present`} className="h-5 w-5 accent-emerald-700" checked={mark.status === 'present'} onChange={() => setMark(student.id, { status: 'present', reason: '' })} />
+                              </td>
+                              <td className="px-3 py-2 text-center">
+                                <input type="radio" name={`mark-${student.id}`} aria-label={`${student.name} absent`} className="h-5 w-5 accent-rose-700" checked={mark.status === 'absent'} onChange={() => setMark(student.id, { status: 'absent' })} />
+                              </td>
+                              <td className="px-3 py-2">
+                                {mark.status === 'absent' ? (
+                                  <input type="text" aria-label={`Reason ${student.name} is absent`} value={mark.reason || ''} maxLength={300} placeholder="e.g. Sick, travelled, family event"
+                                    onChange={event => setMark(student.id, { reason: event.target.value })}
+                                    className="w-full rounded-xl border border-[#2447d8]/25 bg-white px-3 py-1.5 text-sm text-[#191970] dark:border-[#bf00ff]/35 dark:bg-black/30 dark:text-white" />
+                                ) : <span className="text-xs text-slate-600 dark:text-slate-300">—</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="submit" className={PRIMARY_BUTTON} disabled={studentLoading || registerLoading || !selectedClassId || classStudents.length === 0}>
                     {studentLoading ? 'Saving Attendance...' : 'Record Student Attendance'}
                   </button>
+                  <span className={BODY}>
+                    {registerLoading ? 'Checking this day’s register…' : `${classStudents.filter(student => marks[student.id]?.status).length} of ${classStudents.length} marked`}
+                  </span>
                 </div>
               </form>
             )}

@@ -17970,6 +17970,61 @@ app.post('/api/classrooms/:classroomId/attendance', authenticate, async (c) => {
   }
 })
 
+// The whole class's register for a day in one request: every learner marked Present or Absent
+// (an absence needs a reason). Refused, with the names, when anyone is skipped. Saved in multi-row
+// inserts of 9 (90 bound values, under D1's 100), so a class of 60 is 7 write statements, sent together (all or nothing).
+app.post('/api/classrooms/:classroomId/attendance/register', authenticate, async (c) => {
+  const classroomId = c.req.param('classroomId')
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const date = String(body.date || '').trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return c.json({ success: false, message: 'Choose the attendance date.' }, 400)
+  if (date > new Date(Date.now() + 14 * 3600_000).toISOString().slice(0, 10)) return c.json({ success: false, message: 'Attendance cannot be marked for a future date.' }, 400)
+  try {
+    const actor = await resolveSchoolAttendanceActor(c.env.APP_DB, c.var.user || {})
+    if (!actor.tenantId) return c.json({ success: false, message: 'No tenant.' }, 400)
+    const classroom = await getSchoolClassroomContext(c.env.APP_DB, actor.tenantId, classroomId, actor.actorId, actor.role)
+    if (!classroom.classRow) return c.json({ success: false, message: 'Class not found.' }, 404)
+    if (!classroom.canManage) return c.json({ success: false, message: 'Only the class teacher can mark attendance for this class.' }, 403)
+
+    const roster = await listStudentsForClass(c.env.APP_DB, actor.tenantId, classroomId)
+    if (!roster.length) return c.json({ success: false, message: 'This class has no students.' }, 400)
+    const marks = new Map<string, { status: string, reason: string }>()
+    for (const mark of Array.isArray(body.marks) ? body.marks.slice(0, 500) : []) {
+      const status = String(mark?.status || '').trim().toLowerCase()
+      if (status !== 'present' && status !== 'absent') continue
+      marks.set(String(mark?.studentId || ''), { status: status === 'present' ? 'Present' : 'Absent', reason: String(mark?.reason || '').trim().slice(0, 300) })
+    }
+    const skipped = roster.filter(student => !marks.has(student.id))
+    const noReason = roster.filter(student => marks.get(student.id)?.status === 'Absent' && !marks.get(student.id)?.reason)
+    if (skipped.length || noReason.length) {
+      const parts = [
+        skipped.length ? `Not marked: ${skipped.map(student => student.name).join(', ')}.` : '',
+        noReason.length ? `Give a reason for: ${noReason.map(student => student.name).join(', ')}.` : '',
+      ].filter(Boolean)
+      return c.json({ success: false, message: `Nothing was saved. ${parts.join(' ')}`, skipped: skipped.map(student => student.id), noReason: noReason.map(student => student.id) }, 400)
+    }
+
+    await ensureSchoolStudentAttendanceTable(c.env.APP_DB)
+    const now = new Date().toISOString()
+    const recordedBy = actor.actorName || actor.actorId
+    const rows = roster.map(student => {
+      const mark = marks.get(student.id)!
+      return [`stua_${actor.tenantId}_${student.id}_${date}`, actor.tenantId, student.id, classroomId, date, mark.status, mark.status === 'Absent' ? mark.reason : null, recordedBy, now, now]
+    })
+    const statements = []
+    for (let start = 0; start < rows.length; start += 9) {
+      const chunk = rows.slice(start, start + 9)
+      statements.push(c.env.APP_DB.prepare(`INSERT OR REPLACE INTO student_attendance_school (id, tenant_id, student_id, class_id, date, status, notes, recorded_by, created_at, updated_at) VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`)
+        .bind(...chunk.flat()))
+    }
+    await c.env.APP_DB.batch(statements)
+    const absent = rows.filter(row => row[5] === 'Absent').length
+    return c.json({ success: true, date, saved: rows.length, present: rows.length - absent, absent })
+  } catch (error) {
+    return c.json({ success: false, message: 'Could not save the register. Nothing was saved; try again.' }, 500)
+  }
+})
+
 function canAuthorCbt(role: string) {
   return LEARNING_AUTHOR_ROLES.includes(String(role || '').trim().toLowerCase())
 }

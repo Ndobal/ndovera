@@ -307,6 +307,16 @@ export async function recordAttendance(classId, payload) {
   return readJsonResponse(res);
 }
 
+// The whole class's register for a day: { date, marks: [{ studentId, status: 'present'|'absent', reason }] }.
+export async function saveClassRegister(classId, payload) {
+  const res = await apiFetch(`/api/classrooms/${classId}/attendance/register`, { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(payload) });
+  return readJsonResponse(res);
+}
+
+export async function getAttendanceForDate(classId, date) {
+  return requestJson(`/api/classrooms/${classId}/attendance?date=${encodeURIComponent(date)}`, { headers: getAuthHeaders() });
+}
+
 export async function getAttendance(classId, since) {
   const q = since ? `?since=${encodeURIComponent(since)}` : '';
   return requestJson(`/api/classrooms/${classId}/attendance${q}`, { headers: getAuthHeaders() });

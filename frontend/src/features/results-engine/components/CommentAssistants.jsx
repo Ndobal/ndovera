@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { RESULT_BODY, RESULT_HEADING, RESULT_INPUT, RESULT_LABEL } from './resultSheetTheme';
+import { RESULT_HEADING, RESULT_INPUT } from './resultSheetTheme';
 import {
   COMMENT_CATEGORIES, COMMENT_QUESTIONS, browseTeacherComments, levelOfClass, matchTeacherComments, tagInfo,
 } from '../comments/teacherComments';
