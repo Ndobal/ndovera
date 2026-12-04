@@ -33,6 +33,7 @@ import {
   getBatchTone,
 } from './resultSheetTheme';
 import { askConfirm } from '../../../shared/components/AppDialog';
+import DockedBar from '../../../shared/components/DockedBar';
 import { isRetryable } from '../../../shared/offline/outbox';
 
 function readStoredClassId() {
@@ -717,18 +718,21 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                     } : null}
                     headComment={sheet.permissions?.canWriteHeadRemark ? { sheet, bands: sheet.settings?.metadata?.commentBands, onSaved: handleHeadRemarkSaved } : null}
                   />
-                  {/* Kept in view at the foot of the screen (above the phone menu), so Next is never off-screen. */}
-                  <div className="sticky bottom-[calc(6rem+var(--safe-bottom,0px))] z-20 -mx-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#7cc4e8]/50 bg-white/95 px-4 py-2 backdrop-blur dark:border-white/10 dark:bg-slate-900/95 sm:-mx-5 sm:px-5 md:bottom-0">
-                    <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving || currentIndex === 0} onClick={() => goTo(currentIndex - 1)}>← Previous</button>
-                    <span className={`text-xs ${RESULT_BODY}`}>Student {currentIndex + 1} of {visibleStudents.length}</span>
-                    <div className="flex flex-wrap gap-2">
-                      <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving} onClick={() => previewStudent(currentStudent.id)}>Preview result</button>
-                      {!sheet.published && <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving} onClick={() => saveDirty({ announce: true })}>{saving ? 'Saving…' : 'Save as draft'}</button>}
-                      <button type="button" className={RESULT_BUTTON} disabled={saving} onClick={() => goTo(currentIndex + 1)}>
-                        {saving ? 'Saving…' : currentIndex === finishIndex - 1 ? 'Next: hand in →' : 'Next →'}
-                      </button>
+                  {/* Docked at the foot of the screen, over the page area and above the phone menu, so
+                      Previous / Save / Next are always in reach and nothing covers them. */}
+                  <DockedBar label="Move between students" className="border-t border-[#7cc4e8]/60 bg-white/95 shadow-[0_-8px_24px_rgba(20,33,91,0.12)] backdrop-blur dark:border-white/10 dark:bg-slate-900/95">
+                    <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2 sm:px-6">
+                      <button type="button" className={`${RESULT_SECONDARY_BUTTON} shrink-0`} disabled={saving || currentIndex === 0} onClick={() => goTo(currentIndex - 1)} aria-label="Previous student">← <span className="hidden sm:inline">Previous</span></button>
+                      <span className={`min-w-0 truncate text-xs font-semibold ${RESULT_BODY}`}>{currentIndex + 1} / {visibleStudents.length}<span className="hidden sm:inline"> · {currentStudent.name}</span></span>
+                      <div className="flex shrink-0 gap-2">
+                        <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving} onClick={() => previewStudent(currentStudent.id)} aria-label="Preview result"><span aria-hidden="true" className="md:hidden">👁</span><span className="hidden md:inline">Preview result</span></button>
+                        {!sheet.published && <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving} onClick={() => saveDirty({ announce: true })}>{saving ? 'Saving…' : <>Save<span className="hidden sm:inline"> as draft</span></>}</button>}
+                        <button type="button" className={RESULT_BUTTON} disabled={saving} onClick={() => goTo(currentIndex + 1)}>
+                          {saving ? 'Saving…' : currentIndex === finishIndex - 1 ? 'Hand in →' : 'Next →'}
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  </DockedBar>
                 </>
               ) : entryProblems.length ? (
                 <div role="alert" className="space-y-2 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-400/40 dark:bg-rose-500/10 dark:text-rose-100">
