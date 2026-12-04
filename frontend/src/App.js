@@ -713,6 +713,19 @@ function App() {
             },
           });
           syncRefreshedToken(res);
+          if (res.status === 403) {
+            // Ami suspended this school: sign out; signing in again explains why.
+            const blocked = await res.clone().json().catch(() => ({}));
+            if (blocked?.code === 'SCHOOL_SUSPENDED') {
+              if (!cancelled) {
+                clearStoredAuth();
+                setAuth(null);
+                setLoading(false);
+                window.location.replace(getSignedOutRedirectPath());
+              }
+              return;
+            }
+          }
           if (res.status === 401) {
             // The local token may be stale while the shared .ndovera.com cookie is
             // still valid (e.g. signed in from another tab/device). Retry cookie-only

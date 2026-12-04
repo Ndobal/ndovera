@@ -492,8 +492,8 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
                       <span className={`micro-label ${statusClass(tenant.status)}`}>{tenant.status}</span>
                       <span className={`micro-label ${statusClass(tenant.paymentStatus)}`}>Onboarding: {tenant.paymentStatus}</span>
                       {tenant.currentTermFee && tenant.currentTermFee.status !== 'unknown' ? (
-                        <span className={`micro-label ${tenant.currentTermFee.status === 'paid' ? 'accent-cyan' : 'accent-rose'}`}>
-                          {tenant.currentTermFee.term} {tenant.currentTermFee.session}: {tenant.currentTermFee.status === 'paid' ? 'paid' : tenant.currentTermFee.status === 'not_invoiced' ? 'not paid (no invoice sent)' : tenant.currentTermFee.status === 'overdue' ? 'overdue' : 'not paid'}
+                        <span className={`micro-label ${['paid', 'free'].includes(tenant.currentTermFee.status) ? 'accent-cyan' : 'accent-rose'}`}>
+                          {tenant.currentTermFee.term} {tenant.currentTermFee.session}: {tenant.currentTermFee.status === 'paid' ? 'paid' : tenant.currentTermFee.status === 'free' ? 'free (₦0 rate)' : tenant.currentTermFee.status === 'not_invoiced' ? 'not paid (no invoice sent)' : tenant.currentTermFee.status === 'overdue' ? 'overdue' : 'not paid'}
                         </span>
                       ) : null}
                       <span className={`micro-label ${statusClass(tenant.approvalStatus)}`}>Approval: {tenant.approvalStatus}</span>
@@ -630,7 +630,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
                     >
                       {busyAction === `mark-paid-${tenant.id}` ? 'Marking...' : 'Mark Onboarding Paid'}
                     </button>
-                    {tenant.currentTermFee && !['paid', 'unknown'].includes(tenant.currentTermFee.status) ? (
+                    {tenant.currentTermFee && !['paid', 'free', 'unknown'].includes(tenant.currentTermFee.status) ? (
                       <button
                         type="button"
                         onClick={() => runAction(`term-paid-${tenant.id}`, async () => {
@@ -1102,7 +1102,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
     if (searchText && !`${tenant.schoolName} ${tenant.ownerName} ${tenant.ownerEmail} ${tenant.requestedSubdomain} ${tenant.id}`.toLowerCase().includes(searchText)) return false;
     if (schoolFilter === 'active') return tenant.status === 'active';
     if (schoolFilter === 'pending') return tenant.approvalStatus !== 'approved' || tenant.paymentStatus !== 'paid';
-    if (schoolFilter === 'unpaid') return tenant.currentTermFee && !['paid', 'unknown'].includes(tenant.currentTermFee.status);
+    if (schoolFilter === 'unpaid') return tenant.currentTermFee && !['paid', 'free', 'unknown'].includes(tenant.currentTermFee.status);
     if (schoolFilter === 'suspended') return tenant.status === 'suspended';
     return true;
   });

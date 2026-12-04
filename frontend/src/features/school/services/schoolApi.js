@@ -89,6 +89,12 @@ async function req(path, opts = {}) {
     applyRefreshedToken(res);
     const data = await res.json().catch(() => ({}));
 
+    // Ami suspended this school: sign out; signing in again explains why.
+    if (res.status === 403 && data?.code === 'SCHOOL_SUSPENDED') {
+      handleUnauthorized();
+      return {};
+    }
+
     if (!res.ok) {
       if (cacheKey && res.status >= 500) {
         const cached = readCachedResponse(cacheKey);

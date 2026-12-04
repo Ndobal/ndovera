@@ -68,7 +68,7 @@ export default function AmiFinancePage({ readOnly = false }) {
     return (data?.schools || []).filter(school => {
       if (text && !`${school.schoolName} ${school.ownerName} ${school.ownerEmail}`.toLowerCase().includes(text)) return false;
       if (filter === 'owing') return school.totalOwed > 0;
-      if (filter === 'term') return school.currentTermFee && !['paid', 'unknown'].includes(school.currentTermFee.status);
+      if (filter === 'term') return school.currentTermFee && !['paid', 'free', 'unknown'].includes(school.currentTermFee.status);
       if (filter === 'overdue') return school.overdue > 0;
       return true;
     });

@@ -117,7 +117,15 @@ code {
 }
 .ami-legacy .neon-title { color: #0b1f3a; text-shadow: none; }
 .dark .ami-legacy .neon-title { color: #ffffff; }
-.ami-legacy .micro-label.neon-subtle { color: #64748b; }
+/* Labels and the coloured status words in the school drawer: dark on white in light mode,
+   pale on navy in dark mode. The drawer is not always inside `.dashboard-bg > main`, so the
+   page-wide accent fixes do not reach it. */
+:root:not(.dark) .ami-legacy .micro-label.neon-subtle { color: #475569; }
+.dark .ami-legacy .micro-label.neon-subtle { color: #cbd5e1; }
+:root:not(.dark) .ami-legacy .accent-emerald { color: #065f46 !important; }
+:root:not(.dark) .ami-legacy .accent-indigo { color: #3730a3 !important; }
+:root:not(.dark) .ami-legacy .accent-amber { color: #92400e !important; }
+:root:not(.dark) .ami-legacy .accent-rose { color: #9f1239 !important; }
 
 /* The height a phone really shows, with its browser bars. Old browsers keep the first line. */
 .ndv-app-height { height: 100vh; height: 100dvh; }

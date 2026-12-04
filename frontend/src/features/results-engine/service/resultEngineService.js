@@ -1,3 +1,4 @@
+import { promptTermFeePayment } from '../../subscription/termFeePrompt';
 import {
   handInCaScores,
   reviewCaScores,
@@ -145,7 +146,11 @@ export async function reopenTeacherResults(sheet = {}) {
 
 export async function approvePublishedResults(sheet = {}) {
   const payload = sheetRequest(sheet);
-  await publishResultBatch(payload);
+  try { await publishResultBatch(payload); } catch (error) {
+    // Held for an unpaid term: offer to pay, then report it as usual.
+    promptTermFeePayment(error);
+    throw error;
+  }
   return getTeacherScoreSheet(payload);
 }
 

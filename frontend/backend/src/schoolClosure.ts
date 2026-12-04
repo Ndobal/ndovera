@@ -133,20 +133,26 @@ export async function markReopened(db: D1Database, tenantId: string, actorName: 
 // ─── Is this school closed? (checked on every signed-in request) ─────────────
 // A short per-isolate cache keeps this to one small query per school per minute.
 
-const closedTenants = new Map<string, { closed: boolean, at: number }>()
+const closedTenants = new Map<string, { closed: boolean, suspended?: boolean, at: number }>()
 const CACHE_MS = 60_000
 
 export async function isTenantClosed(db: D1Database, tenantId: string) {
-  if (!tenantId) return false
+  return (await tenantAccessState(db, tenantId)) === 'closed'
+}
+
+/** Whether a school's people may use Ndovera: 'closed', 'suspended' (by Ami), or 'open'. */
+export async function tenantAccessState(db: D1Database, tenantId: string): Promise<'closed' | 'suspended' | 'open'> {
+  if (!tenantId) return 'open'
   const cached = closedTenants.get(tenantId)
-  if (cached && Date.now() - cached.at < CACHE_MS) return cached.closed
+  if (cached && Date.now() - cached.at < CACHE_MS) return cached.closed ? 'closed' : cached.suspended ? 'suspended' : 'open'
   // The closure record counts too: other flows recompute a school's status
   // (payments, approvals) and must not quietly reopen a closed school.
   const row = await db.prepare(`SELECT t.status AS status, (SELECT COUNT(*) FROM school_closure_requests r WHERE r.tenant_id = t.id AND r.status = 'executed') AS executed FROM tenants t WHERE t.id = ?`)
     .bind(tenantId).first().catch(() => db.prepare(`SELECT status, 0 AS executed FROM tenants WHERE id = ?`).bind(tenantId).first().catch(() => null)) as Record<string, any> | null
   const closed = String(row?.status || '') === 'closed' || Number(row?.executed || 0) > 0
-  closedTenants.set(tenantId, { closed, at: Date.now() })
-  return closed
+  const suspended = !closed && String(row?.status || '') === 'suspended'
+  closedTenants.set(tenantId, { closed, suspended, at: Date.now() })
+  return closed ? 'closed' : suspended ? 'suspended' : 'open'
 }
 
 export function forgetTenantClosure(tenantId: string) {

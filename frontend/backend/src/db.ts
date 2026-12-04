@@ -83,6 +83,8 @@ function mapTenantRow(row: any) {
     setupFeeCents: Number(row.setup_fee_cents || 0),
     setupFee: Number(row.setup_fee_cents || 0) / 100,
     studentFeeCents: Number(row.student_fee_cents || 0),
+    // A rate set on the row, ₦0 included (a free school); null means none was ever agreed.
+    studentFeeAgreed: row.student_fee_cents !== null && row.student_fee_cents !== undefined && row.student_fee_cents !== '',
     studentFeePerTerm: Number(row.student_fee_cents || 0) / 100,
     currency: row.currency,
     country: row.country || '',

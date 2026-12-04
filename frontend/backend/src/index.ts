@@ -381,7 +381,7 @@ import {
   scoreSettingsFrom, sheetScore, sittingPhase, updateSittingSchedule, validateSchedule, type Sitting,
 } from './examSittings'
 import {
-  CLOSURE_CATEGORIES, ClosureError, acknowledgeClosure, dueClosures, forgetTenantClosure, getActiveClosure, isTenantClosed, listClosureHistory,
+  CLOSURE_CATEGORIES, ClosureError, acknowledgeClosure, dueClosures, forgetTenantClosure, getActiveClosure, isTenantClosed, tenantAccessState, listClosureHistory,
   listClosuresForAdmin, markExecuted, markReopened, requestClosure, revokeClosure,
 } from './schoolClosure'
 import { botGate } from './botPolicy.js'
@@ -6760,6 +6760,10 @@ async function finishLogin(c: any, payload: Record<string, any>) {
     : (tenantId
       ? await getTenantById(c.env.APP_DB, tenantId)
       : await getTenantByOwnerEmail(c.env.APP_DB, id))
+  // A school Ami has suspended: nobody in it signs in until Ami restores it.
+  if (tenant && String((tenant as any).status || '').toLowerCase() === 'suspended') {
+    return c.json({ success: false, code: 'SCHOOL_SUSPENDED', error: SCHOOL_SUSPENDED_MESSAGE, message: SCHOOL_SUSPENDED_MESSAGE }, 403)
+  }
 
   // Auto-generate displayId for old users who were created before the displayId system
   if (!settings.displayId) {
@@ -6945,6 +6949,7 @@ app.post('/api/tenants/register-and-pay', async (c) => {
 
 // Authenticate middleware
 // Paths a member of a closed school may still reach: who am I, and why is it closed.
+const SCHOOL_SUSPENDED_MESSAGE = 'This school is suspended on Ndovera, so nobody in it can sign in for now. The school should contact Ndovera support.'
 const CLOSED_SCHOOL_ALLOWED_PATHS = new Set(['/api/users/me', '/api/school/closure', '/api/auth/logout', '/api/logout'])
 
 async function authenticate(c: any, next: any) {
@@ -6994,9 +6999,12 @@ async function authenticate(c: any, next: any) {
     c.set('user', authenticatedUser)
     // A closed school: nobody in it can use Ndovera until Ndovera reopens it.
     const closedTenantId = String(payload.tenantId || '').trim()
-    if (closedTenantId && !roleContext.rawRoles.includes('ami') && !CLOSED_SCHOOL_ALLOWED_PATHS.has(new URL(c.req.url).pathname)
-      && await isTenantClosed(c.env.APP_DB, closedTenantId).catch(() => false)) {
-      return c.json({ success: false, code: 'SCHOOL_CLOSED', message: 'This school has closed on Ndovera. Contact the school or Ndovera support.' }, 403)
+    // A suspended school likewise, except for Ndovera support working on it.
+    const requestPath = new URL(c.req.url).pathname
+    if (closedTenantId && !roleContext.rawRoles.includes('ami') && !['/api/auth/logout', '/api/logout'].includes(requestPath)) {
+      const access = await tenantAccessState(c.env.APP_DB, closedTenantId).catch(() => 'open' as const)
+      if (access === 'closed' && !CLOSED_SCHOOL_ALLOWED_PATHS.has(requestPath)) return c.json({ success: false, code: 'SCHOOL_CLOSED', message: 'This school has closed on Ndovera. Contact the school or Ndovera support.' }, 403)
+      if (access === 'suspended' && !payload.impersonatedBy) return c.json({ success: false, code: 'SCHOOL_SUSPENDED', error: SCHOOL_SUSPENDED_MESSAGE, message: SCHOOL_SUSPENDED_MESSAGE }, 403)
     }
     await next()
     // Sliding expiry: issue a fresh token on every authenticated request
@@ -7992,7 +8000,7 @@ app.get('/api/ami/tenants', authenticate, async (c) => {
     return {
       ...tenant,
       logoUrl: logoOf.get(tenant.id) || '',
-      currentTermFee: currentTermFeeOf(allTermBills.filter(bill => bill.tenantId === tenant.id), period.sessionName, period.termName),
+      currentTermFee: currentTermFeeOf(allTermBills.filter(bill => bill.tenantId === tenant.id), period.sessionName, period.termName, isFreeSchool(tenant)),
       pendingRate: pending ? {
         studentFeePerTerm: pending.studentFeeCents / KOBO_PER_NAIRA,
         effectiveFrom: pending.effectiveFrom,
@@ -8001,7 +8009,7 @@ app.get('/api/ami/tenants', authenticate, async (c) => {
     }
   })
 
-  summary.termFeesUnpaid = tenantsWithRates.filter((tenant: any) => tenant.status === 'active' && !['paid', 'unknown'].includes(tenant.currentTermFee.status)).length
+  summary.termFeesUnpaid = tenantsWithRates.filter((tenant: any) => tenant.status === 'active' && !['paid', 'free', 'unknown'].includes(tenant.currentTermFee.status)).length
   return c.json({
     success: true,
     summary,
@@ -8342,6 +8350,7 @@ app.post('/api/ami/tenants/:tenantId/suspend', authenticate, async (c) => {
     suspendedAt: now,
   })
 
+  forgetTenantClosure(tenantId)
   await addAudit(c.env.APP_DB, tenantId, {
     action: 'tenantSuspended',
     data: { by: c.var.user.id || 'ami' },
@@ -8365,6 +8374,7 @@ app.post('/api/ami/tenants/:tenantId/restore', authenticate, async (c) => {
     activatedAt: lifecycle.dashboardActive ? (tenant.activatedAt || new Date().toISOString()) : tenant.activatedAt,
   })
 
+  forgetTenantClosure(tenantId)
   await addAudit(c.env.APP_DB, tenantId, {
     action: 'tenantRestored',
     data: { by: c.var.user.id || 'ami' },
@@ -8730,7 +8740,7 @@ async function loadPlatformFinance(db: D1Database) {
     schools.push({
       id: tenant.id, schoolName: tenant.schoolName, ownerName: tenant.ownerName, ownerEmail: tenant.ownerEmail, ownerPhone: tenant.ownerPhone || '',
       contactEmail: schoolContactEmail(tenant), status: tenant.status, logoUrl: logos.get(tenant.id) || '',
-      currentTermFee: currentTermFeeOf(bills.filter(bill => bill.tenantId === tenant.id), period.sessionName, period.termName),
+      currentTermFee: currentTermFeeOf(bills.filter(bill => bill.tenantId === tenant.id), period.sessionName, period.termName, isFreeSchool(tenant)),
       billableStudents, rateCents,
     })
   }
@@ -20064,7 +20074,8 @@ async function buildTenantQuoteForTenant(db: D1Database, tenant: any, discountCo
 function buildPinnedRateOverride(tenant: any) {
   const studentFeeCents = Number(tenant?.studentFeeCents || 0)
   const setupFeeCents = Number(tenant?.setupFeeCents || 0)
-  if (studentFeeCents <= 0) return null
+  // ₦0 agreed with the school means free, not "no rate": it must not fall back to the plan price.
+  if (studentFeeCents < 0 || (studentFeeCents === 0 && !tenant?.studentFeeAgreed)) return null
 
   return {
     code: tenant?.discountCode || 'SCHOOL_RATE',
@@ -20188,18 +20199,25 @@ async function getOverdueTermBill(db: D1Database, tenantId: string) {
   }
 }
 
+/** A school whose agreed rate is ₦0 a student: it owes Ndovera nothing for a term. */
+function isFreeSchool(tenant: any) {
+  return buildPinnedRateOverride(tenant)?.studentFeeCents === 0
+}
+
 /**
  * This term's Ndovera fee for a school, as a fact: paid only when a bill for this exact
  * session and term is paid (Flutterwave confirmed it, or Ami marked it). The one-time
  * onboarding payment and earlier terms never count. A term with no bill, or only a draft,
  * is "not_invoiced" — still unpaid, but nothing is due or locked until Ami sends the bill.
  */
-function currentTermFeeOf(bills: Array<ReturnType<typeof mapTermBillRow>>, session: string, term: string) {
+function currentTermFeeOf(bills: Array<ReturnType<typeof mapTermBillRow>>, session: string, term: string, free = false) {
   if (!session || !term) return { session, term, status: 'unknown' as const, amount: 0, billId: '' }
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
   const bill = bills.find(item => same(item.session, session) && same(item.term, term))
+  if (bill?.status === 'paid') return { session, term, status: 'paid' as const, amount: bill.amount, billId: bill.id, paidAt: bill.paidAt, paidReference: bill.paidReference }
+  // A school on ₦0, or a bill of ₦0, owes nothing: never "unpaid".
+  if ((free && (!bill || bill.status === 'draft' || !bill.amount)) || (bill && !Number(bill.amount || 0))) return { session, term, status: 'free' as const, amount: 0, billId: bill?.id || '' }
   if (!bill) return { session, term, status: 'not_invoiced' as const, amount: 0, billId: '' }
-  if (bill.status === 'paid') return { session, term, status: 'paid' as const, amount: bill.amount, billId: bill.id, paidAt: bill.paidAt, paidReference: bill.paidReference }
   if (bill.status === 'draft') return { session, term, status: 'not_invoiced' as const, amount: bill.amount, billId: bill.id }
   const overdue = Boolean(bill.graceUntil && bill.graceUntil <= new Date().toISOString())
   return { session, term, status: overdue ? 'overdue' as const : 'unpaid' as const, amount: bill.amount, billId: bill.id, dueAt: bill.graceUntil || bill.dueAt }
@@ -27499,7 +27517,7 @@ app.get('/api/tenants/term-bills', authenticate, async (c) => {
   const overdue = await getOverdueTermBill(c.env.APP_DB, tenant.id)
   // This term's fee: unpaid until a bill for this term is paid, even before Ami raises it.
   const snapshot = await getCurrentSchoolSessionSnapshot(c.env.APP_DB, tenant.id).catch(() => ({ sessionName: '', termName: '' }))
-  const currentTerm: Record<string, any> = currentTermFeeOf(allBills, snapshot.sessionName, snapshot.termName)
+  const currentTerm: Record<string, any> = currentTermFeeOf(allBills, snapshot.sessionName, snapshot.termName, isFreeSchool(tenant))
   if (currentTerm.status === 'not_invoiced' && !currentTerm.amount) {
     const { plans } = await getTenantPricingState(c.env.APP_DB)
     const quote = await buildTenantQuoteForTenant(c.env.APP_DB, tenant, null, plans).catch(() => null)
@@ -30141,6 +30159,34 @@ app.post('/api/results/practice/reset', authenticate, async (c) => {
   return c.json({ success: true })
 })
 
+/**
+ * Results wait for this term's Ndovera fee: from the term after 2026/2027 First Term, a school
+ * whose invoice for the term is sent but unpaid (or overdue) cannot publish results until it
+ * pays. A free (₦0) school, a paid term, or a term not yet invoiced is never held. One bills
+ * read per publish click.
+ */
+const RESULTS_FEE_GATE_FROM_SESSION = '2026/2027'
+function resultsFeeGateApplies(session: string, term: string) {
+  const s = String(session || '').trim()
+  if (!s) return false
+  if (s < RESULTS_FEE_GATE_FROM_SESSION) return false
+  if (s === RESULTS_FEE_GATE_FROM_SESSION && /first|1st|^\s*1\s*$|term\s*1/i.test(String(term || ''))) return false
+  return true
+}
+
+async function resultsFeeHold(c: any, tenantId: string, session: string, term: string) {
+  if (!resultsFeeGateApplies(session, term)) return null
+  const tenant = await getTenantById(c.env.APP_DB, tenantId).catch(() => null)
+  const bills = await listTenantTermBills(c.env.APP_DB, tenantId, 40).catch(() => [])
+  const fee: Record<string, any> = currentTermFeeOf(bills, session, term, isFreeSchool(tenant))
+  if (!['unpaid', 'overdue'].includes(String(fee.status))) return null
+  const bill = bills.find(item => item.id === fee.billId) as Record<string, any> | undefined
+  const payUrl = bill?.payToken ? invoicePayUrl(c, String(bill.payToken)) : ''
+  const amount = `₦${Number(fee.amount || 0).toLocaleString('en-NG')}`
+  const message = `Results for ${term}, ${session} cannot be published until this term's Ndovera subscription (${amount}) is paid. Pay the invoice, then publish.`
+  return c.json({ success: false, code: 'TERM_FEE_UNPAID', error: message, message, payUrl, amount: Number(fee.amount || 0), billId: fee.billId }, 402)
+}
+
 app.post('/api/results/publish', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, RESULT_APPROVER_ROLES)) return c.json({ error: 'forbidden' }, 403)
   const body = await c.req.json().catch(() => ({}))
@@ -30158,6 +30204,8 @@ app.post('/api/results/publish', authenticate, async (c) => {
     if (error instanceof ResultPeriodError) return c.json({ error: error.message }, 400)
     throw error
   }
+  const feeHold = await resultsFeeHold(c, access.tenantId, period.sessionName, period.termName)
+  if (feeHold) return feeHold
   await ensureSessionTermExists(c.env.APP_DB, access.tenantId, period.sessionName, period.termName)
   const tenant = await getTenantById(c.env.APP_DB, access.tenantId)
   const tenantBranding = await getTenantSchoolBranding(c.env.APP_DB, tenant)
@@ -30287,6 +30335,13 @@ app.post('/api/results/bulk-publish', authenticate, async (c) => {
     if (!classIds.length) return c.json({ error: `No class has approved results for ${period.termName}, ${period.sessionName}. Approve each handed-in class first.` }, 400)
     body.session = period.sessionName
     body.term = period.termName
+  }
+  {
+    const feePeriod = (body?.session || body?.sessionName) && (body?.term || body?.termName)
+      ? { sessionName: String(body.session || body.sessionName), termName: String(body.term || body.termName) }
+      : await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, '', '').catch(() => null)
+    const feeHold = feePeriod ? await resultsFeeHold(c, tenantId, feePeriod.sessionName, feePeriod.termName) : null
+    if (feeHold) return feeHold
   }
   const jobId = `brj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   const now = new Date().toISOString()

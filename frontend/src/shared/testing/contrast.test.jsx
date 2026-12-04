@@ -234,6 +234,16 @@ test('theme.css light-only rules are scoped to :root, so they never fire in dark
   expect(bare).toEqual([]);
 });
 
+test('the Ami school drawer pairs its labels and status words for both modes', () => {
+  // The drawer (.ami-legacy) is drawn by index.css, which jsdom never loads: pale emerald and
+  // indigo words on white in light mode, slate-500 labels on navy in dark mode, until paired.
+  const css = readFileSync(path.join(__dirname, '../../index.css'), 'utf8');
+  for (const rule of [':root:not(.dark) .ami-legacy .micro-label.neon-subtle', '.dark .ami-legacy .micro-label.neon-subtle', ':root:not(.dark) .ami-legacy .accent-emerald', ':root:not(.dark) .ami-legacy .accent-indigo']) {
+    expect(css).toContain(rule);
+  }
+  expect(css).not.toMatch(/^\.ami-legacy \.micro-label\.neon-subtle/m);
+});
+
 test.each([['ami', '/roles/ami'], ['shareholder', '/roles/shareholder']])('the %s sidebar is readable, with and without search results', (role, pathname) => {
   mockPath = pathname;
   const { container } = render(<Sidebar mobileOpen />);

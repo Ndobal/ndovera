@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { promptTermFeePayment } from '../../subscription/termFeePrompt';
 import { bulkPublishResults, getResultsBulkJobs, retryResultsBulkJob } from '../../school/services/schoolApi';
 import { askConfirm } from '../../../shared/components/AppDialog';
 
@@ -29,7 +30,7 @@ export default function ResultsDistributeBanner({ session = '', term = '', appro
     if (!await askConfirm(`Publish the approved results of ${approvedCount} class${approvedCount === 1 ? '' : 'es'} for ${term || 'this term'} to students and parents now? It runs in the background.`)) return;
     setStarting(true); setError('');
     try { await bulkPublishResults({ session, term }); }
-    catch (e) { setError(e.message || 'Could not start distribution.'); }
+    catch (e) { setError(e.message || 'Could not start distribution.'); promptTermFeePayment(e); }
     finally { setStarting(false); }
   }
 

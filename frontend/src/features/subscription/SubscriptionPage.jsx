@@ -27,6 +27,7 @@ export function termFeeView(currentTerm) {
   if (!currentTerm || currentTerm.status === 'unknown') return null;
   const period = [currentTerm.term, currentTerm.session].filter(Boolean).join(', ');
   const amount = Number(currentTerm.amount || currentTerm.estimate?.amount || 0);
+  if (currentTerm.status === 'free') return { paid: true, period, amount: 0, text: `${period}: nothing to pay. Your school uses Ndovera free of charge.` };
   if (currentTerm.status === 'paid') return { paid: true, period, amount, text: `${period}: paid${currentTerm.paidAt ? ` on ${shortDate(currentTerm.paidAt)}` : ''}.` };
   if (currentTerm.status === 'not_invoiced') {
     return { paid: false, period, amount, estimated: !currentTerm.amount, text: `${period}: not paid yet. Ndovera will send this term's invoice${amount ? ` (about ${nairaAmount(amount)})` : ''}; you can pay online once it arrives.` };

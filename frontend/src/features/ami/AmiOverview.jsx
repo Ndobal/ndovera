@@ -19,7 +19,7 @@ export default function AmiOverview() {
   }, []);
 
   const students = (tenants || []).reduce((sum, tenant) => sum + Number(tenant.studentCount || 0), 0);
-  const unpaid = (tenants || []).filter(tenant => tenant.status === 'active' && tenant.currentTermFee && !['paid', 'unknown'].includes(tenant.currentTermFee.status));
+  const unpaid = (tenants || []).filter(tenant => tenant.status === 'active' && tenant.currentTermFee && !['paid', 'free', 'unknown'].includes(tenant.currentTermFee.status));
   const waiting = (tenants || []).filter(tenant => tenant.approvalStatus !== 'approved' || tenant.paymentStatus !== 'paid');
   const recent = [...(tenants || [])].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 6);
   const kpis = finance?.kpis || {};

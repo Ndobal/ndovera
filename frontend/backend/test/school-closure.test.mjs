@@ -158,3 +158,17 @@ test('a mail failure never stops the closure', async () => {
   const failed = db.db.prepare(`SELECT COUNT(*) AS n FROM audit WHERE action = 'schoolClosureEmailFailed'`).get()
   assert.equal(failed.n, 1)
 })
+
+test('a suspended school is shut out on every request until Ami restores it; other schools are untouched', async () => {
+  const { call } = await setup()
+  assert.equal((await call('owner', 'GET', '/api/users/me')).status, 200)
+  assert.equal((await call('ami', 'POST', '/api/ami/tenants/school-a/suspend')).status, 200)
+  for (const path of ['/api/users/me', '/api/school/branding', '/api/results/overview']) {
+    const blocked = await call('owner', 'GET', path)
+    assert.equal(blocked.status, 403, path)
+    assert.equal(blocked.body.code, 'SCHOOL_SUSPENDED', path)
+  }
+  assert.equal((await call('otherOwner', 'GET', '/api/users/me')).status, 200)
+  assert.equal((await call('ami', 'POST', '/api/ami/tenants/school-a/restore')).status, 200)
+  assert.equal((await call('owner', 'GET', '/api/users/me')).status, 200)
+})

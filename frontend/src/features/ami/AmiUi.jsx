@@ -98,6 +98,7 @@ export function Pill({ tone = 'info', children }) {
 export function TermFeePill({ fee }) {
   if (!fee || fee.status === 'unknown') return <Pill tone="info">No term set</Pill>;
   if (fee.status === 'paid') return <Pill tone="good">Paid</Pill>;
+  if (fee.status === 'free') return <Pill tone="good">Free · ₦0</Pill>;
   if (fee.status === 'overdue') return <Pill tone="bad">Overdue</Pill>;
   if (fee.status === 'not_invoiced') return <Pill tone="warn">Unpaid · no invoice</Pill>;
   return <Pill tone="warn">Unpaid</Pill>;

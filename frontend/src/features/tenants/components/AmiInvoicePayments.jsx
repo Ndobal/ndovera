@@ -158,7 +158,7 @@ const AUTO_RESULT = {
 export function AutoInvoiceCard({ schoolName = () => 'School' }) {
   const [data, setData] = useState(null);
   const [message, setMessage] = useState('');
-  const load = useCallback(() => getAutoInvoices().then(setData).catch(error => setMessage(error.message)), []);
+  const load = useCallback(() => getAutoInvoices().then(result => setData({ ...result, settings: { enabled: false, extraAfterPaid: 10, ...(result?.settings || {}) }, recent: result?.recent || [] })).catch(error => setMessage(error.message)), []);
   useEffect(() => { load(); }, [load]);
   async function save(next) {
     setMessage('');

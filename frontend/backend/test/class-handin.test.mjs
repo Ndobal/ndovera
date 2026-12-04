@@ -419,3 +419,28 @@ test('nursery and primary: the class teacher teaches every subject without a tea
   await setClassTeacher('jss1', 't-asst')
   assert.equal(teacherOf('j-agric'), null)
 })
+
+test('from the term after 2026/2027 First Term, results wait for an unpaid Ndovera invoice; the school is sent to pay it', async () => {
+  const db = await setup()
+  // This term (2026/2027 First Term) is exempt: an unpaid invoice does not hold results yet.
+  await call(db, 'hos', 'GET', '/api/tenants/term-bills')
+  const now = new Date().toISOString()
+  const bill = (id, session, term, status) => db.db.prepare(`INSERT INTO tenant_term_bills (id, tenant_id, session, term, billable_users, rate_cents, amount_cents, status, created_at, updated_at, pay_token)
+    VALUES (?, 'school-a', ?, ?, 10, 50000, 500000, ?, ?, ?, ?)`).run(id, session, term, status, now, now, `tok-${id}`)
+  bill('b1', '2026/2027', 'First Term', 'unpaid')
+  const exempt = await call(db, 'hos', 'POST', '/api/results/bulk-publish', { classIds: ['jss1'], session: '2026/2027', term: 'First Term' })
+  assert.equal(exempt.status, 201, JSON.stringify(exempt.body))
+
+  bill('b2', '2026/2027', 'Second Term', 'unpaid')
+  const held = await call(db, 'owner', 'POST', '/api/results/bulk-publish', { classIds: ['jss1'], session: '2026/2027', term: 'Second Term' })
+  assert.equal(held.status, 402)
+  assert.equal(held.body.code, 'TERM_FEE_UNPAID')
+  assert.match(held.body.error, /cannot be published until this term's Ndovera subscription \(₦5,000\) is paid/)
+  assert.match(held.body.payUrl, /tok-b2/)
+  const single = await call(db, 'owner', 'POST', '/api/results/publish', { classId: 'jss1', session: '2026/2027', term: 'Second Term' })
+  assert.equal(single.status, 402)
+
+  // Paid: results go out.
+  db.db.prepare(`UPDATE tenant_term_bills SET status = 'paid', paid_at = ? WHERE id = 'b2'`).run(now)
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/bulk-publish', { classIds: ['jss1'], session: '2026/2027', term: 'Second Term' })).status, 201)
+})

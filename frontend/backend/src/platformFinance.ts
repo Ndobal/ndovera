@@ -76,6 +76,7 @@ export function termOwedOf(school: School) {
   const period = [fee.term, fee.session].filter(Boolean).join(', ')
   const base = { period, students, rate, estimate }
   if (fee.status === 'paid') return { ...base, basis: 'paid', amount: Number(fee.amount || 0), owed: 0, counted: true, note: `Paid${fee.paidAt ? ` on ${String(fee.paidAt).slice(0, 10)}` : ''}` }
+  if (fee.status === 'free') return { ...base, basis: 'free', amount: 0, owed: 0, counted: true, note: 'Free: this school pays ₦0 a student' }
   if (fee.status === 'unpaid' || fee.status === 'overdue') return { ...base, basis: 'invoiced', amount: Number(fee.amount || 0), owed: Number(fee.amount || 0), counted: true, note: fee.status === 'overdue' ? 'Invoice sent · overdue' : 'Invoice sent · not paid' }
   if (fee.status === 'not_invoiced' && fee.billId) return { ...base, basis: 'draft', amount: Number(fee.amount || 0), owed: Number(fee.amount || 0), counted: false, note: 'Draft invoice · not sent to the school yet' }
   const note = !students ? 'No students on Ndovera yet' : !rate ? 'No rate set for this school' : `Estimate: ${students.toLocaleString('en-NG')} students × ₦${rate.toLocaleString('en-NG')} · no invoice raised`
@@ -217,7 +218,7 @@ export function buildFinanceReport(input: {
       collectedThisTerm: sum(schools.filter(school => school.thisTerm.basis === 'paid').map(school => school.thisTerm.amount)),
       overdue: sum(schools.map(school => school.overdue)),
       schoolsOwing: schools.filter(school => school.outstanding > 0).length,
-      schoolsUnpaidThisTerm: schools.filter(school => school.status === 'active' && school.currentTermFee && !['paid', 'unknown'].includes(String(school.currentTermFee.status))).length,
+      schoolsUnpaidThisTerm: schools.filter(school => school.status === 'active' && school.currentTermFee && !['paid', 'free', 'unknown'].includes(String(school.currentTermFee.status))).length,
       otherIncome: otherIncomeAll,
       expenses: expensesAll,
       partnerPayouts: payoutsAll,

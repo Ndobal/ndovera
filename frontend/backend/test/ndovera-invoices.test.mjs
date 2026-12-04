@@ -177,6 +177,27 @@ test('a new term reads as not paid until its own bill is paid: onboarding never 
   assert.equal((await call('owner', 'GET', '/api/tenants/term-bills')).body.currentTerm.status, 'paid')
 })
 
+test('a school on a free (₦0) rate is never unpaid: no invoice, no estimate at the plan price', async () => {
+  const { call, db } = await setup()
+  for (const statement of readFileSync(new URL('../d1/schema.sql', import.meta.url), 'utf8').split(';')) {
+    if (/CREATE TABLE IF NOT EXISTS/i.test(statement)) { try { db.db.exec(statement) } catch {} }
+  }
+  db.db.exec(`CREATE TABLE IF NOT EXISTS school_sessions (id TEXT PRIMARY KEY, tenantId TEXT, session TEXT, term TEXT, startDate TEXT, endDate TEXT, createdAt TEXT)`)
+  db.db.exec(`INSERT INTO school_sessions (id, tenantId, session, term, createdAt) VALUES ('ss1', 'school-a', '2026/2027', 'First Term', '${new Date().toISOString()}')`)
+  db.db.exec(`UPDATE tenants SET student_fee_cents = 0 WHERE id = 'school-a'`)
+
+  const mine = (await call('owner', 'GET', '/api/tenants/term-bills')).body
+  assert.equal(mine.currentTerm.status, 'free')
+  const list = (await call('ami', 'GET', '/api/ami/tenants')).body
+  assert.equal(list.tenants.find(item => item.id === 'school-a').currentTermFee.status, 'free')
+  assert.equal(list.summary.termFeesUnpaid, 0)
+  // Generating this term's bills charges a free school nothing (not the ₦500 plan price).
+  const generated = (await call('ami', 'POST', '/api/ami/tenants/term-bills/generate', {})).body
+  const bill = db.db.prepare(`SELECT amount_cents FROM tenant_term_bills WHERE tenant_id = 'school-a' AND term = 'First Term'`).get()
+  assert.ok(!bill || bill.amount_cents === 0, JSON.stringify(generated))
+  assert.equal((await call('ami', 'GET', '/api/ami/tenants')).body.summary.termFeesUnpaid, 0)
+})
+
 test('part payments: Ami records one, the school reports a transfer, Ami confirms it, the bill is paid and the accounts show each payment', async () => {
   const { call, db, emails } = await setup()
   // Ndovera's bank account is shown on the invoice so the school can pay by transfer.
