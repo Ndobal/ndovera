@@ -477,6 +477,7 @@ import type { ChargeInput } from './aiPay'
 import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
 import { SIGNATURE_ADMINS, SignatureError, getSignatures, removeSignature, resultSignatures, saveSignature } from './staffSignatures'
+import { EventError, addCost, addPeople, attendanceOf, eventsReport, getPlan, listCosts, listPeople, markAttendance, moneyOf, myRegistrations, plansFor, removeCost, savePlan, withdrawPerson } from './eventPlans'
 import { MEETING_LEADERS, MODE_LABELS, MeetingError, addSlots, listMeetings, listTeacherSlots, meetingReport, openSlotsFor, recordMeeting, removeSlot, requestMeeting, respondToMeeting, setFollowUpDone, takeTodaysReminders, whenLabel, type Viewer } from './meetings'
 import { LIBRARY_MANAGERS, LibraryError, archiveBook, closeLoan, lendBook, libraryReport, listBooks, listLoans, markChargePaid, saveBook } from './schoolLibrary'
 import { InvoicePaymentError, METHOD_LABELS, assignPaymentReceipt, claimInvoicePayment, keepLegacyPayment, decideInvoiceClaim, ensureInvoicePaymentTables, koboOf, listBillPayments, listInvoicePayments, normalizeBankAccount, recordInvoicePayment, withdrawInvoicePayment } from './invoicePayments'
@@ -11660,6 +11661,234 @@ async function sendMeetingReminders(db: D1Database, at: Date) {
   return due.length
 }
 
+// ─── School events: planning to report (eventPlans.ts) ───────────────────────
+// An event is a calendar entry (date, time, audience, reminder). Calendar managers (Owner, HoS,
+// ICT) plan it here: category, registration, people, attendance, money, report, website.
+// Everyone it reaches sees it and, when registration is open, registers (parents for a child).
+
+function eventFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof EventError || error instanceof TransportError) return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+async function eventActor(c: any) {
+  const actor = await resolveCalendarManager(c.env.APP_DB, c.var.user || {})
+  if (!actor.tenantId) throw new EventError('No school found for this account.', 403)
+  return actor
+}
+
+async function calendarEventOf(db: D1Database, tenantId: string, eventId: string) {
+  await ensureSchoolCalendarTable(db)
+  const row = await db.prepare(`SELECT * FROM school_calendar_events WHERE id = ? AND tenant_id = ?`).bind(eventId, tenantId).first() as Record<string, any> | null
+  if (!row || String(row.type || 'event') !== 'event') throw new EventError('Event not found.', 404)
+  return mapSchoolCalendarEvent(row)
+}
+
+/** Show the event on the school website (its events page and gallery), or take it off. */
+async function syncEventToWebsite(db: D1Database, tenantId: string, event: ReturnType<typeof mapSchoolCalendarEvent>, show: boolean, mediaUrls?: string[]) {
+  await db.prepare(INIT_SCHOOL_EVENTS).run()
+  const id = `evw_${event.id}`
+  if (!show || event.status === 'cancelled') {
+    await db.prepare(`DELETE FROM school_events WHERE id = ? AND tenant_id = ?`).bind(id, tenantId).run()
+    return
+  }
+  const current = await db.prepare(`SELECT media_urls FROM school_events WHERE id = ?`).bind(id).first() as Record<string, any> | null
+  const media = mediaUrls ?? (() => { try { return JSON.parse(String(current?.media_urls || '[]')) } catch { return [] } })()
+  const stamp = new Date().toISOString()
+  const description = [event.description, event.location ? `Venue: ${event.location}` : '', event.startTime ? `Time: ${event.startTime}${event.endTime ? `–${event.endTime}` : ''}` : ''].filter(Boolean).join('\n')
+  await db.prepare(`INSERT INTO school_events (id, tenant_id, title, description, event_date, media_urls, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET title = excluded.title, description = excluded.description, event_date = excluded.event_date, media_urls = excluded.media_urls, updated_at = excluded.updated_at`)
+    .bind(id, tenantId, event.title, description, event.startDate, JSON.stringify((Array.isArray(media) ? media : []).filter((url: unknown) => /^https:\/\//.test(String(url))).slice(0, 30)), stamp, stamp).run()
+}
+
+/** Events from 120 days ago to a year ahead: managers see all, others what reaches them. */
+app.get('/api/events', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    const db = c.env.APP_DB
+    await ensureSchoolCalendarTable(db)
+    const today = lagosToday()
+    const from = normalizeIsoDateValue(c.req.query('from')) || new Date(Date.parse(`${today}T00:00:00Z`) - 120 * 86400000).toISOString().slice(0, 10)
+    const to = normalizeIsoDateValue(c.req.query('to')) || new Date(Date.parse(`${today}T00:00:00Z`) + 365 * 86400000).toISOString().slice(0, 10)
+    const rows = ((await db.prepare(`SELECT * FROM school_calendar_events WHERE tenant_id = ? AND start_date >= ? AND start_date <= ? AND COALESCE(type, 'event') = 'event' ORDER BY start_date DESC LIMIT 150`)
+      .bind(actor.tenantId, from, to).all()).results || []) as Record<string, any>[]
+    let events = rows.map(mapSchoolCalendarEvent)
+    let children: Array<{ id: string, name: string, className: string }> = []
+    if (!actor.canManage) {
+      const audience = await resolveCalendarAudience(db, c.var.user || {}, actor.role)
+      events = events.filter(event => event.status !== 'cancelled' && calendarEventReaches(event, audience))
+      if (actor.role === 'parent') {
+        const ids = await transportChildIds(db, actor.tenantId, actor.actorId, 'parent', actor.resolvedUser?.settings || {})
+        const people = await transportPeople(db, actor.tenantId, ids.slice(0, 10))
+        children = ids.slice(0, 10).map(id => people.get(id)).filter(Boolean).map(person => ({ id: person!.id, name: person!.name, className: person!.className }))
+      }
+    }
+    const plans = await plansFor(db, actor.tenantId, events.map(event => event.id))
+    const mine = actor.canManage ? [] : await myRegistrations(db, actor.tenantId, actor.actorId, events.map(event => event.id))
+    return c.json({
+      success: true, canManage: actor.canManage, today, children,
+      events: events.map(event => ({ ...event, plan: plans.get(event.id), mine: mine.filter(item => (item as any).eventId === event.id) })),
+    })
+  } catch (error) { return eventFailure(c, error, 'Could not load events.') }
+})
+
+/** One event in full, for the people running it. */
+app.get('/api/events/:id', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const db = c.env.APP_DB
+    const event = await calendarEventOf(db, actor.tenantId, c.req.param('id'))
+    const [plan, people, costs, website] = await Promise.all([
+      getPlan(db, actor.tenantId, event.id), listPeople(db, actor.tenantId, event.id), listCosts(db, actor.tenantId, event.id),
+      db.prepare(`SELECT media_urls FROM school_events WHERE id = ? AND tenant_id = ?`).bind(`evw_${event.id}`, actor.tenantId).first().catch(() => null) as Promise<Record<string, any> | null>,
+    ])
+    let media: string[] = []
+    try { media = JSON.parse(String(website?.media_urls || '[]')) } catch { media = [] }
+    return c.json({ success: true, event, plan, people, costs, money: moneyOf(costs), attendance: attendanceOf(people), media })
+  } catch (error) { return eventFailure(c, error, 'Could not load the event.') }
+})
+
+app.put('/api/events/:id/plan', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const db = c.env.APP_DB
+    const event = await calendarEventOf(db, actor.tenantId, c.req.param('id'))
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const plan = await savePlan(db, actor.tenantId, event.id, body, actor.actorName || actor.actorId)
+    if (body.onWebsite !== undefined || Array.isArray(body.mediaUrls)) await syncEventToWebsite(db, actor.tenantId, event, plan.onWebsite, Array.isArray(body.mediaUrls) ? body.mediaUrls.map(String) : undefined)
+    return c.json({ success: true, plan })
+  } catch (error) { return eventFailure(c, error, 'Could not save the plan.') }
+})
+
+/** Register yourself, or (a parent) one of your children. */
+app.post('/api/events/:id/register', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    const db = c.env.APP_DB
+    const event = await calendarEventOf(db, actor.tenantId, c.req.param('id'))
+    if (event.status === 'cancelled') throw new EventError('This event was cancelled.', 409)
+    const audience = await resolveCalendarAudience(db, c.var.user || {}, actor.role)
+    if (!calendarEventReaches(event, audience)) throw new EventError('This event is not open to you.', 403)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    let forStudent: { id: string, name: string } | null = null
+    if (actor.role === 'parent') {
+      const studentId = String(body.studentId || '')
+      const ids = await transportChildIds(db, actor.tenantId, actor.actorId, 'parent', actor.resolvedUser?.settings || {})
+      if (!ids.includes(studentId)) throw new EventError('Choose one of your children.', 403)
+      const child = (await transportPeople(db, actor.tenantId, [studentId])).get(studentId)
+      if (!child) throw new EventError('Child not found.', 404)
+      if (event.audience.classIds.length && !event.audience.classIds.includes(child.classId)) throw new EventError(`This event is not for ${child.name}'s class.`, 403)
+      forStudent = { id: child.id, name: child.name }
+    }
+    const result = await addPeople(db, actor.tenantId, event.id, [{ id: actor.actorId, name: actor.actorName, role: actor.role, forStudentId: forStudent?.id, forStudentName: forStudent?.name }],
+      { by: actor.actorName || actor.actorId, bySchool: false, eventDate: event.endDate || event.startDate, today: lagosToday() })
+    return c.json({ success: true, ...result }, 201)
+  } catch (error) { return eventFailure(c, error, 'Could not register.') }
+})
+
+/** Withdraw yourself or your child; the people running it withdraw anyone by row. */
+app.post('/api/events/:id/withdraw', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const eventId = c.req.param('id')
+    if (body.rowId) {
+      if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+      return c.json({ success: true, ...(await withdrawPerson(c.env.APP_DB, actor.tenantId, eventId, { rowId: String(body.rowId) })) })
+    }
+    return c.json({ success: true, ...(await withdrawPerson(c.env.APP_DB, actor.tenantId, eventId, { personId: actor.actorId, forStudentId: actor.role === 'parent' ? String(body.studentId || '') : '' })) })
+  } catch (error) { return eventFailure(c, error, 'Could not withdraw.') }
+})
+
+/** Students and staff of this school to add (typed search, 20 at most). */
+app.get('/api/events-people', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const q = String(c.req.query('q') || '').trim().toLowerCase().slice(0, 60)
+    if (q.length < 2) return c.json({ success: true, people: [] })
+    const rows = ((await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND (status IS NULL OR lower(status) = 'active') AND lower(coalesce(role, '')) NOT IN ('parent', 'caregiver') AND lower(name) LIKE ? ORDER BY name COLLATE NOCASE LIMIT 20`)
+      .bind(actor.tenantId, `%${q}%`).all()).results || []) as Record<string, any>[]
+    return c.json({ success: true, people: rows.map(row => ({ id: String(row.id), name: String(row.name || ''), role: String(row.role || '') })) })
+  } catch (error) { return eventFailure(c, error, 'Could not search.') }
+})
+
+/** The school adds people: chosen students and staff, or a whole class's students. */
+app.post('/api/events/:id/people', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const db = c.env.APP_DB
+    const event = await calendarEventOf(db, actor.tenantId, c.req.param('id'))
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    let people: Array<{ id: string, name: string, role: string }> = []
+    if (body.classId) {
+      people = (await listStudentsForClass(db, actor.tenantId, String(body.classId))).map(student => ({ id: student.id, name: student.name, role: 'student' }))
+      if (!people.length) throw new EventError('That class has no students.')
+    } else {
+      const ids = (Array.isArray(body.personIds) ? body.personIds : []).map(String).slice(0, 300)
+      people = ((((await db.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND id IN (SELECT value FROM json_each(?))`).bind(actor.tenantId, JSON.stringify(ids)).all()).results || []) as Record<string, any>[])
+        .map(row => ({ id: String(row.id), name: String(row.name || ''), role: String(row.role || '') })))
+      if (!people.length) throw new EventError('Choose students or staff of this school.')
+    }
+    return c.json({ success: true, ...(await addPeople(db, actor.tenantId, event.id, people, { by: actor.actorName || actor.actorId, bySchool: true, eventDate: event.startDate, today: lagosToday() })) })
+  } catch (error) { return eventFailure(c, error, 'Could not add them.') }
+})
+
+app.post('/api/events/:id/attendance', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const entries = (Array.isArray(body.entries) ? body.entries : []).map((entry: any) => ({ id: String(entry?.id || ''), attended: entry?.attended == null ? null : Boolean(entry.attended) }))
+    return c.json({ success: true, ...(await markAttendance(c.env.APP_DB, actor.tenantId, c.req.param('id'), entries)) })
+  } catch (error) { return eventFailure(c, error, 'Could not save attendance.') }
+})
+
+app.post('/api/events/:id/costs', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const event = await calendarEventOf(c.env.APP_DB, actor.tenantId, c.req.param('id'))
+    const cost = await addCost(c.env.APP_DB, actor.tenantId, event.id, await c.req.json().catch(() => ({})), actor.actorName || actor.actorId)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'eventMoneyRecorded', data: { eventId: event.id, kind: cost.kind, label: cost.label, amount: cost.amountKobo / 100, by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, cost }, 201)
+  } catch (error) { return eventFailure(c, error, 'Could not save the line.') }
+})
+
+app.delete('/api/events/:id/costs/:costId', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const result = await removeCost(c.env.APP_DB, actor.tenantId, c.req.param('id'), c.req.param('costId'))
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'eventMoneyRemoved', data: { eventId: c.req.param('id'), costId: c.req.param('costId'), by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, ...result })
+  } catch (error) { return eventFailure(c, error, 'Could not remove the line.') }
+})
+
+/** Every event over a period: places, registered, came, budget, spent, received. */
+app.get('/api/events-report', authenticate, async (c) => {
+  try {
+    const actor = await eventActor(c)
+    if (!actor.canManage) throw new EventError('For the people running school events.', 403)
+    const db = c.env.APP_DB
+    await ensureSchoolCalendarTable(db)
+    const today = lagosToday()
+    const from = normalizeIsoDateValue(c.req.query('from')) || new Date(Date.parse(`${today}T00:00:00Z`) - 120 * 86400000).toISOString().slice(0, 10)
+    const to = normalizeIsoDateValue(c.req.query('to')) || today
+    const events = (((await db.prepare(`SELECT * FROM school_calendar_events WHERE tenant_id = ? AND start_date >= ? AND start_date <= ? AND COALESCE(type, 'event') = 'event' ORDER BY start_date DESC LIMIT 150`)
+      .bind(actor.tenantId, from, to).all()).results || []) as Record<string, any>[]).map(mapSchoolCalendarEvent)
+    const ids = events.map(event => event.id)
+    const [plans, figures] = await Promise.all([plansFor(db, actor.tenantId, ids), eventsReport(db, actor.tenantId, ids)])
+    const rows = events.map(event => ({ id: event.id, title: event.title, startDate: event.startDate, status: event.status, category: plans.get(event.id)?.category || 'other', capacity: plans.get(event.id)?.capacity ?? null, ...(figures.get(event.id) || { registered: 0, came: 0, budgetKobo: 0, spentKobo: 0, receivedKobo: 0 }) }))
+    const total = (key: 'budgetKobo' | 'spentKobo' | 'receivedKobo' | 'registered' | 'came') => rows.reduce((sum, row) => sum + Number(row[key] || 0), 0)
+    return c.json({ success: true, from, to, events: rows, totals: { events: rows.length, registered: total('registered'), came: total('came'), budgetKobo: total('budgetKobo'), spentKobo: total('spentKobo'), receivedKobo: total('receivedKobo') } })
+  } catch (error) { return eventFailure(c, error, 'Could not load the report.') }
+})
+
 // Save content
 app.post('/api/save-content', authenticate, async (c) => {
   const { classId, content, role } = await c.req.json()
@@ -22462,22 +22691,26 @@ app.post('/api/conversations/:id/mark-read', authenticate, async (c) => {
   }
 })
 
-// Tuck orders
+// Tuck orders: each person sees and changes only their own (the table has no school column, so
+// an order list or summary for anyone else would cross schools).
+const tuckOwner = (c: any) => String(c.var.user?.id || c.var.user?.email || '').trim()
+
 app.get('/api/tuck/orders', authenticate, async (c) => {
-  const { placedBy } = c.req.query()
+  const owner = tuckOwner(c)
+  if (!owner) return c.json({ success: true, orders: [] })
   try {
-    const orders = await getTuckOrders(c.env.APP_DB, placedBy as string)
-    return c.json({ success: true, orders })
+    return c.json({ success: true, orders: await getTuckOrders(c.env.APP_DB, owner) })
   } catch (err) {
     return c.json({ success: false, error: 'Could not fetch orders' }, 500)
   }
 })
 
 app.post('/api/tuck/orders', authenticate, async (c) => {
-  const order = await c.req.json()
-  if (!order) return c.json({ success: false, error: 'Invalid order payload' }, 400)
+  const order = await c.req.json().catch(() => null)
+  const owner = tuckOwner(c)
+  if (!order || !owner) return c.json({ success: false, error: 'Invalid order payload' }, 400)
   try {
-    const created = await createTuckOrder(c.env.APP_DB, order)
+    const created = await createTuckOrder(c.env.APP_DB, { ...order, id: undefined, placedBy: owner, status: 'pending' })
     return c.json({ success: true, order: created })
   } catch (err) {
     return c.json({ success: false, error: 'Could not persist order' }, 500)
@@ -22486,20 +22719,26 @@ app.post('/api/tuck/orders', authenticate, async (c) => {
 
 app.put('/api/tuck/orders/:id', authenticate, async (c) => {
   const { id } = c.req.param()
-  const changes = await c.req.json()
+  const owner = tuckOwner(c)
+  const row = await c.env.APP_DB.prepare('SELECT placed_by FROM tuck_orders WHERE id = ?').bind(id).first().catch(() => null) as Record<string, any> | null
+  if (!row || !owner || String(row.placed_by || '') !== owner) return c.json({ success: false, error: 'Order not found' }, 404)
+  const changes = await c.req.json().catch(() => ({})) as Record<string, any>
+  // The buyer changes the items or cancels; nobody marks their own order served or paid.
+  if (changes.status !== undefined && changes.status !== 'cancelled') return c.json({ success: false, error: 'You can only cancel an order.' }, 400)
   try {
-    await updateTuckOrder(c.env.APP_DB, id, changes)
+    await updateTuckOrder(c.env.APP_DB, id, { items: changes.items, total: changes.total, notes: changes.notes, status: changes.status })
     return c.json({ success: true })
   } catch (err) {
-    return c.json({ success: false, error: err.message }, 400)
+    return c.json({ success: false, error: (err as Error).message }, 400)
   }
 })
 
 app.get('/api/tuck/orders/weekly', authenticate, async (c) => {
-  const { placedBy, weeks } = c.req.query()
+  const { weeks } = c.req.query()
+  const owner = tuckOwner(c)
+  if (!owner) return c.json({ success: true, weeks: [] })
   try {
-    const weeksData = await getWeeklyTuckSummary(c.env.APP_DB, placedBy as string, Number(weeks) || 12)
-    return c.json({ success: true, weeks: weeksData })
+    return c.json({ success: true, weeks: await getWeeklyTuckSummary(c.env.APP_DB, owner, Number(weeks) || 12) })
   } catch (err) {
     return c.json({ success: false, error: 'Could not compute weekly summary' }, 500)
   }

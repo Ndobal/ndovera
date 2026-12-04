@@ -35,6 +35,7 @@ function getSidebarIcon(name, path) {
   if (t.includes('messag') || t.includes('chat') || t.includes('inbox') || t.includes('communication') || t.includes('newsroom')) return ChatBubbleLeftRightIcon;
   if (t.includes('finance') || t.includes('fee') || t.includes('payroll') || t.includes('payslip') || t.includes('receipt') || t.includes('expense') || t.includes('reconcil')) return BanknotesIcon;
   if (t.includes('meeting')) return UserGroupIcon;
+  if (t.includes('school event')) return CalendarDaysIcon;
   if (t.includes('people') || t.includes('staff') || t.includes('teacher') || t.includes('children') || t.includes('patient')) return UserGroupIcon;
   if (t.includes('school') || t.includes('tenant')) return BuildingOffice2Icon;
   if (t.includes('library')) return BookOpenIcon;
@@ -168,6 +169,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Championships', path: '/roles/student/championships' },
       { name: 'Birthdays', path: '/roles/student/birthdays' },
       { name: 'Clubs', path: '/roles/student/clubs' },
+      { name: 'School Events', path: '/roles/student/school-events' },
       { name: 'Timetable', path: '/roles/student/timetable' },
       { name: 'Attendance', path: '/roles/student/attendance' },
       { name: 'School Bus', path: '/roles/student/transport' },
@@ -198,6 +200,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'School Bus', path: '/roles/parent/transport' },
       { name: 'Health', path: '/roles/parent/health' },
       { name: 'Teacher Meetings', path: '/roles/parent/meetings' },
+      { name: 'School Events', path: '/roles/parent/school-events' },
       { name: 'Tuck Shop', path: '/roles/parent/tuck-shop' },
       { name: 'Ndovera AI', path: '/roles/parent/professor-vera' },
       { name: 'PTA Attendance', path: '/roles/parent/pta' },
@@ -227,6 +230,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Attendance', path: '/roles/teacher/attendance' },
       { name: 'Report Health Incident', path: '/roles/teacher/health' },
       { name: 'Parent Meetings', path: '/roles/teacher/meetings' },
+      { name: 'School Events', path: '/roles/teacher/school-events' },
       { name: 'Subject Scores', path: '/roles/teacher/scores' },
       { name: 'Offline CA', path: '/roles/teacher/offline-ca' },
       { name: 'Resource Library', path: '/roles/teacher/resources' },
@@ -258,6 +262,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Transport', path: '/roles/hos/transport' },
       { name: 'Health', path: '/roles/hos/health' },
       { name: 'Parent Meetings', path: '/roles/hos/meetings' },
+      { name: 'School Events', path: '/roles/hos/school-events' },
       { name: 'Supervision', path: '/roles/hos/classroom' },
       { name: 'Teacher Submissions', path: '/roles/hos/submissions' },
       { name: 'Submissions & Compliance', path: '/roles/hos/compliance' },
@@ -322,6 +327,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Transport', path: '/roles/owner/transport' },
       { name: 'Health', path: '/roles/owner/health' },
       { name: 'Parent Meetings', path: '/roles/owner/meetings' },
+      { name: 'School Events', path: '/roles/owner/school-events' },
       { name: 'Payroll', path: '/roles/owner/payroll' },
       { name: 'Admissions', path: '/roles/owner/admissions' },
       { name: 'Admissions Chat', path: '/roles/owner/growth' },

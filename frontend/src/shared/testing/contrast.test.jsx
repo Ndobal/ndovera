@@ -52,6 +52,8 @@ import AmiHomeShowcase from '../../app/roles/ami/AmiHomeShowcase';
 import AmiPassCodes from '../../app/roles/ami/AmiPassCodes';
 import AmiCountryPrices from '../../app/roles/ami/AmiCountryPrices';
 import { FeaturesPageBody, HomeFeatures } from '../../features/public/FeaturesSections';
+import SchoolEventsPage from '../../features/events/SchoolEventsPage';
+import * as eventsMock from '../../features/events/eventsApi';
 import MeetingsPage from '../../features/meetings/MeetingsPage';
 import * as meetingsMock from '../../features/meetings/meetingsApi';
 import SchoolEmailPanel from '../../features/communications/SchoolEmailPanel';
@@ -105,6 +107,7 @@ jest.mock('../hooks/useFeatureFlags', () => () => ({ featureFlags: { aurasEnable
 jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.requireActual('../../features/communications/communicationsApi'), getInbox: jest.fn(() => Promise.resolve({ items: [] })), getMyChoices: jest.fn(), saveMyChoices: jest.fn(() => Promise.resolve({})), markInboxRead: jest.fn(() => Promise.resolve({})) }));
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
+jest.mock('../../features/events/eventsApi', () => ({ ...jest.requireActual('../../features/events/eventsApi'), listEvents: jest.fn(), getEvent: jest.fn(), getEventsReport: jest.fn() }));
 jest.mock('jspdf', () => ({ jsPDF: jest.fn() }));
 jest.mock('html2canvas', () => jest.fn());
 jest.mock('../../features/library/libraryService', () => ({ ...jest.requireActual('../../features/library/libraryService'), listBooks: jest.fn(), myLoans: jest.fn(), listLoans: jest.fn(), libraryReport: jest.fn(), findBorrowers: jest.fn() }));
@@ -859,4 +862,29 @@ test('parent–teacher meetings are readable: the parent booking, the teacher’
   fireEvent.click(screen.getByRole('tab', { name: 'Whole school' }));
   await screen.findByText('The last 90 days');
   expectReadable(staff.container, 'Meetings (whole school)');
+});
+
+test('school events are readable: registering, planning with people and money, the report', async () => {
+  const sports = { id: 'e1', title: 'Inter-house sports', type: 'event', startDate: '2030-03-10', endDate: '2030-03-10', startTime: '09:00', endTime: '12:00', location: 'Field', description: 'Houses compete.', status: 'published', audience: { everyone: true, roles: [], classIds: [] } };
+  eventsMock.listEvents.mockResolvedValue({ success: true, canManage: false, today: '2030-03-01', children: [{ id: 's1', name: 'Ada Obi', className: 'JSS 1A' }], events: [{ ...sports, plan: { registration: 'open', capacity: 40, registered: 12, closesOn: '2030-03-08', category: 'sports' }, mine: [{ id: 'r1', forStudentId: 's2', forStudentName: 'Tobi Obi' }] }] });
+  const viewer = render(<SchoolEventsPage />);
+  await screen.findByRole('button', { name: 'Register my child' });
+  expectReadable(viewer.container, 'School events (parent)');
+  viewer.unmount();
+
+  getClasses.mockResolvedValue({ classes: [{ id: 'c1', name: 'JSS 1A' }] });
+  eventsMock.listEvents.mockResolvedValue({ success: true, canManage: true, today: '2030-03-01', children: [], events: [{ ...sports, plan: { registration: 'open', capacity: 40, registered: 2, category: 'sports', onWebsite: true } }, { ...sports, id: 'e2', title: 'Old day', status: 'cancelled', plan: { registration: 'none', registered: 0 } }] });
+  eventsMock.getEvent.mockResolvedValue({ success: true, event: sports, plan: { eventId: 'e1', category: 'sports', registration: 'open', capacity: 40, closesOn: '2030-03-08', onWebsite: true, reportNotes: 'Good.' },
+    people: [{ id: 'p1', personName: 'Mrs Obi', personRole: 'parent', forStudentName: 'Ada Obi', attended: true }, { id: 'p2', personName: 'Mr Coach', personRole: 'teacher', forStudentName: '', attended: null }],
+    costs: [{ id: 'k1', kind: 'budget', label: 'Approved', amountKobo: 15000000, paidOn: '' }, { id: 'k2', kind: 'spend', label: 'Medals', amountKobo: 2500000, paidOn: '2030-03-02' }],
+    money: { budgetKobo: 15000000, spentKobo: 2500000, receivedKobo: 0, leftKobo: 12500000, netKobo: -2500000 }, attendance: { registered: 2, came: 1, absent: 0, unmarked: 1 }, media: [] });
+  eventsMock.getEventsReport.mockResolvedValue({ success: true, from: '2029-11-01', to: '2030-03-01', events: [{ id: 'e1', title: 'Inter-house sports', startDate: '2030-03-10', status: 'published', registered: 2, came: 1, budgetKobo: 15000000, spentKobo: 2500000, receivedKobo: 0 }], totals: { events: 1, registered: 2, came: 1, budgetKobo: 15000000, spentKobo: 2500000, receivedKobo: 0 } });
+  const manager = render(<SchoolEventsPage />);
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Plan and run' }))[0]);
+  await screen.findByText(/Mark everyone not marked/);
+  fireEvent.click(screen.getByRole('button', { name: '+ New event' }));
+  expectReadable(manager.container, 'School events (planning)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Report' }));
+  await screen.findByText(/1 events/);
+  expectReadable(manager.container, 'School events (report)');
 });
