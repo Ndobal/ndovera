@@ -40151,9 +40151,21 @@ app.get('/api/school/finance/simple/overview', authenticate, async (c) => {
     const expected = money(accounts.reduce((sum, account) => sum + account.totalPayable, 0))
     const collected = money(accounts.reduce((sum, account) => sum + account.paid, 0))
     const outstanding = money(accounts.reduce((sum, account) => sum + Math.max(account.balance, 0), 0))
-    const unbilled = studentsWithFees(grid, unbilledList).length
+    const withFees = new Set(studentsWithFees(grid, unbilledList).map(student => student.studentId))
+    const unbilled = withFees.size
     const noFees = unbilledList.length - unbilled
+    // Why each of them has no account, so one button can fix it: no class, or a class with no fees.
+    const withoutFees = unbilledList.filter(student => !withFees.has(student.studentId))
+    const classesWithoutFees = new Map<string, { classId: string, className: string, students: number }>()
+    for (const student of withoutFees) {
+      if (!student.classId) continue
+      const entry = classesWithoutFees.get(student.classId) || { classId: student.classId, className: student.className || 'Class', students: 0 }
+      entry.students += 1
+      classesWithoutFees.set(student.classId, entry)
+    }
+    const noFeesWhy = { noClass: withoutFees.filter(student => !student.classId).length, classes: [...classesWithoutFees.values()].sort((a, b) => a.className.localeCompare(b.className)) }
     return c.json({
+      noFeesWhy,
       success: true, period: context.period, term, configured: grid.configured, locked: grid.lock.locked, lock: grid.lock,
       hasDraft: Boolean(await getFeeDraft(context.db, context.tenantId, term.id)),
       cards: { expected, collected, outstanding, collectionRate: expected > 0 ? Math.round((collected / expected) * 1000) / 10 : 0 },
@@ -41345,6 +41357,73 @@ app.post('/api/school/finance/simple/family-discount', authenticate, async (c) =
     return c.json({ success: true, ...result })
   } catch (error) {
     return financeFailure(c, error, 'Could not apply the family discount.')
+  }
+})
+
+/**
+ * One press at a new term: last term's fees (the latest term that had fees) become this term's,
+ * published, and every student on the register gets an account at their class fees. The school
+ * can still edit them afterwards (changes to billed students ask first, as always).
+ */
+app.post('/api/school/finance/simple/carry-forward', authenticate, async (c) => {
+  try {
+    const context = await simpleFeeContext(c)
+    if (!context.canEditFees || !hasRequiredRole(context.role, FEE_ADMIN_ROLES)) return c.json({ success: false, message: 'Only the people who manage fees can do this.' }, 403)
+    const term = requireTerm(context.term)
+    if (term.upcoming) throw new FinanceError(`${term.name} has not started; set its fees in advance from the card below instead.`, 409)
+    if ((await getTermGrid(context.db, context.tenantId, term, context.classes)).configured) throw new FinanceError(`${term.name} already has fees. Use Set Up / Edit Fees to change them.`, 409)
+    const last = (await listFeeTerms(context.db, context.tenantId)).find(option => option.termId !== term.id && option.origin === 'fees')
+    if (!last) throw new FinanceError('There is no earlier term with fees to carry forward. Use Start New.', 404)
+    const sourceTerm: TermRef = { id: last.termId, name: last.termName, sessionId: last.sessionId, sessionName: last.sessionName }
+    const source = await getTermGrid(context.db, context.tenantId, sourceTerm, context.classes)
+    if (!source.configured) throw new FinanceError('The earlier term has no fees to carry forward.', 404)
+    const enrollments = await termEnrollments(context.db, context.tenantId, term.sessionId, context.actor.id)
+    await saveTermGrid(context.db, {
+      tenantId: context.tenantId, actor: context.actor, term, classes: context.classes,
+      input: { columns: source.columns, rows: source.rows.map(row => ({ classId: row.classId, amounts: row.amounts })), students: source.students.filter(student => enrollments.some(row => row.studentId === student.studentId)) },
+      feeMode: source.feeMode, allowPublished: true,
+    })
+    await discardFeeDraft(context.db, context.tenantId, term.id)
+    // Students already billed this term in the older Term Fees are never billed twice.
+    const legacy = await context.db.prepare(`SELECT DISTINCT student_id FROM fee_assessments WHERE tenant_id = ? AND term_id = ? AND assessment_kind = 'term'`).bind(context.tenantId, term.id).all().catch(() => ({ results: [] }))
+    const result = await lockTerm(context.db, { tenantId: context.tenantId, actor: context.actor, term, enrollments, legacyBilledStudentIds: new Set(((legacy.results || []) as Record<string, any>[]).map(row => String(row.student_id))) })
+    await addAudit(context.db, context.tenantId, { action: 'feesCarriedForward', data: { from: last.termId, to: term.id, by: context.actor.name } }).catch(() => null)
+    const without = await unbilledStudents(context.db, context.tenantId, term.id, enrollments)
+    return c.json({ success: true, ...result, from: `${last.sessionName} ${last.termName}`, noFees: without.map(student => student.studentName || student.studentId) })
+  } catch (error) {
+    return financeFailure(c, error, 'Could not carry the fees forward.')
+  }
+})
+
+/**
+ * Settle every class change at once: each student moves to their new class's fees (the
+ * difference is charged or credited), or keeps what they were billed when the new class has
+ * no fees yet. A few students per request (each is several queries); the page calls again
+ * while some are left.
+ */
+app.post('/api/school/finance/simple/class-moves', authenticate, async (c) => {
+  try {
+    const context = await simpleFeeContext(c)
+    if (!hasRequiredRole(context.role, FEE_ADMIN_ROLES)) return c.json({ success: false, message: 'forbidden' }, 403)
+    const term = requireTerm(context.term)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const decision = body.decision === 'keep' ? 'keep' : 'difference'
+    const enrollments = await termEnrollments(context.db, context.tenantId, term.sessionId, context.actor.id)
+    const moved = (await accountSummaries(context.db, context.tenantId, { termId: term.id, termStart: term.startDate }, enrollments)).filter(account => account.classMove && !account.left)
+    const round = moved.slice(0, 2)
+    const results: Array<{ studentId: string, studentName: string, decision: string, changes: number }> = []
+    for (const account of round) {
+      const enrollment = enrollments.find(item => item.studentId === account.studentId)
+      if (!enrollment || !account.classMove) continue
+      // eslint-disable-next-line no-await-in-loop
+      const done = await resolveClassMove(context.db, { tenantId: context.tenantId, actor: context.actor, term, student: enrollment, fromClassId: account.classMove.fromClassId, decision, note: 'Settled together from the fees dashboard' })
+        // eslint-disable-next-line no-await-in-loop
+        .catch(async () => resolveClassMove(context.db, { tenantId: context.tenantId, actor: context.actor, term, student: enrollment, fromClassId: account.classMove!.fromClassId, decision: 'keep', note: 'New class has no fees yet; kept what was billed' }))
+      results.push({ studentId: account.studentId, studentName: account.studentName, decision: done.decision, changes: done.changes })
+    }
+    return c.json({ success: true, settled: results.length, results, remaining: Math.max(0, moved.length - round.length) })
+  } catch (error) {
+    return financeFailure(c, error, 'Could not settle the class changes.')
   }
 })
 

@@ -858,3 +858,39 @@ test('a student who left owing last term (billed in the earlier fee system) is l
   assert.equal(paid.status, 200, JSON.stringify(paid.body))
   assert.equal(account((await call('bursar', 'GET', '/api/school/finance/simple/accounts?status=left')).body.accounts, 'chi').balance, 100000)
 })
+
+test('one press at a new term: last term’s fees carried forward and every account opened; the dashboard says why anyone has none', async () => {
+  const { call, db } = await setup()
+  await lastTerm(call)
+  const now = new Date().toISOString()
+  // Chi has no class; Dayo is in JSS 3, which has no fees.
+  db.db.exec(`INSERT INTO classes (id, tenantId, name, arm) VALUES ('jss3', 'school-a', 'JSS 3', '');
+    INSERT INTO users (id, email, name, role, tenantId, status) VALUES ('dayo', 'dayo@a', 'DAYO', 'student', 'school-a', 'active');
+    INSERT INTO session_enrollments (id, tenant_id, session_id, session_name, student_id, student_name, class_id, class_name, status, created_at, updated_at) VALUES
+      ('e5', 'school-a', 's26', '2026/2027', 'chi', 'CHI', '', '', 'active', '${now}', '${now}'),
+      ('e6', 'school-a', 's26', '2026/2027', 'dayo', 'DAYO', 'jss3', 'JSS 3', 'active', '${now}', '${now}')`)
+  assert.equal((await call('bursar', 'GET', '/api/school/finance/simple/overview')).body.configured, false, 'opening Fees changes nothing by itself')
+  const carried = await call('owner', 'POST', '/api/school/finance/simple/carry-forward', {})
+  assert.equal(carried.status, 200, JSON.stringify(carried.body))
+  assert.equal(carried.body.from, '2025/2026 Third Term')
+  const accounts = (await call('bursar', 'GET', '/api/school/finance/simple/accounts')).body.accounts
+  assert.equal(account(accounts, 'ada').termFee, 160000)
+  assert.equal(account(accounts, 'bola').termFee, 160000)
+  assert.equal((await call('owner', 'POST', '/api/school/finance/simple/carry-forward', {})).status, 409, 'only once')
+  assert.equal((await call('mum', 'POST', '/api/school/finance/simple/carry-forward', {})).status, 403)
+
+  const overview = (await call('owner', 'GET', '/api/school/finance/simple/overview')).body
+  assert.equal(overview.counts.noFees, 2)
+  assert.deepEqual(overview.noFeesWhy, { noClass: 1, classes: [{ classId: 'jss3', className: 'JSS 3', students: 1 }] })
+
+  // Two students move class; one press settles both at their new class fees.
+  db.db.exec(`UPDATE session_enrollments SET class_id = 'jss2', class_name = 'JSS 2' WHERE id IN ('e3', 'e4')`)
+  assert.equal((await call('owner', 'GET', '/api/school/finance/simple/overview')).body.counts.classMoves, 2)
+  let rounds = 0
+  let result
+  do { result = (await call('bursar', 'POST', '/api/school/finance/simple/class-moves', { decision: 'difference' })).body; rounds += 1 } while (result.remaining && rounds < 5)
+  assert.equal(result.success, true, JSON.stringify(result))
+  const after = (await call('bursar', 'GET', '/api/school/finance/simple/accounts')).body.accounts
+  assert.deepEqual([account(after, 'ada').classMove, account(after, 'ada').totalPayable], [null, 170000 + account(after, 'ada').outstanding])
+  assert.equal((await call('owner', 'GET', '/api/school/finance/simple/overview')).body.counts.classMoves, 0)
+})

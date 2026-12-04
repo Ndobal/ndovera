@@ -6,7 +6,7 @@ import FeeSetup from './FeeSetup';
 import { ExcursionsCard, FeeGroupsCard, NewStudentsCard } from './ExtraFees';
 import StudentAccounts, { RecordPaymentDialog, StatusChip } from './StudentAccounts';
 import {
-  ACCOUNT_STATUS, EDIT_MODES, billNewStudents, getFeeReports, getFeeSettings, getFeesOverview, getReceipts, listTermPayments, naira, saveFeeSettings,
+  ACCOUNT_STATUS, EDIT_MODES, billNewStudents, carryForwardFees, settleAllClassMoves, getFeeReports, getFeeSettings, getFeesOverview, getReceipts, listTermPayments, naira, saveFeeSettings,
 } from './simpleFeesApi';
 import { getFinanceContext } from '../financeApi';
 
@@ -23,12 +23,95 @@ const TH = 'p-2 text-left text-xs font-bold uppercase text-[#800020]';
 // Search and filter bars stay in view while a long list scrolls (below the Finance tab bar).
 const STICKY_BAR = 'sticky top-14 z-30 shadow-md dark:bg-slate-900';
 
+/** The school's settings page for this role (where classes are filled). */
+const settingsPath = tab => {
+  const role = (typeof window !== 'undefined' ? window.location.pathname.split('/')[2] : '') || 'owner';
+  return `/roles/${['owner', 'hos'].includes(role) ? role : 'owner'}/settings?tab=${encodeURIComponent(tab)}`;
+};
+
+/** One press: last term's fees become this term's and every student's account opens. */
+export function CarryForwardButton({ from, onChanged }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function carry() {
+    setBusy(true); setError('');
+    try {
+      const result = await carryForwardFees();
+      onChanged(`${result.from} fees are now this term's. ${result.students ?? 0} account(s) opened.${result.noFees?.length ? ` No fees for: ${result.noFees.slice(0, 8).join(', ')}${result.noFees.length > 8 ? '…' : ''}.` : ''} Change any fee with Set Up / Edit Fees.`);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  return (
+    <span className="inline-flex flex-col gap-1">
+      <button type="button" className={`${PRIMARY} text-base`} disabled={busy} onClick={carry}>{busy ? 'Opening accounts…' : `Same as ${from.sessionName} ${from.termName}: open every account now`} <span className="ml-1 rounded-full bg-white/20 px-2 text-xs">One press</span></button>
+      {error ? <span role="alert" className="text-sm font-semibold text-rose-800">{error}</span> : null}
+    </span>
+  );
+}
+
+/** Students with no fee account, by reason, each with the one thing that fixes it. */
+export function NoFeesCard({ overview, go, onSetup }) {
+  const why = overview.noFeesWhy || { noClass: 0, classes: [] };
+  const inClasses = why.classes.reduce((sum, item) => sum + item.students, 0);
+  return (
+    <section className="space-y-3 rounded-3xl border-2 border-amber-300 bg-amber-50 p-4 text-amber-950" aria-label="Students without a fee account">
+      <p className="font-bold">{overview.counts.noFees} student{overview.counts.noFees === 1 ? ' has' : 's have'} no fee account yet. Accounts open by themselves the moment a student is in a class that has fees.</p>
+      {inClasses > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-white/70 p-3">
+          <p className="flex-1 text-sm"><b>{inClasses}</b> {inClasses === 1 ? 'is' : 'are'} in {why.classes.length === 1 ? 'a class' : 'classes'} with no fees for {overview.term?.name}: <b>{why.classes.map(item => `${item.className} (${item.students})`).join(', ')}</b>.</p>
+          {overview.canEditFees ? <button type="button" className={PRIMARY} onClick={() => onSetup(null)}>Set fees for {why.classes.length === 1 ? why.classes[0].className : 'these classes'}</button> : <span className="text-sm">Ask the Owner, Head of School or Accountant to set them.</span>}
+        </div>
+      )}
+      {why.noClass > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-white/70 p-3">
+          <p className="flex-1 text-sm"><b>{why.noClass}</b> {why.noClass === 1 ? 'is' : 'are'} not in any class, so there are no class fees to bill.</p>
+          <a className={PRIMARY} href={settingsPath('Class Register')}>Put them in classes</a>
+        </div>
+      )}
+      {!inClasses && !why.noClass && (
+        <p className="text-sm">Nothing is set for them: their own fees are all zero.</p>
+      )}
+      <button type="button" className={SECONDARY} onClick={() => go('students', { status: 'not_billed' })}>See who</button>
+    </section>
+  );
+}
+
+/** Students who changed class: one press moves them all to their new class's fees. */
+export function ClassMovesCard({ count, go, onChanged }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function settle(decision) {
+    setBusy(true); setError('');
+    try {
+      let settled = 0;
+      for (let round = 0; round < 100; round += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const result = await settleAllClassMoves(decision);
+        settled += result.settled || 0;
+        if (!result.remaining || !result.settled) break;
+      }
+      onChanged(decision === 'keep' ? `${settled} student(s) keep the fees they were billed.` : `${settled} student(s) moved to their new class's fees; the difference was charged or credited.`);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  return (
+    <section className="space-y-2 rounded-3xl border-2 border-sky-300 bg-sky-50 p-4 text-sky-950" aria-label="Students who changed class">
+      <p className="font-bold">{count} student(s) changed class this term.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={PRIMARY} disabled={busy} onClick={() => settle('difference')}>{busy ? 'Working…' : 'Charge their new class fees'}</button>
+        <button type="button" className={SECONDARY} disabled={busy} onClick={() => settle('keep')}>Keep what they were billed</button>
+        <button type="button" className={SECONDARY} disabled={busy} onClick={() => go('students')}>Decide one by one</button>
+      </div>
+      {error ? <p role="alert" className="text-sm font-semibold text-rose-800">{error}</p> : null}
+    </section>
+  );
+}
+
 function Dashboard({ overview, go, onSetup, onPay, onChanged }) {
   if (overview.noTerm) {
     return <section className={CARD}><p className="font-bold text-[#191970] dark:text-white">No term is open. Open a session and term in Academic Sessions, then set up its fees here.</p></section>;
   }
   if (!overview.configured) {
     const last = overview.reuse?.[0];
+    const carry = overview.term?.upcoming ? null : overview.reuse?.find(option => option.origin === 'fees');
     return (
       <section className="space-y-4 rounded-3xl border-2 border-[#1a5c38] bg-[#e8f5ee] p-6 text-[#191970]">
         <div>
@@ -38,7 +121,8 @@ function Dashboard({ overview, go, onSetup, onPay, onChanged }) {
         {overview.canEditFees ? (
           <div className="flex flex-wrap gap-3">
             {overview.hasDraft && <button type="button" className={`${PRIMARY} text-base`} onClick={() => onSetup(null)}>Continue your draft</button>}
-            {last &&<button type="button" className={`${PRIMARY} text-base`} onClick={() => onSetup({ type: 'reuse', termId: last.termId })}>Reuse {last.sessionName} {last.termName} Fees <span className="ml-1 rounded-full bg-white/20 px-2 text-xs">Recommended</span></button>}
+            {carry && !overview.hasDraft && <CarryForwardButton from={carry} onChanged={onChanged} />}
+            {last &&<button type="button" className={carry && !overview.hasDraft ? SECONDARY : `${PRIMARY} text-base`} onClick={() => onSetup({ type: 'reuse', termId: last.termId })}>{carry && !overview.hasDraft ? `Reuse ${last.sessionName} ${last.termName} and change some first` : <>Reuse {last.sessionName} {last.termName} Fees <span className="ml-1 rounded-full bg-white/20 px-2 text-xs">Recommended</span></>}</button>}
             <button type="button" className={SECONDARY} onClick={() => onSetup({ type: 'new' })}>Start New</button>
             <button type="button" className={SECONDARY} onClick={() => onSetup({ type: 'template' })}>Use Saved Template</button>
             {overview.reuse?.slice(1, 4).map(option => <button key={option.termId} type="button" className={SECONDARY} onClick={() => onSetup({ type: 'reuse', termId: option.termId })}>Reuse {option.sessionName} {option.termName}</button>)}
@@ -72,21 +156,21 @@ function Dashboard({ overview, go, onSetup, onPay, onChanged }) {
         <p role="status" className="rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-[#1a5c38]">{overview.counts.autoBilled} new student{overview.counts.autoBilled === 1 ? '' : 's'} joined since the fees were published; their fee account{overview.counts.autoBilled === 1 ? ' was' : 's were'} created automatically at their fees.</p>
       )}
       {overview.locked && overview.counts.noFees > 0 && (
-        <section className="flex flex-wrap items-center gap-3 rounded-3xl border-2 border-amber-300 bg-amber-50 p-4 text-amber-950">
-          <p className="flex-1 font-bold">{overview.counts.noFees} student{overview.counts.noFees === 1 ? ' has' : 's have'} no fees entered (no class, or nothing set for them), so no fee account yet. Once they have fees, their account is created automatically.</p>
-          <button type="button" className={SECONDARY} onClick={() => go('students', { status: 'not_billed' })}>See who</button>
-        </section>
+        <NoFeesCard overview={overview} go={go} onSetup={onSetup} />
       )}
       {overview.counts.unbilled > 0 && (
         <section className="flex flex-wrap items-center gap-3 rounded-3xl border-2 border-sky-300 bg-sky-50 p-4 text-sky-950">
-          <p className="flex-1 font-bold">{overview.counts.unbilled} student(s) joined after the fees were published and have no fee account yet. Their accounts are created when the Owner, Head of School or Accountant opens Fees.</p>
+          <p className="flex-1 font-bold">{overview.counts.unbilled} student(s) joined after the fees were published and have no fee account yet.</p>
           <button type="button" className={PRIMARY} onClick={async () => { const result = await billNewStudents([]); onChanged(`${result.students} account(s) created at their class fees.${result.noFees?.length ? ` No fees set for: ${result.noFees.join(', ')}.` : ''}`); }}>Create their accounts</button>
           <button type="button" className={SECONDARY} onClick={() => go('students', { status: 'not_billed' })}>Review first</button>
         </section>
       )}
-      {overview.counts.classMoves > 0 && (
+      {overview.counts.classMoves > 0 && overview.canEditFees && (
+        <ClassMovesCard count={overview.counts.classMoves} go={go} onChanged={onChanged} />
+      )}
+      {overview.counts.classMoves > 0 && !overview.canEditFees && (
         <section className="flex flex-wrap items-center gap-3 rounded-3xl border-2 border-sky-300 bg-sky-50 p-4 text-sky-950">
-          <p className="flex-1 font-bold">{overview.counts.classMoves} student(s) changed class this term. Decide whether their fees change.</p>
+          <p className="flex-1 font-bold">{overview.counts.classMoves} student(s) changed class this term. The Owner, Head of School or Accountant decides whether their fees change.</p>
           <button type="button" className={SECONDARY} onClick={() => go('students')}>Open Student Accounts</button>
         </section>
       )}

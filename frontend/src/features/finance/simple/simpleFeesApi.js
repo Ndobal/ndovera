@@ -46,6 +46,10 @@ export const applyFamilyDiscount = payload => request('/api/school/finance/simpl
 export const getFeeReminder = studentId => request(`/api/school/finance/simple/accounts/${id(studentId)}/reminder`);
 /** Email reminders to the parents of these students ({ studentIds, text? }), or record that WhatsApp was opened. */
 export const sendFeeReminders = payload => request('/api/school/finance/simple/reminders', { method: 'POST', body: payload });
+/** Last term's fees become this term's, published, and every account opens. */
+export const carryForwardFees = () => request('/api/school/finance/simple/carry-forward', { method: 'POST', body: {} });
+/** Settle every class change together, a few per call; call again while `remaining` > 0. */
+export const settleAllClassMoves = decision => request('/api/school/finance/simple/class-moves', { method: 'POST', body: { decision } });
 export const settleClassMove = (studentId, decision, note) => request(`/api/school/finance/simple/accounts/${id(studentId)}/class-move`, { method: 'POST', body: { decision, note } });
 export const billNewStudents = studentIds => request('/api/school/finance/simple/bill-new', { method: 'POST', body: { studentIds } });
 export const getNewStudentFees = () => request('/api/school/finance/simple/new-students');
