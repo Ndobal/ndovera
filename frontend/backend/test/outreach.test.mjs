@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sign } from '@tsndr/cloudflare-worker-jwt'
 import { D1Shim, createLegacySchema } from './d1-shim.mjs'
-import { contactLinks, crawlSource, ensureProspectTables, extractEmails, gatherTick, normalizeSettings, robotsAllows, sendNow, sendTick, stopProspect, unsubscribeToken, weekKey } from './build/prospects.mjs'
+import { MailboxError, SEND_ROUND, contactLinks, crawlSource, ensureProspectTables, extractEmails, gatherTick, normalizeSettings, retryFailed, robotsAllows, sendNow, sendTick, stopProspect, unsubscribeToken, weekKey } from './build/prospects.mjs'
 
 // School outreach: addresses gathered once a week from public school pages, never twice;
 // emails on day 1, day 15, then every two months, stopping on opt-out, reply or joining.
@@ -74,6 +74,8 @@ test('emails go on day 1, day 15, then every two months; never past the cap, the
   add('p4', 'info@another.edu.gh', 'GH')
   // p3's school already uses Ndovera.
   db.db.prepare(`INSERT INTO users (id, email, name, role, tenantId, status) VALUES ('o1', 'owner@joined.edu.ng', 'Owner', 'owner', 't1', 'active')`).run()
+  db.db.exec(`CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, owner_email TEXT)`)
+  db.db.prepare(`INSERT OR REPLACE INTO tenants (id, owner_email) VALUES ('t1', 'owner@joined.edu.ng')`).run()
   const mail = []
   const deps = when => ({ db, send: async (to, subject, html) => { mail.push({ to, subject, html }); return true }, secret: 's3cret', baseUrl: 'https://ndovera.com', at: new Date(when) })
   let settings = normalizeSettings({ sending: true, dailyCap: 1 })
@@ -115,22 +117,89 @@ test('emails go on day 1, day 15, then every two months; never past the cap, the
   assert.equal(db.db.prepare(`SELECT status FROM prospect_schools WHERE email = 'info@kingsacademy.edu.ng'`).get().status, 'opted_out')
 })
 
-test('Ami can send immediately to all due schools, up to 100 and within daily/country limits', async () => {
+test('Ami sends now in small rounds until every due school is done, within the daily cap', async () => {
   const db = new D1Shim()
   createLegacySchema(db)
   await ensureProspectTables(db)
   const at = new Date('2026-11-02T08:00:00.000Z')
-  for (let index = 0; index < 101; index += 1) {
-    const email = `contact${index}@manualschool.ng`
+  for (let index = 0; index < 21; index += 1) {
     await db.prepare(`INSERT INTO prospect_schools (id, email, domain, school_name, country, source_url, found_at, status, step, next_due_at, updated_at) VALUES (?, ?, ?, ?, 'NG', 'manual', ?, 'new', 0, ?, ?)`)
-      .bind(`p${index}`, email, 'manualschool.ng', 'Manual School', at.toISOString(), at.toISOString(), at.toISOString()).run()
+      .bind(`p${index}`, `contact${index}@manualschool${index}.ng`, `manualschool${index}.ng`, 'Manual School', at.toISOString(), at.toISOString(), at.toISOString()).run()
   }
   const recipients = []
-  const result = await sendNow({ db, send: async to => { recipients.push(to); return true }, secret: 'test-secret', baseUrl: 'https://ndovera.com', at }, normalizeSettings({ sending: false, dailyCap: 200, noAutoSend: ['ZA'] }))
-  assert.deepEqual(result, { sent: 100, failed: 0, skipped: 0, limited: true })
-  assert.equal(recipients.length, 100)
-  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM prospect_messages WHERE result = 'sent'`).get().n, 100)
-  assert.equal(db.db.prepare(`SELECT sent_count FROM prospect_message_totals WHERE id = 1`).get().sent_count, 100)
+  const deps = { db, send: async to => { recipients.push(to); return true }, secret: 'test-secret', baseUrl: 'https://ndovera.com', at }
+  const settings = normalizeSettings({ sending: false, dailyCap: 200, noAutoSend: ['ZA'] })
+  const first = await sendNow(deps, settings)
+  assert.equal(first.sent, SEND_ROUND)
+  assert.equal(first.remaining, 21 - SEND_ROUND)
+  let rounds = 1
+  let last = first
+  while (last.remaining > 0 && rounds < 10) { last = await sendNow(deps, settings); rounds += 1 }
+  assert.equal(recipients.length, 21)
+  assert.equal(new Set(recipients).size, 21, 'nobody is emailed twice')
+  assert.equal(rounds, Math.ceil(21 / SEND_ROUND))
+  assert.equal((await sendNow(deps, settings)).reason, 'no eligible schools were due')
+  assert.equal(db.db.prepare(`SELECT sent_count FROM prospect_message_totals WHERE id = 1`).get().sent_count, 21)
+
+  // The daily cap holds across rounds.
+  const capped = new D1Shim()
+  createLegacySchema(capped)
+  await ensureProspectTables(capped)
+  for (let index = 0; index < 5; index += 1) {
+    await capped.prepare(`INSERT INTO prospect_schools (id, email, domain, country, source_url, found_at, status, step, next_due_at, updated_at) VALUES (?, ?, ?, 'NG', 'manual', ?, 'new', 0, ?, ?)`)
+      .bind(`c${index}`, `a${index}@cap${index}.ng`, `cap${index}.ng`, at.toISOString(), at.toISOString(), at.toISOString()).run()
+  }
+  const few = await sendNow({ ...deps, db: capped }, normalizeSettings({ dailyCap: 3 }))
+  assert.equal(few.sent, 3)
+  assert.equal(few.remaining, 0)
+  assert.match(few.reason, /limit of 3/)
+})
+
+test('a mailbox failure stops the round and holds nothing against the schools; an address failure is recorded with its reason', async () => {
+  const db = new D1Shim()
+  createLegacySchema(db)
+  await ensureProspectTables(db)
+  const at = new Date('2026-11-02T08:00:00.000Z')
+  for (const [id, email] of [['a', 'office@alpha.ng'], ['b', 'office@beta.ng'], ['c', 'office@gamma.ng']]) {
+    await db.prepare(`INSERT INTO prospect_schools (id, email, domain, country, source_url, found_at, status, step, next_due_at, updated_at) VALUES (?, ?, ?, 'NG', 'manual', ?, 'new', 0, ?, ?)`)
+      .bind(id, email, email.split('@')[1], at.toISOString(), at.toISOString(), at.toISOString()).run()
+  }
+  const settings = normalizeSettings({ dailyCap: 50 })
+  const broken = await sendNow({ db, send: async () => { throw new MailboxError('Zoho sign-in failed — invalid_code') }, secret: 's', baseUrl: 'https://ndovera.com', at }, settings)
+  assert.equal(broken.stopped, true)
+  assert.match(broken.reason, /invalid_code/)
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM prospect_messages`).get().n, 0)
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM prospect_schools WHERE status = 'new' AND step = 0`).get().n, 3)
+
+  const result = await sendNow({ db, send: async to => (to === 'office@beta.ng' ? { ok: false, error: 'Zoho refused this address (400) — invalid recipient' } : true), secret: 's', baseUrl: 'https://ndovera.com', at }, settings)
+  assert.equal(result.sent, 2)
+  assert.equal(result.failed, 1)
+  assert.deepEqual(result.errors, [{ email: 'office@beta.ng', error: 'Zoho refused this address (400) — invalid recipient' }])
+  assert.equal(db.db.prepare(`SELECT error FROM prospect_messages WHERE result = 'failed'`).get().error, 'Zoho refused this address (400) — invalid recipient')
+
+  // Addresses marked failing get another try.
+  db.db.prepare(`UPDATE prospect_schools SET status = 'bounced' WHERE id = 'b'`).run()
+  assert.equal(await retryFailed(db, at), 1)
+  assert.equal(db.db.prepare(`SELECT status FROM prospect_schools WHERE id = 'b'`).get().status, 'new')
+})
+
+test('schools already on Ndovera are not emailed: their address is a user, or an owner signed up from their domain', async () => {
+  const db = new D1Shim()
+  createLegacySchema(db)
+  await ensureProspectTables(db)
+  db.db.exec(`CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, owner_email TEXT)`)
+  db.db.prepare(`INSERT INTO tenants (id, owner_email) VALUES ('t1', 'Owner@Joined.ng')`).run()
+  db.db.prepare(`INSERT INTO users (id, email, name, role, tenantId) VALUES ('u1', 'head@member.ng', 'Head', 'hos', 't2')`).run()
+  const at = new Date('2026-11-02T08:00:00.000Z')
+  for (const [id, email] of [['j', 'info@joined.ng'], ['m', 'head@member.ng'], ['n', 'info@newschool.ng']]) {
+    await db.prepare(`INSERT INTO prospect_schools (id, email, domain, country, source_url, found_at, status, step, next_due_at, updated_at) VALUES (?, ?, ?, 'NG', 'manual', ?, 'new', 0, ?, ?)`)
+      .bind(id, email, email.split('@')[1], at.toISOString(), at.toISOString(), at.toISOString()).run()
+  }
+  const recipients = []
+  const result = await sendNow({ db, send: async to => { recipients.push(to); return true }, secret: 's', baseUrl: 'https://ndovera.com', at }, normalizeSettings({ dailyCap: 50 }))
+  assert.deepEqual(recipients, ['info@newschool.ng'])
+  assert.equal(result.skipped, 2)
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM prospect_schools WHERE status = 'converted'`).get().n, 2)
 })
 
 test('message totals backfill existing history once and track later results', async () => {
@@ -143,7 +212,7 @@ test('message totals backfill existing history once and track later results', as
   await ensureProspectTables(db)
   totals = db.db.prepare(`SELECT sent_count, failed_count FROM prospect_message_totals WHERE id = 1`).get()
   assert.deepEqual([totals.sent_count, totals.failed_count], [1, 1])
-  await db.prepare(`INSERT INTO prospect_messages VALUES ('new-sent', 'p3', 0, 'Intro', '2026-11-01', 'sent')`).run()
+  await db.prepare(`INSERT INTO prospect_messages (id, prospect_id, step, subject, sent_at, result) VALUES ('new-sent', 'p3', 0, 'Intro', '2026-11-01', 'sent')`).run()
   totals = db.db.prepare(`SELECT sent_count, failed_count FROM prospect_message_totals WHERE id = 1`).get()
   assert.deepEqual([totals.sent_count, totals.failed_count], [2, 1])
 })
@@ -201,10 +270,9 @@ test('Ami manages outreach; the unsubscribe link works only with its own token',
       ZOHO_MAIL_CLIENT_ID: 'client', ZOHO_MAIL_CLIENT_SECRET: 'secret', ZOHO_MAIL_REFRESH_TOKEN: 'refresh',
     })
     assert.equal(sentNow.status, 200, sentNow.text)
-    const events = sentNow.text.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5).trim()))
-    assert.equal(events.at(-1).type, 'complete')
-    assert.equal(events.at(-1).sent, 1)
-    assert.equal(events.find(event => event.type === 'progress').processed, 1)
+    const round = JSON.parse(sentNow.text)
+    assert.equal(round.sent, 1)
+    assert.equal(round.remaining, 0)
     assert.equal(zohoMessages.length, 1)
     assert.equal(zohoMessages[0].toAddress, 'second@manualschool.ng')
     const vault = JSON.parse((await call('ami', 'GET', '/api/ami/outreach/vault')).text)

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BanknotesIcon, BuildingOffice2Icon, ExclamationTriangleIcon, UserGroupIcon } from '@heroicons/react/24/outline';
-import { getAmiTenants, getPlatformFinance } from '../tenants/services/tenantApi';
+import { getAmiTenants, getInvoicePaymentClaims, getPlatformFinance } from '../tenants/services/tenantApi';
 import SchoolAccessPanel from '../tenants/components/SchoolAccessPanel';
 import { AmiPage, MoneyChart, Panel, Pill, SchoolMark, SECONDARY, StatCard, TermFeePill, naira, shortDate } from './AmiUi';
 
@@ -11,14 +11,17 @@ export default function AmiOverview() {
   const [tenants, setTenants] = useState(null);
   const [summary, setSummary] = useState(null);
   const [finance, setFinance] = useState(null);
+  const [claims, setClaims] = useState([]);
   const [error, setError] = useState('');
 
   useEffect(() => {
     getAmiTenants().then(result => { setTenants(result.tenants || []); setSummary(result.summary || null); }).catch(err => setError(err.message || 'Could not load schools.'));
     getPlatformFinance().then(setFinance).catch(() => setFinance(null));
+    Promise.resolve().then(() => getInvoicePaymentClaims()).then(result => setClaims(result?.claims || [])).catch(() => setClaims([]));
   }, []);
 
-  const students = (tenants || []).reduce((sum, tenant) => sum + Number(tenant.studentCount || 0), 0);
+  const students = summary?.people ? summary.people.students : (tenants || []).reduce((sum, tenant) => sum + Number(tenant.studentCount || 0), 0);
+  const people = summary?.people || null;
   const unpaid = (tenants || []).filter(tenant => tenant.status === 'active' && tenant.currentTermFee && !['paid', 'free', 'unknown'].includes(tenant.currentTermFee.status));
   const waiting = (tenants || []).filter(tenant => tenant.approvalStatus !== 'approved' || tenant.paymentStatus !== 'paid');
   const recent = [...(tenants || [])].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 6);
@@ -29,10 +32,19 @@ export default function AmiOverview() {
       {error ? <p role="alert" className="rounded-lg bg-rose-100 px-4 py-3 text-sm font-semibold text-rose-800">{error}. If your session expired, sign out and back in.</p> : null}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard icon={BuildingOffice2Icon} tone="navy" label="Schools" value={summary?.totalTenants ?? '—'} hint={`${summary?.activeTenants ?? 0} active`} />
-        <StatCard icon={UserGroupIcon} tone="green" label="Students" value={tenants ? students.toLocaleString() : '—'} hint="on Ndovera" />
+        <StatCard icon={UserGroupIcon} tone="green" label="Students" value={tenants ? students.toLocaleString() : '—'} hint={people ? `${people.staff.toLocaleString()} staff (${people.teachers.toLocaleString()} teachers) · ${people.parents.toLocaleString()} parents` : 'on Ndovera'} />
         <StatCard icon={BanknotesIcon} tone="gold" label="Ndovera has collected" value={finance ? naira(kpis.collectedAllTime) : '—'} hint={finance ? `${naira(kpis.collectedThisYear)} this year · ${naira(kpis.collectedThisMonth)} this month` : ''} />
         <StatCard icon={ExclamationTriangleIcon} tone="maroon" label="Schools owe Ndovera" value={finance ? naira(kpis.owedTotal ?? kpis.outstanding) : '—'} hint={finance ? `${naira(kpis.outstanding)} invoiced · ${unpaid.length} school${unpaid.length === 1 ? '' : 's'} unpaid this term` : ''} />
       </div>
+
+      {claims.length ? (
+        <Link to="/roles/ami/finance#payments-to-confirm" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-300/60 dark:bg-amber-950/40 dark:text-amber-50">
+          <span>{claims.length} payment{claims.length === 1 ? '' : 's'} schools say they made — confirm once the money is in the account</span>
+          <span className="underline">Open on Finance →</span>
+        </Link>
+      ) : (
+        <Link to="/roles/ami/finance#payments-to-confirm" className="block text-sm font-bold text-[#191970] underline dark:text-indigo-200">Payments to confirm (none waiting) →</Link>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Panel title="Money in and out · last 12 months" className="lg:col-span-2" actions={<Link to="/roles/ami/finance" className="text-xs font-bold text-[#191970] underline dark:text-indigo-200">Open Finance</Link>}>

@@ -6,7 +6,7 @@ import { GrowthError, analytics as growthAnalytics, approveKnowledge, closeConve
 import { CHAT_BUTTON_HTML, renderGrowthChatPage, type ChatPageHost } from './growthChatPage'
 import { CalendarError, approveAndPublish as approveTermsCalendar, getCalendar as getTermsCalendar, getVersion as getTermsCalendarVersion, returnDraft as returnTermsCalendar, saveDraft as saveTermsCalendarDraft, sendDueReminders as sendTermsCalendarReminders, submitDraft as submitTermsCalendar } from './termsCalendar'
 import { CompetitionError, entriesCsv, listCompetitions as listLinkCompetitions, listEntries as listLinkCompetitionEntries, makeLink as makeCompetitionLink, publicCompetition, saveCompetition as saveLinkCompetition, setCompetitionStatus as setLinkCompetitionStatus, submitEntry as submitCompetitionEntry, turnOffLink as turnOffCompetitionLink } from './competitionLinks'
-import { AFRICAN_COUNTRIES, DEFAULT_SETTINGS as DEFAULT_OUTREACH_SETTINGS, ensureProspectTables, gatherTick, inGatherWindow, inSendWindow, normalizeEmail as normalizeProspectEmail, normalizeSettings as normalizeOutreachSettings, sendNow as sendProspectsNow, sendTick as sendOutreachTick, stopProspect, unsubscribeToken, weekKey as outreachWeekKey } from './prospects'
+import { AFRICAN_COUNTRIES, DEFAULT_SETTINGS as DEFAULT_OUTREACH_SETTINGS, ensureProspectTables, gatherTick, inGatherWindow, inSendWindow, normalizeEmail as normalizeProspectEmail, normalizeSettings as normalizeOutreachSettings, sendNow as sendProspectsNow, sendTick as sendOutreachTick, stopProspect, MailboxError as OutreachMailboxError, retryFailed as retryFailedProspects, renderOutreachEmail, unsubscribeToken, weekKey as outreachWeekKey } from './prospects'
 import { backfillMaterialSessions, currentMaterialContext, isCurrentMaterial, materialArchivePlacements, provisionalSessionId, provisionalSessionName, studentCanAccessArchivedMaterial } from './materialSessions'
 import { ensureMaterialsTable, mapMaterialRow, getCurrentMaterialCounts } from './db'
 import {
@@ -477,6 +477,7 @@ import type { ChargeInput } from './aiPay'
 import { INVOICE_PAY_DAYS, billLines, documentNumber, invoiceEmail, paymentReceiptEmail, paymentReceiptText, receiptEmail } from './platformBills'
 import type { BillLine, BillView } from './platformBills'
 import { SIGNATURE_ADMINS, SignatureError, getSignatures, removeSignature, resultSignatures, saveSignature } from './staffSignatures'
+import { peopleCountsFor, totalsOf as peopleTotalsOf } from './peopleCounts'
 import { CANTEEN_MANAGERS, CanteenError, allowanceAccounts, canteenReport, expiringStock, getAllowance, listBatches, listProducts, listSales, receiveStock, recordSale, recordSettlement, saveProduct, setAllowance, voidSale, writeOff } from './canteen'
 import { EventError, addCost, addPeople, attendanceOf, eventsReport, getPlan, listCosts, listPeople, markAttendance, moneyOf, myRegistrations, plansFor, removeCost, savePlan, withdrawPerson } from './eventPlans'
 import { MEETING_LEADERS, MODE_LABELS, MeetingError, addSlots, listMeetings, listTeacherSlots, meetingReport, openSlotsFor, recordMeeting, removeSlot, requestMeeting, respondToMeeting, setFollowUpDone, takeTodaysReminders, whenLabel, type Viewer } from './meetings'
@@ -7082,14 +7083,44 @@ async function outreachSettings(db: D1Database) {
   return normalizeOutreachSettings(await getSettings(db, OUTREACH_SETTINGS_KEY).catch(() => null) || DEFAULT_OUTREACH_SETTINGS)
 }
 
+/**
+ * Outreach mail through Zoho, one address at a time. A refused address is that school's failure;
+ * a sign-in, account, rate or server failure is the mailbox's (MailboxError) and stops the run
+ * without marking anyone failed. Zoho's own words are kept so Ami can see why.
+ */
 function outreachSend(env: Bindings) {
-  if (!env.ZOHO_MAIL_ACCOUNT_ID || !env.ZOHO_MAIL_FROM_ADDRESS) return null
-  let tokenPromise: Promise<string> | null = null
+  const accountId = String(env.ZOHO_MAIL_ACCOUNT_ID || '').trim()
+  const fromAddress = String(env.ZOHO_MAIL_FROM_ADDRESS || '').trim()
+  if (!accountId || !fromAddress) return null
+  let token = ''
   return async (to: string, subject: string, html: string) => {
-    tokenPromise ||= getZohoAccessToken(env)
-    const sent = await sendZohoEmail(env, { to: [to], subject, html }, await tokenPromise)
-    return sent.sent.length > 0
+    if (!token) {
+      try { token = await getZohoAccessToken(env) }
+      catch (error) { throw new OutreachMailboxError(`Zoho sign-in failed — ${error instanceof Error ? error.message.slice(0, 200) : 'no token'}`) }
+    }
+    let response: Response
+    try {
+      response = await fetch(`https://mail.zoho.com/api/accounts/${encodeURIComponent(accountId)}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Zoho-oauthtoken ${token}` },
+        body: JSON.stringify({ fromAddress, toAddress: to, subject, content: html, mailFormat: 'html', encoding: 'UTF-8' }),
+      })
+    } catch (error) {
+      throw new OutreachMailboxError(`Zoho could not be reached — ${error instanceof Error ? error.message.slice(0, 150) : 'network error'}`)
+    }
+    if (response.ok) return { ok: true }
+    const text = (await response.text().catch(() => '')).slice(0, 400)
+    let detail = text
+    try { const data = JSON.parse(text); detail = String(data?.data?.moreInfo || data?.status?.description || data?.data?.errorCode || text) } catch { /* plain text */ }
+    const mailbox = response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500
+      || /oauth|token|account|not ?authori|permission|limit|exceed|blocked|suspend|from ?address/i.test(detail)
+    if (mailbox) throw new OutreachMailboxError(`Zoho refused (${response.status}) — ${detail.slice(0, 200)}`)
+    return { ok: false, error: `Zoho refused this address (${response.status}) — ${detail.slice(0, 200)}` }
   }
+}
+
+function zohoReady(env: Bindings) {
+  return [env.ZOHO_MAIL_ACCOUNT_ID, env.ZOHO_MAIL_FROM_ADDRESS, env.ZOHO_MAIL_CLIENT_ID, env.ZOHO_MAIL_CLIENT_SECRET, env.ZOHO_MAIL_REFRESH_TOKEN].every(value => String(value || '').trim())
 }
 
 app.get('/api/ami/outreach', authenticate, async (c) => {
@@ -7132,7 +7163,7 @@ app.get('/api/ami/outreach/vault', authenticate, async (c) => {
   await ensureProspectTables(db)
   const [totals, messages] = await db.batch([
     db.prepare(`SELECT sent_count, failed_count FROM prospect_message_totals WHERE id = 1`),
-    db.prepare(`SELECT m.id, m.subject, m.sent_at, m.result, p.email, p.school_name FROM prospect_messages m LEFT JOIN prospect_schools p ON p.id = m.prospect_id ORDER BY m.sent_at DESC LIMIT 100`),
+    db.prepare(`SELECT m.id, m.subject, m.sent_at, m.result, m.error, p.email, p.school_name FROM prospect_messages m LEFT JOIN prospect_schools p ON p.id = m.prospect_id ORDER BY m.sent_at DESC LIMIT 100`),
   ])
   return c.json({
     success: true,
@@ -7149,48 +7180,55 @@ app.put('/api/ami/outreach/settings', authenticate, async (c) => {
   return c.json({ success: true, settings })
 })
 
+/**
+ * Send now, one small round per request (Workers Free allows 50 mail calls and 50 queries per
+ * request): the page calls again while `remaining` > 0 and shows the running totals.
+ */
 app.post('/api/ami/outreach/send-now', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
   const env = c.env
-  if (![env.ZOHO_MAIL_ACCOUNT_ID, env.ZOHO_MAIL_FROM_ADDRESS, env.ZOHO_MAIL_CLIENT_ID, env.ZOHO_MAIL_CLIENT_SECRET, env.ZOHO_MAIL_REFRESH_TOKEN].every(value => String(value || '').trim())) {
-    return c.json({ error: 'Zoho Mail is not fully configured on the server.' }, 503)
-  }
+  if (!zohoReady(env)) return c.json({ error: 'Zoho Mail is not fully configured on the server.' }, 503)
   const body = await c.req.json().catch(() => ({})) as Record<string, any>
   if (body.ids !== undefined && (!Array.isArray(body.ids) || body.ids.some((id: unknown) => typeof id !== 'string'))) return c.json({ error: 'Choose valid schools to send to.' }, 400)
-  const ids = [...new Set((body.ids || []).map((id: string) => id.trim()).filter(Boolean))]
+  const ids = [...new Set((body.ids || []).map((id: string) => id.trim()).filter(Boolean))] as string[]
   if (ids.length > 200) return c.json({ error: 'Select no more than 200 schools at a time.' }, 400)
   const db = env.APP_DB
-  const settings = await outreachSettings(db)
-  const stream = new ReadableStream({
-    start(controller) {
-      const encoder = new TextEncoder()
-      let cancelled = false
-      const emit = (event: Record<string, unknown>) => {
-        if (cancelled) return
-        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)) }
-        catch { cancelled = true }
-      }
-      emit({ type: 'starting', processed: 0, total: null, sent: 0, failed: 0 })
-      void (async () => {
-        try {
-          const result = await sendProspectsNow(
-            { db, send: outreachSend(env), secret: String(env.JWT_SECRET || ''), baseUrl: 'https://ndovera.com', batch: 100 },
-            settings,
-            ids,
-            progress => emit(progress),
-          )
-          await addAudit(db, 'platform', { action: 'outreachSendNow', data: { by: c.var.user.id, selected: ids.length, ...result } }).catch(() => null)
-          emit({ type: 'complete', ...result })
-        } catch (error) {
-          emit({ type: 'error', error: error instanceof Error ? error.message : 'Sending failed.' })
-        } finally {
-          if (!cancelled) controller.close()
-        }
-      })()
-    },
-    cancel() {},
-  })
-  return new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' } })
+  try {
+    const result = await sendProspectsNow({ db, send: outreachSend(env), secret: String(env.JWT_SECRET || ''), baseUrl: 'https://ndovera.com' }, await outreachSettings(db), ids)
+    if (result.sent || result.failed || (result as any).stopped) await addAudit(db, 'platform', { action: 'outreachSendNow', data: { by: c.var.user.id, selected: ids.length, sent: result.sent, failed: result.failed, stopped: Boolean((result as any).stopped) } }).catch(() => null)
+    return c.json({ success: true, ...result })
+  } catch (error) {
+    console.error('Outreach send failed', error)
+    return c.json({ error: error instanceof Error ? `Sending stopped: ${error.message}` : 'Sending failed.' }, 500)
+  }
+})
+
+/** One test email (the first template, filled for a sample school) to an address Ami gives: shows Zoho's own answer. */
+app.post('/api/ami/outreach/test', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  if (!zohoReady(c.env)) return c.json({ error: 'Zoho Mail is not fully configured on the server: set ZOHO_MAIL_ACCOUNT_ID, ZOHO_MAIL_FROM_ADDRESS, ZOHO_MAIL_CLIENT_ID, ZOHO_MAIL_CLIENT_SECRET and ZOHO_MAIL_REFRESH_TOKEN.' }, 503)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const to = String(body.to || c.var.user.email || '').trim().toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return c.json({ error: 'Enter the email address to send the test to.' }, 400)
+  const settings = await outreachSettings(c.env.APP_DB)
+  const key = (['first', 'second', 'later'] as const).includes(body.template) ? body.template as 'first' | 'second' | 'later' : 'first'
+  const email = renderOutreachEmail(settings.templates[key], { school_name: 'Sample School', domain: 'sampleschool.ng' }, 'https://ndovera.com/contact')
+  try {
+    const outcome = await outreachSend(c.env)!(to, `[Test] ${email.subject}`, email.html)
+    if (!outcome.ok) return c.json({ error: outcome.error || 'Zoho did not send it.' }, 502)
+    await addAudit(c.env.APP_DB, 'platform', { action: 'outreachTestSent', data: { by: c.var.user.id, to } }).catch(() => null)
+    return c.json({ success: true, to, from: String(c.env.ZOHO_MAIL_FROM_ADDRESS || '') })
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : 'Zoho did not send it.' }, 502)
+  }
+})
+
+/** Addresses marked failing get another try (most failures were the mailbox's, not the address's). */
+app.post('/api/ami/outreach/retry-failed', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const retried = await retryFailedProspects(c.env.APP_DB)
+  if (retried) await addAudit(c.env.APP_DB, 'platform', { action: 'outreachRetryFailed', data: { by: c.var.user.id, retried } }).catch(() => null)
+  return c.json({ success: true, retried })
 })
 
 /** Add sources: { urls: string[] | string, country } — school websites or school directories. */
@@ -7977,8 +8015,13 @@ app.get('/api/ami/tenants', authenticate, async (c) => {
   // past the Worker subrequest limit and made the whole list fail ("offline").
   const awardCandidatesByTenantId = {}
   const { pricingConfig, plans } = await getTenantPricingState(c.env.APP_DB)
+  // Real people counts per school (a kept summary, recounted when older than half an hour).
+  const people = await peopleCountsFor(c.env.APP_DB, (tenants as any[]).map(tenant => String(tenant.id)), { force: c.req.query('refresh') === '1', maxRefresh: 6 })
+  const live = (tenants as any[]).filter(tenant => tenant.status !== 'closed' && tenant.status !== 'deleted').map(tenant => people.get(String(tenant.id))).filter(Boolean) as any[]
   const summary = {
     totalTenants: tenants.length,
+    people: peopleTotalsOf(live),
+    countedAt: live.reduce((oldest: string, item: any) => (!oldest || (item.updatedAt && item.updatedAt < oldest) ? item.updatedAt : oldest), ''),
     activeTenants: tenants.filter(tenant => tenant.status === 'active').length,
     pendingApproval: tenants.filter(tenant => tenant.approvalStatus !== 'approved').length,
     pendingPayments: tenants.filter(tenant => tenant.paymentStatus !== 'paid').length,
@@ -8003,8 +8046,13 @@ app.get('/api/ami/tenants', authenticate, async (c) => {
   const tenantsWithRates = tenants.map((tenant: any) => {
     const pending = getTenantPendingRate(tenant)
     const period = termOf.get(tenant.id) || { sessionName: '', termName: '' }
+    const counts = people.get(String(tenant.id))
     return {
       ...tenant,
+      // The number registered at sign-up is kept; studentCount is now the school's real current students.
+      registeredStudentCount: Number(tenant.studentCount || 0),
+      studentCount: counts ? counts.students : Number(tenant.studentCount || 0),
+      people: counts || null,
       logoUrl: logoOf.get(tenant.id) || '',
       currentTermFee: currentTermFeeOf(allTermBills.filter(bill => bill.tenantId === tenant.id), period.sessionName, period.termName, isFreeSchool(tenant)),
       pendingRate: pending ? {
@@ -8035,23 +8083,11 @@ app.get('/api/ami/platform-analytics', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
   await ensureUsersTable(c.env.APP_DB)
   const tenants = await listTenants(c.env.APP_DB)
-  const rows = ((await c.env.APP_DB.prepare(
-    `SELECT tenantId, primary_role as role, status, COUNT(*) as n FROM users WHERE tenantId IS NOT NULL AND tenantId != '' GROUP BY tenantId, primary_role, status`,
-  ).all()).results || []) as any[]
-  const byTenant = new Map<string, any>()
-  for (const r of rows) {
-    const tid = String(r.tenantId || '')
-    if (!tid) continue
-    const role = String(r.role || '').toLowerCase()
-    const active = String(r.status || 'active').toLowerCase() === 'active'
-    const n = Number(r.n || 0)
-    const cur = byTenant.get(tid) || { staffActive: 0, staffInactive: 0, studentsActive: 0, studentsInactive: 0 }
-    if (role === 'student') { if (active) cur.studentsActive += n; else cur.studentsInactive += n }
-    else if (role !== 'parent') { if (active) cur.staffActive += n; else cur.staffInactive += n }
-    byTenant.set(tid, cur)
-  }
+  // From the kept per-school summary (one indexed count per school when stale), not a scan of every user.
+  const people = await peopleCountsFor(c.env.APP_DB, (tenants || []).map((t: any) => String(t.id)), { force: c.req.query('refresh') === '1' })
   const schools = (tenants || []).map((t: any) => {
-    const counts = byTenant.get(String(t.id)) || { staffActive: 0, staffInactive: 0, studentsActive: 0, studentsInactive: 0 }
+    const p = people.get(String(t.id))
+    const counts = { staffActive: p?.staff || 0, staffInactive: p?.pastStaff || 0, studentsActive: p?.students || 0, studentsInactive: p?.pastStudents || 0, teachers: p?.teachers || 0, parents: p?.parents || 0, countedAt: p?.updatedAt || '' }
     return { tenantId: t.id, schoolName: t.schoolName, ownerEmail: t.ownerEmail, status: t.status, approvalStatus: t.approvalStatus, ...counts }
   })
   const totals = schools.reduce((acc: any, s: any) => ({
@@ -8061,7 +8097,9 @@ app.get('/api/ami/platform-analytics', authenticate, async (c) => {
     staffInactive: acc.staffInactive + s.staffInactive,
     studentsActive: acc.studentsActive + s.studentsActive,
     studentsInactive: acc.studentsInactive + s.studentsInactive,
-  }), { schools: 0, activeSchools: 0, staffActive: 0, staffInactive: 0, studentsActive: 0, studentsInactive: 0 })
+    teachers: acc.teachers + s.teachers,
+    parents: acc.parents + s.parents,
+  }), { schools: 0, activeSchools: 0, staffActive: 0, staffInactive: 0, studentsActive: 0, studentsInactive: 0, teachers: 0, parents: 0 })
   return c.json({ success: true, schools, totals })
 })
 
@@ -42522,8 +42560,8 @@ export default {
     }
     if (inSendWindow(at) && at.getUTCMinutes() % 5 === 0) {
       ctx.waitUntil(outreachSettings(env.APP_DB)
-        .then(settings => (settings.sending ? sendOutreachTick({ db: env.APP_DB, send: outreachSend(env), secret: String(env.JWT_SECRET || ''), baseUrl: 'https://ndovera.com', at }, settings) : null))
-        .then(result => { if (result?.sent) console.log('Outreach emails', result) }).catch(error => console.error('Outreach sending failed', error)))
+        .then(settings => (settings.sending ? sendOutreachTick({ db: env.APP_DB, send: outreachSend(env), secret: String(env.JWT_SECRET || ''), baseUrl: 'https://ndovera.com', at, batch: 6 }, settings) : null))
+        .then(result => { if (result?.sent || result?.reason?.startsWith('the mailbox')) console.log('Outreach emails', result) }).catch(error => console.error('Outreach sending failed', error)))
     }
     // Growth Centre chats older than two years are erased, on the first of each month (02:40 Lagos).
     if (at.getUTCDate() === 1 && at.getUTCHours() === 1 && at.getUTCMinutes() === 40) ctx.waitUntil(purgeOldConversations(env.APP_DB, at).catch(error => console.error('Chat purge failed', error)))

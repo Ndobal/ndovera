@@ -54,8 +54,12 @@ export function PaymentClaims({ schoolName = () => 'School', onChanged = () => {
   const [claims, setClaims] = useState([]);
   const [amounts, setAmounts] = useState({});
   const [message, setMessage] = useState('');
-  const load = useCallback(() => getInvoicePaymentClaims().then(result => setClaims(result.claims || [])).catch(error => setMessage(error.message)), []);
+  const load = useCallback(() => Promise.resolve().then(() => getInvoicePaymentClaims()).then(result => setClaims(result?.claims || [])).catch(error => setMessage(error.message)), []);
   useEffect(() => { load(); }, [load]);
+  // Opened from the dashboard link: bring the list into view once it has loaded.
+  useEffect(() => {
+    if (claims.length && typeof window !== 'undefined' && window.location.hash === '#payments-to-confirm') document.getElementById('payments-to-confirm')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, [claims.length]);
   async function decide(claim, confirm) {
     setMessage('');
     try {
@@ -69,7 +73,7 @@ export function PaymentClaims({ schoolName = () => 'School', onChanged = () => {
   }
   if (!claims.length && !message) return null;
   return (
-    <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 text-[#191970] dark:border-amber-300/60 dark:bg-amber-950/40 dark:text-amber-50" aria-label="Payments to confirm">
+    <div id="payments-to-confirm" className="scroll-mt-24 rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 text-[#191970] dark:border-amber-300/60 dark:bg-amber-950/40 dark:text-amber-50" aria-label="Payments to confirm">
       <p className="text-sm font-black">Payments schools say they made — confirm once the money is in the account ({claims.length})</p>
       <ul className="mt-2 space-y-2">
         {claims.map(claim => (

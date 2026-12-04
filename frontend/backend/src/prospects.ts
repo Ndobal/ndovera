@@ -73,7 +73,9 @@ export function normalizeSettings(input: any): ProspectSettings {
   }
 }
 
+let tablesReady: D1Database | null = null
 export async function ensureProspectTables(db: D1Database) {
+  if (tablesReady === db) return
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS prospect_sources (id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, country TEXT NOT NULL, label TEXT, added_by TEXT, added_at TEXT NOT NULL, last_crawled_at TEXT, last_found INTEGER NOT NULL DEFAULT 0, last_error TEXT, active INTEGER NOT NULL DEFAULT 1)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS prospect_schools (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, domain TEXT NOT NULL, school_name TEXT, country TEXT NOT NULL, source_url TEXT NOT NULL, found_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', step INTEGER NOT NULL DEFAULT 0, last_sent_at TEXT, next_due_at TEXT, stopped_reason TEXT, updated_at TEXT NOT NULL)`),
@@ -87,6 +89,9 @@ export async function ensureProspectTables(db: D1Database) {
     db.prepare(`CREATE TRIGGER IF NOT EXISTS prospect_message_totals_after_insert AFTER INSERT ON prospect_messages BEGIN UPDATE prospect_message_totals SET sent_count = sent_count + CASE WHEN NEW.result = 'sent' THEN 1 ELSE 0 END, failed_count = failed_count + CASE WHEN NEW.result = 'failed' THEN 1 ELSE 0 END WHERE id = 1; END`),
     db.prepare(`CREATE TABLE IF NOT EXISTS prospect_runs (week TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT, sources_crawled INTEGER NOT NULL DEFAULT 0, found_new INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0)`),
   ])
+  // Why a send failed, in the mailbox's own words (added Dec 2026; fails harmlessly once it exists).
+  await db.prepare(`ALTER TABLE prospect_messages ADD COLUMN error TEXT`).run().catch(() => null)
+  tablesReady = db
 }
 
 // ─── Finding addresses on a page ─────────────────────────────────────────────
@@ -295,34 +300,70 @@ export function renderOutreachEmail(template: Template, prospect: { school_name?
   return { subject, html }
 }
 
+/**
+ * What a send reports: `ok`, or why not. `fatal` means the mailbox itself failed (sign-in,
+ * account, server) — the address is not to blame, so it is not marked failed and the run stops.
+ */
+export type SendOutcome = boolean | { ok: boolean, error?: string, fatal?: boolean }
 type SendDeps = {
   db: D1Database
-  send: ((to: string, subject: string, html: string) => Promise<boolean>) | null
+  send: ((to: string, subject: string, html: string) => Promise<SendOutcome>) | null
   secret: string
   baseUrl: string
   at?: Date
   batch?: number
 }
 
-async function deliverProspect(deps: SendDeps, settings: ProspectSettings, prospect: any, at: Date) {
-  const joined = await deps.db.prepare(`SELECT 1 FROM users WHERE lower(email) = ? OR (lower(email) LIKE ? AND role IN ('owner', 'hos')) LIMIT 1`).bind(prospect.email, `%@${prospect.domain}`).first().catch(() => null)
-  if (joined) {
+/** A mailbox problem, not an address problem. */
+export class MailboxError extends Error {}
+
+function outcomeOf(value: SendOutcome | undefined) {
+  if (typeof value === 'boolean') return { ok: value, error: value ? '' : 'not sent', fatal: false }
+  return { ok: Boolean(value?.ok), error: String(value?.error || (value?.ok ? '' : 'not sent')).slice(0, 300), fatal: Boolean(value?.fatal) }
+}
+
+/**
+ * Which of these prospects already use Ndovera (their address is a user, or a school owner
+ * signed up with an address at the same domain). One indexed query for the whole round.
+ */
+async function joinedAlready(db: D1Database, prospects: any[]) {
+  if (!prospects.length) return new Set<string>()
+  const emails = prospects.map(prospect => String(prospect.email).toLowerCase())
+  const rows = ((await db.prepare(`SELECT lower(email) AS e FROM users WHERE lower(email) IN (${emails.map(() => '?').join(', ')})
+    UNION SELECT lower(owner_email) AS e FROM (SELECT owner_email FROM tenants WHERE owner_email IS NOT NULL LIMIT 5000)`).bind(...emails).all().catch(() => ({ results: [] }))).results || []) as any[]
+  const known = new Set(rows.map(row => String(row.e || '')))
+  const ownerDomains = new Set([...known].map(email => email.split('@')[1]).filter(Boolean))
+  return new Set(prospects.filter(prospect => known.has(String(prospect.email).toLowerCase()) || ownerDomains.has(String(prospect.domain).toLowerCase())).map(prospect => String(prospect.id)))
+}
+
+async function deliverProspect(deps: SendDeps, settings: ProspectSettings, prospect: any, at: Date, joined: Set<string>) {
+  if (joined.has(String(prospect.id))) {
     await deps.db.prepare(`UPDATE prospect_schools SET status = 'converted', stopped_reason = 'joined Ndovera', next_due_at = NULL, updated_at = ? WHERE id = ?`).bind(at.toISOString(), prospect.id).run()
-    return { sent: false, failed: false }
+    return { sent: false, failed: false, skipped: true, error: '' }
   }
   const step = Number(prospect.step || 0)
   const template = step === 0 ? settings.templates.first : step === 1 ? settings.templates.second : settings.templates.later
   const token = await unsubscribeToken(deps.secret, prospect.email)
   const email = renderOutreachEmail(template, prospect, `${deps.baseUrl}/api/outreach/unsubscribe?e=${encodeURIComponent(prospect.email)}&t=${token}`)
-  const ok = await deps.send?.(prospect.email, email.subject, email.html).catch(() => false) || false
+  let outcome
+  try { outcome = outcomeOf(await deps.send?.(prospect.email, email.subject, email.html)) }
+  catch (error) { outcome = { ok: false, error: error instanceof Error ? error.message.slice(0, 300) : 'not sent', fatal: error instanceof MailboxError } }
+  // The mailbox failed: nothing is held against this school; the run stops and says why.
+  if (outcome.fatal) throw new MailboxError(outcome.error || 'The mailbox could not send.')
+  const ok = outcome.ok
   const nextDue = new Date(at.getTime() + (step === 0 ? CADENCE_DAYS.second : CADENCE_DAYS.later) * DAY).toISOString()
   await deps.db.batch([
-    deps.db.prepare(`INSERT INTO prospect_messages (id, prospect_id, step, subject, sent_at, result) VALUES (?, ?, ?, ?, ?, ?)`).bind(crypto.randomUUID(), prospect.id, step, email.subject, at.toISOString(), ok ? 'sent' : 'failed'),
+    deps.db.prepare(`INSERT INTO prospect_messages (id, prospect_id, step, subject, sent_at, result, error) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(crypto.randomUUID(), prospect.id, step, email.subject, at.toISOString(), ok ? 'sent' : 'failed', ok ? null : outcome.error),
     ok
-      ? deps.db.prepare(`UPDATE prospect_schools SET status = 'active', step = step + 1, last_sent_at = ?, next_due_at = ?, updated_at = ? WHERE id = ?`).bind(at.toISOString(), nextDue, at.toISOString(), prospect.id)
-      : deps.db.prepare(`UPDATE prospect_schools SET status = CASE WHEN (SELECT COUNT(*) FROM prospect_messages WHERE prospect_id = ? AND result = 'failed') >= 3 THEN 'bounced' ELSE status END, next_due_at = ?, updated_at = ? WHERE id = ?`).bind(prospect.id, new Date(at.getTime() + DAY).toISOString(), at.toISOString(), prospect.id),
+      ? deps.db.prepare(`UPDATE prospect_schools SET status = 'active', step = step + 1, last_sent_at = ?, next_due_at = ?, stopped_reason = NULL, updated_at = ? WHERE id = ?`).bind(at.toISOString(), nextDue, at.toISOString(), prospect.id)
+      : deps.db.prepare(`UPDATE prospect_schools SET status = CASE WHEN (SELECT COUNT(*) FROM prospect_messages WHERE prospect_id = ? AND result = 'failed') >= 3 THEN 'bounced' ELSE status END, stopped_reason = ?, next_due_at = ?, updated_at = ? WHERE id = ?`).bind(prospect.id, outcome.error, new Date(at.getTime() + DAY).toISOString(), at.toISOString(), prospect.id),
   ])
-  return { sent: ok, failed: !ok }
+  return { sent: ok, failed: !ok, skipped: false, error: ok ? '' : outcome.error }
+}
+
+async function sentTodayCount(db: D1Database, at: Date) {
+  const dayStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate())).toISOString()
+  return Number(((await db.prepare(`SELECT COUNT(*) AS n FROM prospect_messages WHERE sent_at >= ? AND result = 'sent'`).bind(dayStart).first()) as any)?.n || 0)
 }
 
 /** Emails that are due, up to the daily cap; stops for schools that joined Ndovera. */
@@ -331,50 +372,78 @@ export async function sendTick(deps: SendDeps, settings: ProspectSettings) {
   await ensureProspectTables(db)
   if (!settings.sending || !deps.send) return { sent: 0, reason: settings.sending ? 'email is not set up' : 'sending is off' }
   const at = deps.at || new Date()
-  const dayStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate())).toISOString()
-  const sentToday = Number(((await db.prepare(`SELECT COUNT(*) AS n FROM prospect_messages WHERE sent_at >= ? AND result = 'sent'`).bind(dayStart).first()) as any)?.n || 0)
-  const room = Math.min(settings.dailyCap - sentToday, deps.batch || 10)
+  const room = Math.min(settings.dailyCap - await sentTodayCount(db, at), deps.batch || 8)
   if (room <= 0) return { sent: 0, reason: 'daily cap reached' }
   const blocked = settings.noAutoSend.length ? ` AND country NOT IN (${settings.noAutoSend.map(() => '?').join(', ')})` : ''
   const due = ((await db.prepare(`SELECT * FROM prospect_schools WHERE status IN ('new', 'active') AND next_due_at <= ?${blocked} ORDER BY next_due_at LIMIT ?`)
     .bind(at.toISOString(), ...settings.noAutoSend, room).all()).results || []) as any[]
+  const joined = await joinedAlready(db, due)
   let sent = 0
-  for (const prospect of due) {
-    if ((await deliverProspect(deps, settings, prospect, at)).sent) sent += 1
+  try {
+    for (const prospect of due) {
+      if ((await deliverProspect(deps, settings, prospect, at, joined)).sent) sent += 1
+    }
+  } catch (error) {
+    if (error instanceof MailboxError) return { sent, reason: `the mailbox failed: ${error.message}` }
+    throw error
   }
   return { sent }
 }
 
-export async function sendNow(deps: SendDeps, settings: ProspectSettings, ids: string[] = [], onProgress?: (progress: { type: string, processed: number, total: number, sent: number, failed: number }) => void) {
+/** At most this many emails per request: each is one mail call and about three queries (Workers Free: 50 of each). */
+export const SEND_ROUND = 8
+
+/**
+ * Send now, one small round per call: the page calls again while `remaining` > 0. Selected
+ * schools (`ids`) or every due school; the daily cap and the no-auto-send countries hold.
+ */
+export async function sendNow(deps: SendDeps, settings: ProspectSettings, ids: string[] = []) {
   const { db } = deps
   await ensureProspectTables(db)
-  if (!deps.send) return { sent: 0, failed: 0, skipped: 0, reason: 'email is not set up' }
+  if (!deps.send) return { sent: 0, failed: 0, skipped: 0, remaining: 0, errors: [], reason: 'email is not set up' }
   const at = deps.at || new Date()
-  const dayStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate())).toISOString()
-  const sentToday = Number(((await db.prepare(`SELECT COUNT(*) AS n FROM prospect_messages WHERE sent_at >= ? AND result = 'sent'`).bind(dayStart).first()) as any)?.n || 0)
-  const room = Math.min(100, settings.dailyCap - sentToday)
-  if (room <= 0) return { sent: 0, failed: 0, skipped: ids.length, reason: 'daily cap reached' }
+  const capLeft = settings.dailyCap - await sentTodayCount(db, at)
   const selectedIds = [...new Set(ids)].slice(0, 200)
   const countryFilter = settings.noAutoSend.length ? ` AND country NOT IN (${settings.noAutoSend.map(() => '?').join(', ')})` : ''
   const selectionFilter = selectedIds.length ? ` AND id IN (${selectedIds.map(() => '?').join(', ')})` : ''
-  const candidates = ((await db.prepare(`SELECT * FROM prospect_schools WHERE status IN ('new', 'active') AND next_due_at <= ?${countryFilter}${selectionFilter} ORDER BY found_at DESC LIMIT ?`)
-    .bind(at.toISOString(), ...settings.noAutoSend, ...selectedIds, room + 1).all()).results || []) as any[]
-  const due = candidates.slice(0, room)
+  const round = Math.max(0, Math.min(deps.batch || SEND_ROUND, capLeft))
+  // Due now: new and active schools whose next email is due (a failed one waits a day).
+  const where = `status IN ('new', 'active') AND next_due_at <= ?${countryFilter}${selectionFilter}`
+  const binds = [at.toISOString(), ...settings.noAutoSend, ...selectedIds]
+  const [dueCount, candidates] = await db.batch([
+    db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM prospect_schools WHERE ${where} LIMIT 1000)`).bind(...binds),
+    db.prepare(`SELECT * FROM prospect_schools WHERE ${where} ORDER BY found_at DESC LIMIT ?`).bind(...binds, round),
+  ])
+  const waiting = Number((dueCount.results as any[])?.[0]?.n || 0)
+  if (capLeft <= 0) return { sent: 0, failed: 0, skipped: 0, remaining: waiting, errors: [], reason: `today's limit of ${settings.dailyCap} emails is reached (change it under Sending)` }
+  const due = (candidates.results || []) as any[]
+  if (!due.length) return { sent: 0, failed: 0, skipped: 0, remaining: 0, errors: [], reason: 'no eligible schools were due' }
+  const joined = await joinedAlready(db, due)
   let sent = 0
   let failed = 0
-  onProgress?.({ type: 'start', processed: 0, total: due.length, sent, failed })
-  for (const [index, prospect] of due.entries()) {
-    const result = await deliverProspect(deps, settings, prospect, at)
-    if (result.sent) sent += 1
-    if (result.failed) failed += 1
-    onProgress?.({ type: 'progress', processed: index + 1, total: due.length, sent, failed })
+  let skipped = 0
+  const errors: Array<{ email: string, error: string }> = []
+  try {
+    for (const prospect of due) {
+      const result = await deliverProspect(deps, settings, prospect, at, joined)
+      if (result.sent) sent += 1
+      if (result.failed) { failed += 1; errors.push({ email: String(prospect.email), error: result.error }) }
+      if (result.skipped) skipped += 1
+    }
+  } catch (error) {
+    if (!(error instanceof MailboxError)) throw error
+    return { sent, failed, skipped, remaining: Math.max(0, waiting - sent - failed - skipped), errors, reason: `the mailbox could not send: ${error.message}`, stopped: true }
   }
-  const result = {
-    sent, failed, skipped: selectedIds.length ? Math.max(0, selectedIds.length - due.length) : 0,
-    limited: candidates.length > room,
-  } as { sent: number, failed: number, skipped: number, limited: boolean, reason?: string }
-  if (!due.length) result.reason = 'no eligible schools were due'
-  return result
+  const remaining = Math.max(0, waiting - due.length)
+  return { sent, failed, skipped, remaining: capLeft - sent > 0 ? remaining : 0, errors, ...(remaining && capLeft - sent <= 0 ? { reason: `today's limit of ${settings.dailyCap} emails is reached (change it under Sending)` } : {}) }
+}
+
+/** Give addresses that failed (usually because the mailbox, not the address, failed) another try. */
+export async function retryFailed(db: D1Database, at = new Date()) {
+  await ensureProspectTables(db)
+  const result = await db.prepare(`UPDATE prospect_schools SET status = CASE WHEN step > 0 THEN 'active' ELSE 'new' END, stopped_reason = NULL, next_due_at = ?, updated_at = ?
+    WHERE id IN (SELECT id FROM prospect_schools WHERE status = 'bounced' LIMIT 500)`).bind(at.toISOString(), at.toISOString()).run()
+  return Number(result?.meta?.changes || 0)
 }
 
 /** Stop writing to an address for good (unsubscribe, reply, demo, joined, removed by Ami). */

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ArchiveBoxIcon, ArrowPathIcon, ArrowUpTrayIcon, EnvelopeIcon, GlobeAltIcon, NoSymbolIcon, PaperAirplaneIcon } from '@heroicons/react/24/outline';
-import { addOutreachProspects, addOutreachSources, gatherOutreachNow, getOutreach, getOutreachVault, removeOutreachProspect, removeOutreachSource, saveOutreachSettings, sendOutreachNow, setProspectStatus } from '../tenants/services/tenantApi';
+import { addOutreachProspects, addOutreachSources, gatherOutreachNow, getOutreach, getOutreachVault, removeOutreachProspect, removeOutreachSource, retryFailedOutreach, saveOutreachSettings, sendOutreachNow, setProspectStatus, testOutreachEmail } from '../tenants/services/tenantApi';
 import { getApiUrl } from '../../config/apiBase';
 import { getStoredAuth } from '../auth/services/authApi';
 import { askConfirm } from '../../shared/components/AppDialog';
@@ -50,6 +50,8 @@ export default function AmiOutreachPage() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [testTo, setTestTo] = useState(() => getStoredAuth()?.user?.email || '');
+  const [sendErrors, setSendErrors] = useState([]);
 
   const load = useCallback(async () => {
     try {
@@ -78,21 +80,24 @@ export default function AmiOutreachPage() {
 
   const sendNow = async () => {
     const audience = selectedProspectIds.length ? `${selectedProspectIds.length} selected school${selectedProspectIds.length === 1 ? '' : 's'}` : 'all eligible schools';
-    if (!(await askConfirm(`Send outreach emails now to ${audience}? This can send up to 100 emails and counts toward today's sending limit.`))) return;
+    if (!(await askConfirm(`Send outreach emails now to ${audience}? They go out a few at a time until all are sent or today's limit (${settings?.dailyCap ?? data?.settings?.dailyCap} a day) is reached.`))) return;
     setSendProgress({ type: 'starting', processed: 0, total: null, sent: 0, failed: 0 });
+    setSendErrors([]);
     run('send-now', async () => {
       try {
         const result = await sendOutreachNow({ ids: selectedProspectIds }, setSendProgress);
+        setSendErrors(result.errors || []);
         setSelectedProspectIds([]);
         if (vault) setVault(await getOutreachVault());
+        if (result.stopped) throw new Error(`Sent ${result.sent}, then sending stopped: ${result.reason}. Nothing is held against the schools not yet emailed; fix the mailbox, send a test, and press Send now again.`);
         return result;
       } catch (err) {
         setSendProgress(current => ({ ...current, type: 'error' }));
         throw err;
       }
-    }, result => result.reason
-      ? `No emails sent: ${result.reason}.`
-      : `Sent ${result.sent}; ${result.failed} failed and ${result.skipped} skipped.${result.limited ? ' The 100-send limit was reached.' : ''}`);
+    }, result => (result.sent || result.failed || result.skipped
+      ? `Sent ${result.sent}; ${result.failed} failed; ${result.skipped} skipped (already on Ndovera).${result.reason ? ` Stopped: ${result.reason}.` : ''}`
+      : `No emails sent: ${result.reason || 'nothing was due'}.`));
   };
 
   const openVault = async () => {
@@ -129,6 +134,11 @@ export default function AmiOutreachPage() {
           </div>
           {Number.isFinite(sendProgress.total) ? <progress className="mt-3 h-2 w-full accent-[#1a5c38]" max={Math.max(sendProgress.total, 1)} value={sendProgress.processed || 0} aria-label="Emails sent progress" /> : null}
           {sendProgress.type === 'error' ? <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">Some messages may already have been delivered. Check the Vault before trying again.</p> : null}
+          {sendErrors.length ? (
+            <details className="mt-2 text-xs text-slate-700 dark:text-slate-200"><summary className="cursor-pointer font-bold">Why {sendErrors.length} failed</summary>
+              <ul className="mt-1 space-y-1">{sendErrors.map(item => <li key={item.email}><b>{item.email}</b>: {item.error}</li>)}</ul>
+            </details>
+          ) : null}
         </section>
       ) : null}
       {!data && !error ? <p role="status" className="text-sm text-slate-600 dark:text-slate-300">Loading…</p> : null}
@@ -175,6 +185,19 @@ export default function AmiOutreachPage() {
                     </label>
                   </details>
                 ))}
+                <form className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 p-3 dark:border-white/10" onSubmit={event => { event.preventDefault(); run('test', () => testOutreachEmail({ to: testTo }), result => `Test email sent to ${result.to} from ${result.from}. Check that inbox (and its spam folder).`); }}>
+                  <label className="text-xs font-bold uppercase text-slate-600 dark:text-slate-400">Send a test email to
+                    <input type="email" className={`${FIELD} mt-1 font-normal normal-case`} value={testTo} onChange={event => setTestTo(event.target.value)} required />
+                  </label>
+                  <button type="submit" className={SECONDARY} disabled={Boolean(busy) || !data.emailReady}>{busy === 'test' ? 'Sending…' : 'Send test'}</button>
+                  <span className="basis-full text-xs">Sends the first email (filled in for “Sample School”) and shows Zoho's own answer if it fails — the quickest way to check the mailbox works.</span>
+                </form>
+                {count('bounced') ? (
+                  <p className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-100 px-3 py-2 font-semibold text-amber-900">
+                    {count('bounced')} address{count('bounced') === 1 ? ' is' : 'es are'} marked failing. If the mailbox was the problem, give them another try.
+                    <button type="button" className="rounded-full border border-amber-900 px-3 py-1 text-xs font-bold text-amber-900" disabled={Boolean(busy)} onClick={() => run('retry', retryFailedOutreach, result => `${result.retried} address${result.retried === 1 ? '' : 'es'} will be tried again.`)}>Try them again</button>
+                  </p>
+                ) : null}
                 <button type="button" className={PRIMARY} disabled={busy === 'settings'} onClick={() => run('settings', async () => { const result = await saveOutreachSettings(settings); setSettings(result.settings); }, 'Saved.')}>{busy === 'settings' ? 'Saving…' : 'Save sending settings'}</button>
               </div>
             </Panel>
@@ -242,7 +265,7 @@ export default function AmiOutreachPage() {
                           <td className={TD}>{message.email || 'Removed address'}</td>
                           <td className={TD}>{message.school_name || '—'}</td>
                           <td className={TD}>{message.subject}</td>
-                          <td className={TD}><Pill tone={message.result === 'sent' ? 'good' : 'bad'}>{message.result === 'sent' ? 'Sent' : 'Failed'}</Pill></td>
+                          <td className={TD}><Pill tone={message.result === 'sent' ? 'good' : 'bad'}>{message.result === 'sent' ? 'Sent' : 'Failed'}</Pill>{message.error ? <span className="mt-1 block max-w-xs text-xs text-rose-800 dark:text-rose-200">{message.error}</span> : null}</td>
                           <td className={TD}>{shortDate(message.sent_at)} {message.sent_at ? new Date(message.sent_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</td>
                         </tr>
                       ))}
@@ -317,7 +340,7 @@ export default function AmiOutreachPage() {
                         <td className={TD}><input type="checkbox" aria-label={`Select ${row.email} for sending`} checked={selectedProspectIds.includes(row.id)} disabled={!['new', 'active'].includes(row.status)} onChange={event => setSelectedProspectIds(current => event.target.checked ? [...new Set([...current, row.id])] : current.filter(id => id !== row.id))} /></td>
                         <td className={TD}><b>{row.school_name || row.domain}</b><span className="block text-xs text-slate-600 dark:text-slate-300">{row.email}</span></td>
                         <td className={TD}>{countries[row.country] || row.country}</td>
-                        <td className={TD}><Pill tone={tone}>{label}</Pill></td>
+                        <td className={TD}><Pill tone={tone}>{label}</Pill>{row.stopped_reason && ['bounced', 'new', 'active'].includes(row.status) ? <span className="mt-1 block max-w-[14rem] text-xs text-rose-800 dark:text-rose-200">{row.stopped_reason}</span> : null}</td>
                         <td className={TD}>{row.step}</td>
                         <td className={TD}>{row.next_due_at ? shortDate(row.next_due_at) : '—'}</td>
                         <td className={TD}>

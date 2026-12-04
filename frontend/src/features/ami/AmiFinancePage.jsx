@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BanknotesIcon, ArrowTrendingUpIcon, ExclamationTriangleIcon, ScaleIcon } from '@heroicons/react/24/outline';
 import { getPlatformFinance, recordPlatformLedger, sendPlatformReminders, voidPlatformLedger } from '../tenants/services/tenantApi';
 import { askConfirm } from '../../shared/components/AppDialog';
+import { PaymentClaims } from '../tenants/components/AmiInvoicePayments';
 import { AmiPage, FIELD, MoneyChart, Panel, Pill, PRIMARY, SchoolMark, SECONDARY, StatCard, TD, TermFeePill, TH, naira, shortDate } from './AmiUi';
 
 // Ndovera's money: what schools paid (when, how much, by whom), what they owe, what went
@@ -120,6 +121,9 @@ export default function AmiFinancePage({ readOnly = false }) {
             <StatCard icon={ExclamationTriangleIcon} tone="maroon" label="Schools owe Ndovera" value={naira(kpis.owedTotal)} hint={`${naira(kpis.outstanding)} invoiced · ${naira((kpis.owedDraft || 0) + (kpis.owedNotInvoiced || 0))} not yet invoiced`} />
             <StatCard icon={ScaleIcon} tone="gold" label="Net, all time" value={naira(kpis.netAllTime)} hint={`after ${naira((kpis.expenses || 0) + (kpis.partnerPayouts || 0))} out`} />
           </div>
+
+          {/* Bank transfers schools say they made: confirm once the money is in Ndovera's account. */}
+          {canManage ? <PaymentClaims schoolName={tenantId => (data.schools || []).find(school => school.tenantId === tenantId)?.schoolName || 'School'} onChanged={load} /> : null}
 
           <div className="grid gap-4 lg:grid-cols-3">
             <Panel title="Money in and out · last 12 months" className="lg:col-span-2"><MoneyChart monthly={data.monthly} /></Panel>

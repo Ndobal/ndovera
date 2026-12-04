@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AutoInvoiceCard, BankAccountCard, BillPayments, PaymentClaims } from './AmiInvoicePayments';
+import { AutoInvoiceCard, BankAccountCard, BillPayments } from './AmiInvoicePayments';
 import { useLocation } from 'react-router-dom';
 import AmiPlatformAnalytics from './AmiPlatformAnalytics';
 import SchoolAccessPanel from './SchoolAccessPanel';
@@ -147,9 +147,9 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
 
   const paymentRef = new URLSearchParams(location.search).get('payment_ref');
 
-  const loadGovernanceData = async () => {
+  const loadGovernanceData = async (options = {}) => {
     try {
-      const data = await getAmiTenants();
+      const data = await getAmiTenants(options);
       setGovernanceData(data);
       setError('');
     } catch (loadError) {
@@ -976,7 +976,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
             <div className="mt-4 space-y-3">
               <AutoInvoiceCard schoolName={tenantId => tenants.find(tenant => tenant.id === tenantId)?.schoolName || 'School'} />
               <BankAccountCard />
-              <PaymentClaims schoolName={tenantId => tenants.find(tenant => tenant.id === tenantId)?.schoolName || 'School'} onChanged={loadTermBills} />
+              <p className="text-sm text-slate-700 dark:text-slate-200">Payments schools say they made by bank transfer are confirmed on the <a href="/roles/ami/finance#payments-to-confirm" className="font-bold text-[#191970] underline dark:text-indigo-200">Finance page</a>.</p>
             </div>
 
             <div className="mt-4 space-y-2">
@@ -1096,7 +1096,8 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
   }
 
   // ── SCHOOLS ──────────────────────────────────────────────────────────────────
-  const studentTotal = tenants.reduce((sum, tenant) => sum + Number(tenant.studentCount || 0), 0);
+  const people = summary?.people || null;
+  const studentTotal = people ? people.students : tenants.reduce((sum, tenant) => sum + Number(tenant.studentCount || 0), 0);
   const searchText = schoolQuery.trim().toLowerCase();
   const visibleSchools = tenants.filter(tenant => {
     if (searchText && !`${tenant.schoolName} ${tenant.ownerName} ${tenant.ownerEmail} ${tenant.requestedSubdomain} ${tenant.id}`.toLowerCase().includes(searchText)) return false;
@@ -1109,11 +1110,12 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
   const openTenant = tenants.find(tenant => tenant.id === openTenantId) || null;
   const copyId = async id => { try { await navigator.clipboard.writeText(id); setNotice(`School ID ${id} copied.`); } catch { setNotice(`School ID: ${id}`); } };
 
-  return shell('Schools', 'Every school on Ndovera: status, students, this term\'s fee, and its controls.', ['Schools'], (
+  const countedAt = summary?.countedAt ? new Date(summary.countedAt) : null;
+  return shell('Schools', `Every school on Ndovera: status, students, this term's fee, and its controls.${countedAt ? ` People counted at ${countedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''}`, ['Schools'], (
     <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard icon={BuildingOffice2Icon} tone="navy" label="Schools" value={summary?.totalTenants ?? 0} hint={`${summary?.activeTenants ?? 0} active`} />
-        <StatCard icon={UserGroupIcon} tone="green" label="Students" value={studentTotal.toLocaleString()} hint="across all schools" />
+        <StatCard icon={UserGroupIcon} tone="green" label="Students" value={studentTotal.toLocaleString()} hint={people ? `${people.staff.toLocaleString()} staff (${people.teachers.toLocaleString()} teachers) · ${people.parents.toLocaleString()} parents · ${people.pastStudents.toLocaleString()} past students` : 'across all schools'} />
         <StatCard icon={ClockIcon} tone="gold" label="Awaiting approval or onboarding" value={(summary?.pendingApproval ?? 0) + (summary?.pendingPayments ?? 0)} hint={`${summary?.pendingApproval ?? 0} approval · ${summary?.pendingPayments ?? 0} onboarding`} />
         <StatCard icon={ExclamationTriangleIcon} tone="maroon" label="Unpaid this term" value={summary?.termFeesUnpaid ?? 0} hint="schools" />
       </div>
@@ -1152,7 +1154,7 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
                       <button type="button" onClick={() => copyId(tenant.id)} aria-label={`Copy ${tenant.schoolName} ID`} title="Copy school ID" className="text-slate-400 hover:text-[#191970]"><DocumentDuplicateIcon className="h-4 w-4" /></button>
                     </span>
                   </td>
-                  <td className={`${TD} tabular-nums`}><span className="inline-flex items-center gap-1.5"><UserGroupIcon className="h-4 w-4 text-slate-400" aria-hidden="true" />{Number(tenant.studentCount || 0).toLocaleString()}</span></td>
+                  <td className={`${TD} tabular-nums`}><span className="inline-flex items-center gap-1.5"><UserGroupIcon className="h-4 w-4 text-slate-500 dark:text-slate-300" aria-hidden="true" />{Number(tenant.studentCount || 0).toLocaleString()}</span>{tenant.people ? <span className="block text-xs text-slate-600 dark:text-slate-300">{tenant.people.staff} staff · {tenant.people.parents} parents</span> : null}</td>
                   <td className={TD}><span className="capitalize">{tenant.planKey}</span><span className="block text-xs text-slate-600 dark:text-slate-300">{currencyFormatter.format(tenant.studentFeePerTerm || 0)} / student / term</span></td>
                   <td className={TD}>
                     <div className="flex flex-col items-start gap-1">
@@ -1190,5 +1192,5 @@ export default function AmiTenantGovernance({ sectionKey = 'overview' }) {
         </div>
       ) : null}
     </>
-  ));
+  ), <button type="button" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0b1f3a] hover:bg-slate-50 dark:border-white/15 dark:bg-slate-900 dark:text-white" onClick={() => loadGovernanceData({ refresh: true }).then(() => setNotice('People recounted for every school.'))}>Recount people</button>);
 }

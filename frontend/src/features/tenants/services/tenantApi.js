@@ -87,8 +87,9 @@ export function verifyPublicTenantPayment(txRef) {
   });
 }
 
-export function getAmiTenants() {
-  return requestJson('/api/ami/tenants');
+/** `refresh` recounts every school's people now (otherwise counts are at most half an hour old). */
+export function getAmiTenants({ refresh = false } = {}) {
+  return requestJson(`/api/ami/tenants${refresh ? '?refresh=1' : ''}`);
 }
 
 export function updateTenantPricing(payload) {
@@ -395,55 +396,29 @@ export const removeOutreachSource = id => requestJson(`/api/ami/outreach/sources
 export const addOutreachProspects = body => requestJson('/api/ami/outreach/prospects', { method: 'POST', body });
 export const removeOutreachProspect = id => requestJson(`/api/ami/outreach/prospects/${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const getOutreachVault = () => requestJson('/api/ami/outreach/vault');
+/**
+ * Send now, round by round: each request sends a few emails (the server's per-request limits),
+ * and this keeps calling while some are left, reporting running totals. Stops on a mailbox
+ * failure, on the daily cap, or when a round makes no progress.
+ */
 export async function sendOutreachNow(body, onProgress = () => {}) {
-  const response = await fetch(getApiUrl('/api/ami/outreach/send-now'), {
-    method: 'POST',
-    credentials: 'include',
-    headers: { ...buildHeaders(), Accept: 'text/event-stream' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || data.message || 'Unable to send outreach emails.');
+  const totals = { sent: 0, failed: 0, skipped: 0, errors: [], total: null, processed: 0 };
+  for (let round = 0; round < 60; round += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const result = await requestJson('/api/ami/outreach/send-now', { method: 'POST', body });
+    totals.sent += result.sent || 0;
+    totals.failed += result.failed || 0;
+    totals.skipped += result.skipped || 0;
+    totals.errors = [...totals.errors, ...(result.errors || [])].slice(-50);
+    totals.processed = totals.sent + totals.failed + totals.skipped;
+    if (totals.total === null) totals.total = totals.processed + (result.remaining || 0);
+    const finished = !result.remaining || result.stopped || !(result.sent || result.failed || result.skipped);
+    onProgress({ type: finished ? 'complete' : 'progress', ...totals, total: Math.max(totals.total, totals.processed) });
+    if (finished) return { ...totals, reason: result.reason || '', stopped: Boolean(result.stopped), remaining: result.remaining || 0 };
   }
-  const reader = response.body?.getReader?.();
-  if (!reader || typeof TextDecoder === 'undefined') {
-    const text = await response.text();
-    const events = text.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5).trim()));
-    events.forEach(onProgress);
-    const result = events.find(event => event.type === 'complete');
-    const failure = events.find(event => event.type === 'error');
-    if (failure) throw new Error(failure.error || 'Sending failed.');
-    if (result) return result;
-    throw new Error('The send stream ended before a final result was received.');
-  }
-  const decoder = new TextDecoder();
-  let buffer = '';
-  const processLine = line => {
-    if (!line.startsWith('data:')) return null;
-    const event = JSON.parse(line.slice(5).trim());
-    onProgress(event);
-    if (event.type === 'error') throw new Error(event.error || 'Sending failed.');
-    return event.type === 'complete' ? event : null;
-  };
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
-      for (const line of lines) {
-        const event = processLine(line);
-        if (event) return event;
-      }
-      if (done) break;
-    }
-    if (buffer) {
-      const event = processLine(buffer);
-      if (event) return event;
-    }
-  } finally { reader.releaseLock?.(); }
-  throw new Error('The send stream ended before a final result was received.');
+  return { ...totals, reason: 'stopped after 60 rounds; press Send now again for the rest', remaining: 1 };
 }
+export const testOutreachEmail = body => requestJson('/api/ami/outreach/test', { method: 'POST', body });
+export const retryFailedOutreach = () => requestJson('/api/ami/outreach/retry-failed', { method: 'POST', body: {} });
 export const setProspectStatus = (id, status) => requestJson(`/api/ami/outreach/prospects/${encodeURIComponent(id)}/status`, { method: 'POST', body: { status } });
 export const gatherOutreachNow = () => requestJson('/api/ami/outreach/gather-now', { method: 'POST', body: {} });
