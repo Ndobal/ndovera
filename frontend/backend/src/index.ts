@@ -416,7 +416,7 @@ import { buildNewsEdition, readNews, lagosDate as newsLagosDate } from './news'
 import { nationalDaysBetween } from './nationalCalendar'
 import { CALENDAR_PROMPT, IMPORT_TYPES, TIMETABLE_PROMPT, calendarEventsFrom, ensureImportTable, mapImport, parseJsonArray, timetableEntriesFrom } from './schoolImports'
 import { FORTNIGHT_DAYS, buildStandings, ensureFinanceReportTables, standingsEmailHtml } from './financeReport'
-import { PROGRESS_TEMPLATES, defaultTemplateFor, loadEarlierTermTotals, normalizePage2, normalizeProfileExtra, normalizeTermTemplates, page2For, progressTemplate, templateForTerm } from './resultTemplates'
+import { PROGRESS_TEMPLATES, attendanceRateFrom, defaultTemplateFor, loadEarlierTermTotals, normalizePage2, normalizeProfileExtra, normalizeTermTemplates, page2For, progressTemplate, templateForTerm } from './resultTemplates'
 import type { ClubActor } from './clubs'
 import {
   EXAMS, EXAM_KEYS, EXAM_MIN_STOCK, JAMB_ENGLISH_KEY, JAMB_MOCK, PassError, SCHOOL_DISCOUNT, bundleList, canOpen, checkDevice, clearDevices, countPack, chooseFreeSubject, freeSubjectFor,
@@ -2297,6 +2297,8 @@ function buildPublishedResultPayloads(params: {
       score: (profile as any)?.ratings?.[domain.key] ?? '',
     }))
 
+    // Report-card extras: the register's figures, then what the teacher typed.
+    const extra = { ...(params.autoDetails?.get(studentId) || {}), ...Object.fromEntries(Object.entries((profile as any)?.extra || {}).filter(([key, value]) => key !== 'page2' && String(value ?? '').trim() !== '')) }
     return {
       studentId,
       studentName: String(student.name || ''),
@@ -2317,7 +2319,7 @@ function buildPublishedResultPayloads(params: {
         templateLayout: progress ? { level: progress.layout.level, cumulative: progress.layout.cumulative, title: progress.layout.title } : null,
         // Page 2 with this student's answers, and the extras (physical development, attendance).
         page2: page2 ? { ...page2, answers: (profile as any)?.extra?.page2 || {} } : null,
-        extra: { ...(params.autoDetails?.get(studentId) || {}), ...Object.fromEntries(Object.entries((profile as any)?.extra || {}).filter(([key, value]) => key !== 'page2' && String(value ?? '').trim() !== '')) },
+        extra,
         branding,
         scoreModel: scoreSettings,
         settingsSnapshot: params.settings,
@@ -2332,7 +2334,8 @@ function buildPublishedResultPayloads(params: {
           average,
           grade: summaryBand.grade,
           classSize: params.students.length,
-          attendanceRate: Number((profile as any)?.attendanceRate || 0),
+          // Times present ÷ times school opened × 100, else the percentage saved on the sheet.
+          attendanceRate: attendanceRateFrom(extra) ?? Number((profile as any)?.attendanceRate || 0),
           promotionStatus: String((profile as any)?.promotionStatus || (average >= 50 ? 'Promoted' : 'Review')).trim(),
           teacherRemark: String((profile as any)?.teacherRemark || '').trim(),
           principalRemark: String((profile as any)?.principalRemark || '').trim(),
@@ -29456,15 +29459,17 @@ app.post('/api/results/profiles', authenticate, async (c) => {
           .map(([key, value]) => [String(key), clampResultScore(value, ratingMax)])
       )
 
+      // Attendance % is worked out from the counts when they are given (present ÷ opened × 100).
+      const extra = normalizeProfileExtra(row.extra)
       return {
         studentId,
-        attendanceRate: clampResultScore(row.attendanceRate, 100),
+        attendanceRate: attendanceRateFrom(extra) ?? clampResultScore(row.attendanceRate, 100),
         affective,
         ratings,
         teacherRemark: String(row.teacherRemark || '').trim(),
         principalRemark: String(row.principalRemark || '').trim(),
         promotionStatus: String(row.promotionStatus || '').trim(),
-        extra: normalizeProfileExtra(row.extra),
+        extra,
       }
     })
     .filter(Boolean) as Array<Record<string, any>>

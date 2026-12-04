@@ -445,3 +445,31 @@ export function findScoreEntryProblems(sheet = {}) {
   });
   return problems;
 }
+
+/**
+ * A student's attendance for the term from three counts: times school opened, times present,
+ * times absent. A typed count wins over the register's (`auto`); a missing present or absent
+ * count is worked out from the other two. Percentage = present ÷ opened × 100 (one decimal).
+ */
+export function attendanceFigures(extra = {}, auto = {}) {
+  const pick = key => (String(extra?.[key] ?? '').trim() !== '' ? extra[key] : auto?.[key]);
+  const count = value => {
+    const text = String(value ?? '').trim();
+    if (!text) return null;
+    const number = Number(text);
+    return Number.isInteger(number) && number >= 0 ? number : NaN;
+  };
+  const opened = count(pick('timesOpened'));
+  let present = count(pick('daysPresent'));
+  let absent = count(pick('daysAbsent'));
+  if ([opened, present, absent].some(Number.isNaN)) return { opened, present, absent, percent: null, problem: 'Enter whole numbers only.' };
+  if (present === null && opened !== null && absent !== null) present = opened - absent;
+  if (absent === null && opened !== null && present !== null) absent = opened - present;
+  let problem = '';
+  if (opened === 0) problem = 'Times school opened must be more than 0.';
+  else if (opened !== null && present !== null && present > opened) problem = 'Times present cannot be more than times school opened.';
+  else if (opened !== null && present !== null && present < 0) problem = 'Times absent cannot be more than times school opened.';
+  else if (opened !== null && present !== null && absent !== null && present + absent !== opened) problem = `Present (${present}) and absent (${absent}) add up to ${present + absent}, but school opened ${opened} times.`;
+  const percent = !problem && opened && present !== null ? Math.round((present / opened) * 1000) / 10 : null;
+  return { opened, present, absent, percent, problem };
+}

@@ -225,3 +225,24 @@ export const PROGRESS_GRADING_SCALE = [
   { minScore: 40, grade: 'D', remark: 'Weak' },
   { minScore: 0, grade: 'E', remark: 'V. Weak' },
 ]
+
+/**
+ * Attendance % from the report card's counts: times present ÷ times school opened × 100, one
+ * decimal. Present may be worked out from absent. Null when the counts are missing or do not add up.
+ */
+export function attendanceRateFrom(extra: Record<string, any> | null | undefined) {
+  const count = (value: unknown) => {
+    const text = String(value ?? '').trim()
+    if (!text) return null
+    const number = Number(text)
+    return Number.isInteger(number) && number >= 0 ? number : NaN
+  }
+  const opened = count(extra?.timesOpened)
+  let present = count(extra?.daysPresent)
+  const absent = count(extra?.daysAbsent)
+  if (opened === null || !opened || Number.isNaN(opened) || Number.isNaN(present as number) || Number.isNaN(absent as number)) return null
+  if (present === null && absent !== null) present = opened - absent
+  if (present === null || present < 0 || present > opened) return null
+  if (absent !== null && count(extra?.daysPresent) !== null && present + absent !== opened) return null
+  return Math.round((present / opened) * 1000) / 10
+}

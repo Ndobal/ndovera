@@ -100,7 +100,8 @@ export default function ResultReportCard({ record, branding, scoreModel, qrDataU
     ['Class average', summary.classAverage !== undefined ? `${summary.classAverage}%` : null],
     ['Highest in class', summary.highestAverage !== undefined ? `${summary.highestAverage}%` : null],
     ['Lowest in class', summary.lowestAverage !== undefined ? `${summary.lowestAverage}%` : null],
-    ['Attendance', `${summary.attendanceRate || 0}%`],
+    // Attendance: the percentage, with times present of times school opened when they were entered.
+    ['Attendance', `${summary.attendanceRate || 0}%${record.extra?.timesOpened && record.extra?.daysPresent ? ` (${record.extra.daysPresent} of ${record.extra.timesOpened})` : ''}`],
   ].filter(([, value]) => value !== null);
   const hasClassStats = record.subjects.some(row => row.classHighest !== undefined);
   const details = [

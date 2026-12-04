@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { D1Shim } from './d1-shim.mjs'
-import { PROGRESS_TEMPLATES, defaultTemplateFor, loadEarlierTermTotals, normalizePage2, normalizeProfileExtra, page2For, termSlotOf, templateForTerm } from './build/resultTemplates.mjs'
+import { PROGRESS_TEMPLATES, attendanceRateFrom, defaultTemplateFor, loadEarlierTermTotals, normalizePage2, normalizeProfileExtra, page2For, termSlotOf, templateForTerm } from './build/resultTemplates.mjs'
 
 test('term names are read however schools write them', () => {
   assert.deepEqual(['First Term', '1st term', 'Term 2', 'SECOND TERM', '3RD TERM', 'third term', 'Holiday'].map(termSlotOf), ['first', 'first', 'second', 'second', 'third', 'third', ''])
@@ -42,4 +42,16 @@ test('the 3rd-term layouts read the 1st and 2nd term totals from the C.A. score 
   `)
   const totals = await loadEarlierTermTotals(db, 't', '2025/2026', 'Third Term', ['s1'])
   assert.deepEqual(totals.get('s1').get('numeracy'), { first: 98, second: 82 })
+})
+
+test('attendance % on a result is times present ÷ times school opened × 100', () => {
+  assert.equal(attendanceRateFrom({ timesOpened: '108', daysPresent: '106' }), 98.1)
+  assert.equal(attendanceRateFrom({ timesOpened: '100', daysAbsent: '25' }), 75)
+  assert.equal(attendanceRateFrom({ timesOpened: '100', daysPresent: '90', daysAbsent: '10' }), 90)
+  // Counts that do not add up, or more present than opened, leave the saved percentage alone.
+  assert.equal(attendanceRateFrom({ timesOpened: '100', daysPresent: '90', daysAbsent: '20' }), null)
+  assert.equal(attendanceRateFrom({ timesOpened: '100', daysPresent: '101' }), null)
+  assert.equal(attendanceRateFrom({ timesOpened: '0', daysPresent: '0' }), null)
+  assert.equal(attendanceRateFrom({ daysPresent: '10' }), null)
+  assert.equal(attendanceRateFrom(null), null)
 })

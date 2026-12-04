@@ -9,7 +9,7 @@ import {
   RESULT_TABLE_ROW,
   getBatchTone,
 } from './resultSheetTheme';
-import { normalizeCaComponentDefinitions, resolveResultScoreModel, scoreEntryProblem } from '../utils/resultEngineTransforms';
+import { attendanceFigures, normalizeCaComponentDefinitions, resolveResultScoreModel, scoreEntryProblem } from '../utils/resultEngineTransforms';
 
 // A score above the maximum stays as typed, outlined in red with the reason under it.
 const INVALID_INPUT = '!border-rose-500 ring-2 ring-rose-400/60';
@@ -37,6 +37,14 @@ export default function TeacherResultStudentCard({
   onProfileExtraChange = () => {},
 }) {
   const [behaviourOpen, setBehaviourOpen] = useState(behaviourOpenSaved);
+  // Attendance: three counts in, the percentage worked out (present ÷ opened × 100).
+  const attendance = attendanceFigures(student.profile?.extra, autoDetails);
+  const changeAttendance = (key, value) => {
+    const clean = String(value).replace(/[^0-9]/g, '');
+    onProfileExtraChange(student.id, key, clean);
+    const next = attendanceFigures({ ...(student.profile?.extra || {}), [key]: clean }, autoDetails);
+    onProfileFieldChange(student.id, 'attendanceRate', next.percent ?? 0);
+  };
   const toggleBehaviour = () => setBehaviourOpen(current => {
     try { localStorage.setItem(BEHAVIOUR_OPEN_KEY, current ? '0' : '1'); } catch { /* private mode */ }
     return !current;
@@ -73,7 +81,7 @@ export default function TeacherResultStudentCard({
         </div>
         <div>
           <p className={`micro-label ${RESULT_LABEL}`}>Attendance</p>
-          <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{student.profile?.attendanceRate ?? 0}%</p>
+          <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{attendance.percent ?? student.profile?.attendanceRate ?? 0}%{attendance.opened ? ` (${attendance.present ?? '—'} of ${attendance.opened})` : ''}</p>
         </div>
         <div>
           <p className={`micro-label ${RESULT_LABEL}`}>Promotion</p>
@@ -181,18 +189,28 @@ export default function TeacherResultStudentCard({
           </button>
         {behaviourOpen && (
         <fieldset disabled={profileLocked} className="mt-4 space-y-4 disabled:opacity-70">
+          <div>
+            <p className={`micro-label mb-1 ${RESULT_LABEL}`}>Attendance</p>
+            <p className={`mb-3 text-xs ${RESULT_BODY}`}>Enter the times school opened and the times present (or absent). The percentage is worked out: times present ÷ times school opened × 100.</p>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[['timesOpened', 'Times school opened'], ['daysPresent', 'Times present'], ['daysAbsent', 'Times absent']].map(([key, label]) => (
+                <label key={key} className="block">
+                  <span className={`text-xs ${RESULT_BODY}`}>{label}</span>
+                  <input type="text" inputMode="numeric" maxLength={4} value={student.profile?.extra?.[key] ?? ''}
+                    aria-label={label}
+                    placeholder={autoDetails[key] ? `${autoDetails[key]} (auto)` : key === 'daysAbsent' && attendance.absent !== null && !Number.isNaN(attendance.absent) ? String(attendance.absent) : key === 'daysPresent' && attendance.present !== null && !Number.isNaN(attendance.present) ? String(attendance.present) : ''}
+                    onChange={event => changeAttendance(key, event.target.value)}
+                    className={`mt-1 ${RESULT_INPUT} ${attendance.problem ? INVALID_INPUT : ''}`} />
+                </label>
+              ))}
+              <div>
+                <span className={`text-xs ${RESULT_BODY}`}>Attendance %</span>
+                <p className={`mt-1 rounded-xl border border-[#c9a96e]/40 px-3 py-2 text-sm font-black ${RESULT_HEADING}`} aria-live="polite">{attendance.percent !== null ? `${attendance.percent}%` : '—'}</p>
+              </div>
+            </div>
+            {attendance.problem ? <p role="alert" className={INVALID_NOTE}>{attendance.problem}</p> : null}
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <label className="block">
-              <span className={`micro-label ${RESULT_LABEL}`}>Attendance %</span>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={student.profile?.attendanceRate ?? 0}
-                onChange={event => onProfileFieldChange(student.id, 'attendanceRate', event.target.value)}
-                className={`mt-2 ${RESULT_INPUT}`}
-              />
-            </label>
             <label className="block">
               <span className={`micro-label ${RESULT_LABEL}`}>Promotion Status</span>
               <input
@@ -253,7 +271,7 @@ export default function TeacherResultStudentCard({
               <p className={`mb-3 text-xs ${RESULT_BODY}`}>Filled in for you from the class register, the student's date of birth and Sessions &amp; Terms (shown in grey). Type in a box only to change it.</p>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
-                  ['timesOpened', 'Times school opened', 'numeric'], ['daysPresent', 'Attendance (days)', 'numeric'], ['daysAbsent', 'Days absent', 'numeric'], ['age', 'Age', 'text'],
+                  ['age', 'Age', 'text'],
                   ...(reportCard.layout !== 'secondary' ? [['heightStart', 'Height at start (cm)', 'decimal'], ['heightEnd', 'Height at end (cm)', 'decimal'], ['weightStart', 'Weight at start (kg)', 'decimal'], ['weightEnd', 'Weight at end (kg)', 'decimal']] : []),
                   ['resumptionDate', 'Next term begins', 'text'],
                 ].map(([key, label, mode]) => (

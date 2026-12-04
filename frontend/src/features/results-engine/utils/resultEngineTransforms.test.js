@@ -1,4 +1,4 @@
-import { buildEntryPayload, findScoreEntryProblems, normalizeTeacherSheetResponse, scoreEntryProblem } from './resultEngineTransforms';
+import { attendanceFigures, buildEntryPayload, findScoreEntryProblems, normalizeTeacherSheetResponse, scoreEntryProblem } from './resultEngineTransforms';
 
 const settings = {
   gradingScale: [{ minScore: 70, grade: 'A' }, { minScore: 0, grade: 'F' }],
@@ -78,4 +78,15 @@ describe('a score typed above the maximum is kept as typed and flagged, never cu
     sheet.students[0].rows[0].typed = { ca1: '8', ca2: '8', exam: '60' };
     expect(findScoreEntryProblems(sheet)).toEqual([]);
   });
+});
+
+test('attendance figures: present ÷ times school opened × 100, the missing count worked out, mistakes named', () => {
+  expect(attendanceFigures({ timesOpened: '108', daysPresent: '106' })).toMatchObject({ percent: 98.1, absent: 2, problem: '' });
+  expect(attendanceFigures({ timesOpened: '100', daysAbsent: '25' })).toMatchObject({ present: 75, percent: 75 });
+  expect(attendanceFigures({}, { timesOpened: '60', daysPresent: '60' }).percent).toBe(100);
+  expect(attendanceFigures({ daysPresent: '50' }, { timesOpened: '60', daysPresent: '58' }).percent).toBe(83.3);
+  expect(attendanceFigures({ timesOpened: '60', daysPresent: '61' }).problem).toMatch(/cannot be more/);
+  expect(attendanceFigures({ timesOpened: '60', daysPresent: '50', daysAbsent: '5' }).problem).toMatch(/add up to 55/);
+  expect(attendanceFigures({ timesOpened: '0', daysPresent: '0' }).percent).toBeNull();
+  expect(attendanceFigures({}).percent).toBeNull();
 });

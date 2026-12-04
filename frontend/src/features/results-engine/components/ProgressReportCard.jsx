@@ -54,7 +54,7 @@ function DetailsGrid({ record, extra, summary, secondary }) {
     ['Name', student.name], [secondary ? 'Academic session' : 'School year', record.sessionName],
     ['Class', student.className], ['Term', record.termName],
     ['Admission number', student.displayId], ['No. of times school opened', extra.timesOpened],
-    [secondary ? 'No. of students' : 'No. of pupils in class', summary.classSize], ['Attendance', extra.daysPresent],
+    [secondary ? 'No. of students' : 'No. of pupils in class', summary.classSize], ['Attendance', extra.daysPresent ? `${extra.daysPresent}${summary.attendanceRate ? ` (${summary.attendanceRate}%)` : ''}` : ''],
     ['Age', extra.age], ['Days absent', extra.daysAbsent],
     ...(secondary ? [] : [['Resumption date', extra.resumptionDate]]),
   ];
