@@ -24,3 +24,34 @@ test('Settings sections are offered only to the Owner and Head of School', () =>
   expect(searchIndex(index, 'class register')).toEqual([]);
   expect(searchIndex(index, 'quiz')[0].path).toBe('/roles/student/practice');
 });
+
+const MORE = [
+  ...OWNER,
+  { name: 'Payroll', path: '/roles/owner/payroll' },
+  { name: 'Parent Notifications', path: '/roles/owner/communications' },
+  { name: 'Canteen', path: '/roles/owner/canteen' },
+  { name: 'Classroom', path: '/roles/owner/classroom' },
+];
+
+test('related words, plurals, parts of words and small typos all find the page', () => {
+  const index = buildSearchIndex('owner', MORE);
+  expect(searchIndex(index, 'roles')[0].name).toBe('People');
+  expect(searchIndex(index, 'permission')[0].name).toBe('People');
+  expect(searchIndex(index, 'salary')[0].name).toBe('Payroll');
+  expect(searchIndex(index, 'whatsapp')[0].name).toBe('Parent Notifications');
+  expect(searchIndex(index, 'payrol')[0].name).toBe('Payroll');
+  expect(searchIndex(index, 'payrolll')[0].name).toBe('Payroll');
+  expect(searchIndex(index, 'canten')[0].name).toBe('Canteen');
+  expect(searchIndex(index, 'pupils')[0].name).toBe('People');
+  expect(searchIndex(index, 'homework')[0].name).toBe('Classroom');
+});
+
+test('how-to questions find the guide, after the page itself', () => {
+  const guides = [{ id: 'roles', title: 'Give someone a role (or more than one)', roles: ['owner'], category: 'People', keywords: 'role permission access assign' }];
+  const index = buildSearchIndex('owner', MORE, guides);
+  const results = searchIndex(index, 'how do I assign a role');
+  expect(results.map(entry => entry.name)).toContain('How to: Give someone a role (or more than one)');
+  expect(results.find(entry => entry.help).path).toBe('/roles/owner/help?article=roles');
+  expect(searchIndex(index, 'roles')[0].name).toBe('People');
+  expect(buildSearchIndex('student', MORE, guides).some(entry => entry.help)).toBe(false);
+});

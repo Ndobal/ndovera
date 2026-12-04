@@ -71,3 +71,24 @@ describe('Help Centre approved knowledge catalogue', () => {
     }
   });
 });
+
+describe('step-by-step guides', () => {
+  test('a plain question finds the right guide, and it opens the real page for the role', () => {
+    const { guidePath } = jest.requireActual('./featureGuides');
+    expect(findHelpArticles('how do I record a payment', 'accountant')[0].id).toBe('record-payment');
+    expect(findHelpArticles('give a teacher a role', 'owner')[0].id).toBe('roles');
+    expect(findHelpArticles('times school opened', 'teacher')[0].id).toBe('result-attendance');
+    expect(findHelpArticles('siblings', 'owner')[0].id).toBe('link-parents');
+    const fees = HELP_ARTICLES.find(article => article.id === 'set-fees');
+    expect(guidePath(fees, 'owner')).toBe('/roles/owner/finance');
+    expect(guidePath(fees, 'accountant')).toBe('/roles/accountant/fees');
+    expect(findHelpArticles('canteen', 'accountant').some(article => article.id === 'canteen')).toBe(false);
+  });
+  test('every guide has steps, a category and roles', () => {
+    for (const article of HELP_ARTICLES) {
+      expect(article.steps.length).toBeGreaterThan(0);
+      expect(article.category).toBeTruthy();
+      expect(article.roles.length).toBeGreaterThan(0);
+    }
+  });
+});

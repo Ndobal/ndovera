@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  XMarkIcon, ChevronDoubleLeftIcon, ChevronDoubleRightIcon,
+  XMarkIcon, ChevronDoubleLeftIcon, ChevronDoubleRightIcon, ChevronDownIcon,
   HomeIcon, AcademicCapIcon, DocumentTextIcon, ClipboardDocumentListIcon, ClipboardDocumentCheckIcon,
   VideoCameraIcon, CalendarDaysIcon, ChatBubbleLeftRightIcon, BanknotesIcon, UserGroupIcon,
   BuildingOffice2Icon, BookOpenIcon, BeakerIcon, SparklesIcon, Cog6ToothIcon, ChartBarIcon,
@@ -9,6 +9,8 @@ import {
   PencilSquareIcon, Squares2X2Icon, ArrowUpTrayIcon, BookmarkSquareIcon, CpuChipIcon, ScaleIcon, MagnifyingGlassIcon,
 } from '@heroicons/react/24/outline';
 import { buildSearchIndex, searchIndex } from './sidebarSearch';
+import { activeGroupKey, groupSidebarItems } from './sidebarGroups';
+import { HELP_ARTICLES } from '../../features/help/helpArticles';
 import useFeatureFlags from '../hooks/useFeatureFlags';
 import { getTenantPwaInfo } from '../hooks/useTenantPwaManifest';
 import StaffSubmissionPanel from '../../features/submissions/StaffSubmissionPanel';
@@ -781,7 +783,7 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const searchRef = useRef(null);
-  const searchIndexEntries = useMemo(() => buildSearchIndex(roleKey, sidebarItems), [roleKey, sidebarItems]);
+  const searchIndexEntries = useMemo(() => buildSearchIndex(roleKey, sidebarItems, HELP_ARTICLES), [roleKey, sidebarItems]);
   const results = useMemo(() => searchIndex(searchIndexEntries, query), [searchIndexEntries, query]);
   const openResult = entry => { setQuery(''); onClose(); navigate(entry.path); };
   useEffect(() => {
@@ -828,6 +830,80 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
   useEffect(() => {
     onClose();
   }, [location.pathname, onClose]);
+
+  // The menu in groups of like things; a group opens on a click and the one holding the
+  // open page starts open. Which groups are open is remembered on this device.
+  const sidebarGroups = useMemo(() => groupSidebarItems(sidebarItems), [sidebarItems]);
+  const flatIndex = useMemo(() => new Map(sidebarItems.map((item, index) => [item.path, index])), [sidebarItems]);
+  // Ami and shareholders: their own headings (item.group), each opening the same way.
+  const commandGroups = useMemo(() => {
+    const out = [];
+    for (const item of sidebarItems) {
+      const label = item.group || '';
+      if (!out.length || out[out.length - 1].label !== label) out.push({ label, key: `cmd-${label}`, items: [] });
+      out[out.length - 1].items.push(item);
+    }
+    return out;
+  }, [sidebarItems]);
+  const activeGroup = commandTheme ? activeGroupKey(commandGroups, location.pathname) : activeGroupKey(sidebarGroups, location.pathname);
+  const groupsKey = `ndovera.sidebar.open.${roleKey || 'default'}`;
+  const [openGroups, setOpenGroups] = useState(() => {
+    try { return new Set(JSON.parse(window.localStorage.getItem(groupsKey) || '[]')); } catch { return new Set(); }
+  });
+  const [closedActive, setClosedActive] = useState('');
+  const isGroupOpen = key => openGroups.has(key) || (key === activeGroup && closedActive !== key);
+  const toggleGroup = key => {
+    const open = isGroupOpen(key);
+    setOpenGroups(current => {
+      const next = new Set(current);
+      if (open) next.delete(key); else next.add(key);
+      try { window.localStorage.setItem(groupsKey, JSON.stringify([...next])); } catch { /* private mode */ }
+      return next;
+    });
+    setClosedActive(open && key === activeGroup ? key : '');
+  };
+  const renderSidebarItem = (item, index) => {
+            const Icon = getSidebarIcon(item.name, item.path);
+            const iconCls = 'h-5 w-5 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6';
+            const rowBase = 'group flex items-center gap-3 px-5 py-2.5 rounded-2xl transition-all duration-200 hover:translate-x-1';
+            return (
+            <li key={item.path} className="motion-safe:opacity-0 motion-safe:animate-[sidebarItemIn_0.32s_ease-out_forwards]" style={{ animationDelay: `${Math.min(index * 28, 420)}ms` }}>
+              {item.path === '#submit-work' ? (
+                <button
+                  type="button"
+                  onClick={() => { onClose(); setSubmitOpen(true); }}
+                  className={`${rowBase} w-full text-left font-semibold text-[#2447d8] dark:text-white dark:font-bold hover:bg-blue-50 dark:hover:bg-indigo-500/20`}
+                >
+                  <Icon className={iconCls} />
+                  <span>{item.name}</span>
+                </button>
+              ) : item.path.includes('#') ? (
+                <a
+                  href={item.path}
+                  onClick={onClose}
+                  className={`${rowBase} text-slate-700 dark:text-white dark:font-bold hover:bg-emerald-50 hover:text-slate-900 dark:hover:bg-indigo-500/20 dark:hover:text-white${item.name === 'Overview' ? ' sidebar-overview' : ''}`}
+                >
+                  <Icon className={iconCls} />
+                  <span>{item.name}</span>
+                </a>
+              ) : (
+                <NavLink
+                  to={item.path}
+                  onClick={onClose}
+                  className={({ isActive }) =>
+                    isActive
+                      ? `sidebar-item-active ${rowBase} font-semibold dark:font-bold dark:text-white${item.name === 'Overview' ? ' sidebar-overview' : ''}`
+                      : `${rowBase} text-slate-700 dark:text-white dark:font-bold hover:bg-emerald-50 hover:text-slate-900 dark:hover:bg-indigo-500/20 dark:hover:text-white${item.name === 'Overview' ? ' sidebar-overview' : ''}`
+                  }
+                  end
+                >
+                  <Icon className={iconCls} />
+                  <span>{item.name}</span>
+                </NavLink>
+              )}
+            </li>
+            );
+  };
 
   return (
     <>
@@ -945,69 +1021,56 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
         ) : (
         commandTheme ? (
           <nav className="pb-6" aria-label="Command centre">
-            {sidebarItems.map((item, index) => {
-              const Icon = getSidebarIcon(item.name, item.path);
-              const heading = item.group && item.group !== sidebarItems[index - 1]?.group ? item.group : '';
+            {commandGroups.map(group => {
+              const open = !group.label || isGroupOpen(`cmd-${group.label}`);
               return (
-                <React.Fragment key={item.path}>
-                  {heading ? <p className="px-6 pb-1 pt-4 text-[10px] font-bold uppercase tracking-[0.22em] text-[#8a6a2f] dark:text-[#c9a96e]">{heading}</p> : null}
-                  <NavLink
-                    to={item.path}
-                    onClick={onClose}
-                    end
-                    className={({ isActive }) => `mx-3 flex items-center gap-3 rounded-lg border-l-4 px-3 py-2 text-sm font-semibold transition-colors ${isActive ? 'border-[#c9a96e] bg-[#0b1f3a]/5 text-[#0b1f3a] dark:bg-white/10 dark:text-white' : 'border-transparent text-slate-700 hover:bg-slate-100 hover:text-[#0b1f3a] dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white'}`}
-                  >
-                    <Icon className="h-5 w-5 shrink-0" />
-                    <span>{item.name}</span>
-                  </NavLink>
+                <React.Fragment key={group.label || 'top'}>
+                  {group.label ? (
+                    <button type="button" onClick={() => toggleGroup(`cmd-${group.label}`)} aria-expanded={open} className="mt-2 flex w-full items-center gap-2 px-6 pb-1 pt-2 text-left text-[10px] font-bold uppercase tracking-[0.22em] text-[#8a6a2f] hover:underline dark:text-[#c9a96e]">
+                      <span className="flex-1">{group.label}</span>
+                      <ChevronDownIcon className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {open ? group.items.map(item => {
+                    const Icon = getSidebarIcon(item.name, item.path);
+                    return (
+                      <NavLink
+                        key={item.path}
+                        to={item.path}
+                        onClick={onClose}
+                        end
+                        className={({ isActive }) => `mx-3 flex items-center gap-3 rounded-lg border-l-4 px-3 py-2 text-sm font-semibold transition-colors ${isActive ? 'border-[#c9a96e] bg-[#0b1f3a]/5 text-[#0b1f3a] dark:bg-white/10 dark:text-white' : 'border-transparent text-slate-700 hover:bg-slate-100 hover:text-[#0b1f3a] dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white'}`}
+                      >
+                        <Icon className="h-5 w-5 shrink-0" />
+                        <span>{item.name}</span>
+                      </NavLink>
+                    );
+                  }) : null}
                 </React.Fragment>
               );
             })}
           </nav>
         ) : (
         <ul className="pb-4">
-          {sidebarItems.map((item, index) => {
-            const Icon = getSidebarIcon(item.name, item.path);
-            const iconCls = 'h-5 w-5 shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6';
-            const rowBase = 'group flex items-center gap-3 px-5 py-2.5 rounded-2xl transition-all duration-200 hover:translate-x-1';
-            return (
-            <li key={item.path} className="motion-safe:opacity-0 motion-safe:animate-[sidebarItemIn_0.32s_ease-out_forwards]" style={{ animationDelay: `${Math.min(index * 28, 420)}ms` }}>
-              {item.path === '#submit-work' ? (
-                <button
-                  type="button"
-                  onClick={() => { onClose(); setSubmitOpen(true); }}
-                  className={`${rowBase} w-full text-left font-semibold text-[#2447d8] dark:text-white dark:font-bold hover:bg-blue-50 dark:hover:bg-indigo-500/20`}
-                >
-                  <Icon className={iconCls} />
-                  <span>{item.name}</span>
-                </button>
-              ) : item.path.includes('#') ? (
-                <a
-                  href={item.path}
-                  onClick={onClose}
-                  className={`${rowBase} text-slate-700 dark:text-white dark:font-bold hover:bg-emerald-50 hover:text-slate-900 dark:hover:bg-indigo-500/20 dark:hover:text-white${item.name === 'Overview' ? ' sidebar-overview' : ''}`}
-                >
-                  <Icon className={iconCls} />
-                  <span>{item.name}</span>
-                </a>
-              ) : (
-                <NavLink
-                  to={item.path}
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    isActive
-                      ? `sidebar-item-active ${rowBase} font-semibold dark:font-bold dark:text-white${item.name === 'Overview' ? ' sidebar-overview' : ''}`
-                      : `${rowBase} text-slate-700 dark:text-white dark:font-bold hover:bg-emerald-50 hover:text-slate-900 dark:hover:bg-indigo-500/20 dark:hover:text-white${item.name === 'Overview' ? ' sidebar-overview' : ''}`
-                  }
-                  end
-                >
-                  <Icon className={iconCls} />
-                  <span>{item.name}</span>
-                </NavLink>
-              )}
+          {sidebarGroups.map(group => (group.key === 'top' || group.items.length === 1 ? group.items.map(item => renderSidebarItem(item, flatIndex.get(item.path) || 0)) : (
+            <li key={`group-${group.key}`}>
+              <button
+                type="button"
+                onClick={() => toggleGroup(group.key)}
+                aria-expanded={isGroupOpen(group.key)}
+                className="group flex w-full items-center gap-3 rounded-2xl px-5 py-2.5 text-left text-sm font-bold text-slate-700 transition hover:bg-emerald-50 hover:text-slate-900 dark:text-white dark:hover:bg-indigo-500/20"
+              >
+                <span className="flex-1">{group.label}</span>
+                <span className="rounded-full bg-slate-100 px-2 text-[11px] font-bold text-slate-700 dark:bg-white/10 dark:text-slate-200">{group.items.length}</span>
+                <ChevronDownIcon className={`h-4 w-4 shrink-0 transition-transform ${isGroupOpen(group.key) ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+              {isGroupOpen(group.key) ? (
+                <ul className="ml-4 border-l border-slate-200 pl-1 dark:border-white/10">
+                  {group.items.map(item => renderSidebarItem(item, flatIndex.get(item.path) || 0))}
+                </ul>
+              ) : null}
             </li>
-            );
-          })}
+          )))}
         </ul>
         ))}
       </aside>

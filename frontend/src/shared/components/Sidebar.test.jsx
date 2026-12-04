@@ -21,9 +21,24 @@ test('the sidebar search finds a Settings section and Enter opens it', () => {
   expect(mockNavigate).toHaveBeenCalledWith('/roles/owner/settings?tab=Class%20Register');
   // Searching "receipt" finds the Finance page from its everyday words too.
   fireEvent.change(box, { target: { value: 'receipt' } });
-  expect(screen.getByRole('button', { name: /Finance/, hidden: true })).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: /^Finance/, hidden: true }).length).toBeGreaterThan(0);
   // "/" jumps to the search box.
   box.blur();
   fireEvent.keyDown(window, { key: '/' });
   expect(document.activeElement).toBe(box);
+});
+
+test('the menu shows groups that open on a click; the open page’s group starts open', () => {
+  window.localStorage.clear();
+  render(<Sidebar />);
+  const money = screen.getByRole('button', { name: /^Money/, hidden: true });
+  expect(money.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText('Payroll')).toBeNull();
+  fireEvent.click(money);
+  expect(money.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('Payroll')).toBeTruthy();
+  fireEvent.click(money);
+  expect(screen.queryByText('Payroll')).toBeNull();
+  // Overview is always on top, outside the groups.
+  expect(screen.getByText('Overview')).toBeTruthy();
 });
