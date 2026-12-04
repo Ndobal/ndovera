@@ -612,3 +612,8 @@
 /* Small words on tints. */
 :root:not(.dark) [class~="text-rose-600"] { color: #be123c; }
 :root:not(.dark) .dashboard-bg > main [class~="text-slate-500"] { color: #475569; }
+
+/* An NDOVERA support session's banner sits at the very bottom; the page and its bottom bars move
+   up above it so no button is hidden under it (App.js sets --support-banner to its height). */
+body.support-session { padding-bottom: var(--support-banner, 0px); }
+body.support-session .bottom-nav { bottom: var(--support-banner, 0px); }

@@ -46,6 +46,8 @@ export async function ensureFeeEngineTables(db: D1Database) {
     // Per term: how fees are set (by class, or each student's own) and what happens
     // to debts from earlier terms when this term's accounts are created.
     `CREATE TABLE IF NOT EXISTS fee_term_settings (tenant_id TEXT NOT NULL, term_id TEXT NOT NULL, debt_mode TEXT NOT NULL DEFAULT 'carry', fee_mode TEXT NOT NULL DEFAULT 'class', decided_by TEXT, decided_at TEXT, written_off_at TEXT, written_off_amount REAL, written_off_students INTEGER, PRIMARY KEY (tenant_id, term_id))`,
+    // An optional item (Lessons, Extra care…): the students who take it this term. Only they pay it.
+    `CREATE TABLE IF NOT EXISTS fee_optional_takers (tenant_id TEXT NOT NULL, term_id TEXT NOT NULL, item_key TEXT NOT NULL, student_id TEXT NOT NULL, added_by TEXT, added_at TEXT NOT NULL, PRIMARY KEY (tenant_id, term_id, item_key, student_id))`,
     // Changes saved as a draft: kept as entered, applied to nobody until published.
     `CREATE TABLE IF NOT EXISTS fee_term_drafts (tenant_id TEXT NOT NULL, term_id TEXT NOT NULL, payload_json TEXT NOT NULL, saved_by TEXT, saved_at TEXT NOT NULL, PRIMARY KEY (tenant_id, term_id))`,
   ]) await db.prepare(statement).run()
@@ -124,18 +126,36 @@ export async function loadStudentAmounts(db: D1Database, tenantId: string, termI
   return out
 }
 
+/** Optional items: item (lower-case) → the students who take it this term. One indexed read. */
+export type OptionalTakers = Map<string, Set<string>>
+
+export async function loadOptionalTakers(db: D1Database, tenantId: string, termId: string): Promise<OptionalTakers> {
+  await ensureFeeEngineTables(db)
+  const rows = await db.prepare(`SELECT item_key, student_id FROM fee_optional_takers WHERE tenant_id = ? AND term_id = ?`).bind(tenantId, termId).all()
+  const out: OptionalTakers = new Map()
+  for (const row of (rows.results || []) as Record<string, any>[]) {
+    const key = String(row.item_key)
+    const set = out.get(key) || new Set<string>()
+    set.add(String(row.student_id))
+    out.set(key, set)
+  }
+  return out
+}
+
 /**
  * The issueBills hooks that apply each student's own amounts (and, by student, nothing else).
  * A student in a fee group (staff child, scholarship…) pays the group's rate for their section
  * in place of every class item; their own extras (club fee, excursions) are still billed.
  */
-function studentBilling(students: StudentAmounts, feeMode = 'class', groupRates: GroupRates = new Map()) {
+function studentBilling(students: StudentAmounts, feeMode = 'class', groupRates: GroupRates = new Map(), takers: OptionalTakers = new Map()) {
   // A group member with no individual amounts is billed the class fee in full; the group rate
   // is then given as a discount (applyGroupDiscounts), so everyone sees the class fee, the
   // discount and what is due. Individual amounts are billed as entered and win over a group.
   return {
     amountFor: (studentId: string, item: string) => students.get(studentId)?.amounts.get(item.toLowerCase())?.amount ?? (feeMode === 'student' && !groupRates.has(studentId) ? 0 : undefined),
     extraItems: (studentId: string) => [...(students.get(studentId)?.amounts.values() || [])].map(entry => ({ name: entry.name, amount: entry.amount, frequency: 'term' })),
+    // An optional item is billed only to the students ticked for it.
+    takes: (studentId: string, item: string) => Boolean(takers.get(item.toLowerCase())?.has(studentId)),
   }
 }
 
@@ -151,13 +171,16 @@ export async function applyGroupDiscounts(db: D1Database, options: { tenantId: s
   const ids = options.studentIds.filter(id => rates.has(id))
   if (!ids.length) return 0
   const own = await loadStudentAmounts(db, options.tenantId, options.term.id)
+  const optionalNames = new Set((await listStructures(db, options.tenantId, { termId: options.term.id })).filter(Boolean)
+    .flatMap(structure => structure!.items).filter(item => !item.required && item.amount > 0).map(item => item.name.toLowerCase()))
   const ledger = await loadLedger(db, options.tenantId, ids)
   let applied = 0
   for (const studentId of ids) {
     const rate = rates.get(studentId)!
     const termCharges = ledger.charges.filter(charge => charge.termId === options.term.id && charge.status !== 'cancelled' && String(charge.studentId) === studentId)
     // The class's own items (an extra such as a club fee has no item of the class's fee set).
-    const classCharges = termCharges.filter(charge => charge.structured && 'itemId' in charge && charge.itemId)
+    // Optional items a member takes (Lessons, Extra care…) are paid on top of the group's rate.
+    const classCharges = termCharges.filter(charge => charge.structured && 'itemId' in charge && charge.itemId && !optionalNames.has(String(charge.feeItem).toLowerCase()))
     if (!classCharges.length) continue
     const mine = own.get(studentId)
     if (mine && classCharges.some(charge => mine.amounts.has(String(charge.feeItem).toLowerCase()))) continue
@@ -445,6 +468,12 @@ export async function getTermGrid(db: D1Database, tenantId: string, term: TermRe
       columns.push({ name: item.name, required: item.required, frequency: item.frequency })
     }
   }
+  // A class that does not pay an item stores it at 0 (never "required"): the classes that pay it say
+  // whether it is optional.
+  for (const column of columns) {
+    const paid = structures.flatMap(structure => structure.items).filter(item => item.name.toLowerCase() === column.name.toLowerCase() && item.amount > 0)
+    if (paid.length) column.required = paid.some(item => item.required)
+  }
   const students = await loadStudentAmounts(db, tenantId, term.id)
   // An item only some students pay still needs its column.
   for (const entry of students.values()) {
@@ -464,8 +493,12 @@ export async function getTermGrid(db: D1Database, tenantId: string, term: TermRe
   })
   const billed = await db.prepare(`SELECT COUNT(DISTINCT student_id) AS n FROM fee_obligations WHERE tenant_id = ? AND term_id = ? AND structure_id IS NOT NULL AND status != 'cancelled'`).bind(tenantId, term.id).first() as Record<string, any>
   const settings = await getDebtSettings(db, tenantId, term.id)
+  const takerMap = await loadOptionalTakers(db, tenantId, term.id)
+  // Optional items: who takes each (by the item's name as shown).
+  const takers: Record<string, string[]> = {}
+  for (const column of columns) if (!column.required) takers[column.name] = [...(takerMap.get(column.name.toLowerCase()) || [])]
   return {
-    term, columns, rows, students: studentRowsOut(students), configured: structures.length > 0, feeMode: settings.feeMode,
+    term, columns, rows, students: studentRowsOut(students), configured: structures.length > 0, feeMode: settings.feeMode, takers,
     lock: await getTermLock(db, tenantId, term.id),
     debt: settings,
     billedStudents: Number(billed?.n || 0),
@@ -566,21 +599,30 @@ type BilledAction =
 async function billedChanges(db: D1Database, tenantId: string, termId: string, s: {
   plan: Map<string, Map<string, number>>, existing: Map<string, Structure>, oldStudents: StudentAmounts, newStudents: StudentAmounts,
   oldMode: string, newMode: string,
+  // Optional items (lower-case) after this save, and who takes each: nobody else pays them.
+  newOptional?: Set<string>, takers?: OptionalTakers,
 }) {
   const rows = await db.prepare(`SELECT * FROM fee_obligations WHERE tenant_id = ? AND term_id = ? AND structure_id IS NOT NULL AND status != 'cancelled'`).bind(tenantId, termId).all()
   const obligations = ((rows.results || []) as Record<string, any>[]).map(mapObligation)
   // By student, a class's row is only a starting point: nobody pays it unless it is entered for them.
-  const oldClass = (classId: string, key: string) => (s.oldMode === 'student' ? 0 : s.existing.get(classId)?.items.find(item => item.name.toLowerCase() === key)?.amount ?? 0)
-  const newClass = (classId: string, key: string) => {
+  const takes = (studentId: string, key: string) => Boolean(s.takers?.get(key)?.has(studentId))
+  const oldClass = (classId: string, key: string, studentId: string) => {
+    if (s.oldMode === 'student') return 0
+    const item = s.existing.get(classId)?.items.find(entry => entry.name.toLowerCase() === key)
+    if (item && item.amount > 0 && !item.required && !takes(studentId, key)) return 0
+    return item?.amount ?? 0
+  }
+  const newClass = (classId: string, key: string, studentId: string) => {
     if (s.newMode === 'student') return 0
+    if (s.newOptional?.has(key) && !takes(studentId, key)) return 0
     const next = s.plan.get(classId)
     // A class left out of the table keeps its fees.
     if (!next) return s.existing.get(classId)?.items.find(item => item.name.toLowerCase() === key)?.amount ?? 0
     for (const [name, amount] of next) if (name.toLowerCase() === key) return amount
     return 0
   }
-  const amount = (students: StudentAmounts, classFor: (classId: string, key: string) => number, studentId: string, classId: string, key: string) =>
-    students.get(studentId)?.amounts.get(key)?.amount ?? classFor(classId, key)
+  const amount = (students: StudentAmounts, classFor: (classId: string, key: string, studentId: string) => number, studentId: string, classId: string, key: string) =>
+    students.get(studentId)?.amounts.get(key)?.amount ?? classFor(classId, key, studentId)
   const own = (studentId: string, key: string) => s.oldStudents.get(studentId)?.amounts.has(key) || s.newStudents.get(studentId)?.amounts.has(key)
 
   const actions: BilledAction[] = []
@@ -686,7 +728,9 @@ export async function saveTermGrid(db: D1Database, options: {
 
   const existingList = (await listStructures(db, options.tenantId, { termId: options.term.id })).filter(Boolean) as Structure[]
   const existing = new Map(existingList.map(structure => [structure.classId, structure]))
-  const { impact, actions, affected } = await billedChanges(db, options.tenantId, options.term.id, { plan, existing, oldStudents, newStudents, oldMode, newMode })
+  const takers = await loadOptionalTakers(db, options.tenantId, options.term.id)
+  const newOptional = new Set(columns.filter(column => !column.required).map(column => column.name.toLowerCase()))
+  const { impact, actions, affected } = await billedChanges(db, options.tenantId, options.term.id, { plan, existing, oldStudents, newStudents, oldMode, newMode, newOptional, takers })
   if (impact.length && !['adjust_existing', 'future_only'].includes(String(options.changeMode))) {
     throw new FinanceError(`${affected} student${affected === 1 ? ' has' : 's have'} already been billed. Choose what should happen to them.`, 409, { needsDecision: true, affectedStudents: affected, changes: impact })
   }
@@ -753,7 +797,7 @@ export async function saveTermGrid(db: D1Database, options: {
     for (const [structureId, students] of additions) {
       const structure = await getStructure(db, options.tenantId, structureId)
       if (structure?.status !== 'published') continue
-      const result = await issueBills(db, { tenantId: options.tenantId, structureId, actor: options.actor, students, legacyBilledStudentIds: new Set(), ...studentBilling(newStudents, newMode, await loadGroupRates(db, options.tenantId, options.term)) })
+      const result = await issueBills(db, { tenantId: options.tenantId, structureId, actor: options.actor, students, legacyBilledStudentIds: new Set(), ...studentBilling(newStudents, newMode, await loadGroupRates(db, options.tenantId, options.term), takers) })
       adjusted += result.issued
     }
   }
@@ -773,7 +817,7 @@ export async function lockTerm(db: D1Database, options: { tenantId: string, acto
   const structures = (await listStructures(db, options.tenantId, { termId: options.term.id })).filter(Boolean) as NonNullable<Awaited<ReturnType<typeof getStructure>>>[]
   if (!structures.length) throw new FinanceError(`Set up ${options.term.name} fees before locking them.`)
   const debt = await getDebtSettings(db, options.tenantId, options.term.id)
-  const own = studentBilling(await loadStudentAmounts(db, options.tenantId, options.term.id), debt.feeMode, await loadGroupRates(db, options.tenantId, options.term))
+  const own = studentBilling(await loadStudentAmounts(db, options.tenantId, options.term.id), debt.feeMode, await loadGroupRates(db, options.tenantId, options.term), await loadOptionalTakers(db, options.tenantId, options.term.id))
   let issued = 0
   const students = new Set<string>()
   for (const structure of structures) {
@@ -845,7 +889,7 @@ export async function billStudents(db: D1Database, options: { tenantId: string, 
   const structures = (await listStructures(db, options.tenantId, { termId: options.term.id })).filter(Boolean) as NonNullable<Awaited<ReturnType<typeof getStructure>>>[]
   const byClass = new Map(structures.map(structure => [structure.classId, structure]))
   const debt = await getDebtSettings(db, options.tenantId, options.term.id)
-  const own = studentBilling(await loadStudentAmounts(db, options.tenantId, options.term.id), debt.feeMode, await loadGroupRates(db, options.tenantId, options.term))
+  const own = studentBilling(await loadStudentAmounts(db, options.tenantId, options.term.id), debt.feeMode, await loadGroupRates(db, options.tenantId, options.term), await loadOptionalTakers(db, options.tenantId, options.term.id))
   let created = 0
   const noFees: string[] = []
   const billed: string[] = []
@@ -1177,4 +1221,95 @@ export async function resolveClassMove(db: D1Database, options: { tenantId: stri
     auditStatement(db, options.tenantId, { actor: options.actor, action: 'class_move_fees', studentId: options.student.studentId, termId: options.term.id, newValue: { from: options.fromClassId, to: options.student.classId, decision: options.decision, changes } }),
   ])
   return { decision: options.decision, changes }
+}
+
+// ─── Optional items: only the students ticked pay ────────────────────────────
+
+/**
+ * Save who takes an optional item (Lessons, Extra care…) this term. When the term's accounts
+ * already exist, a student newly ticked is billed the item now, and a student unticked has an
+ * unpaid charge cancelled (or a paid one credited back), each change recorded. A student with
+ * their own amount for the item is left as set.
+ */
+export async function saveOptionalTakers(db: D1Database, options: {
+  tenantId: string, actor: Actor, term: TermRef, item: string, studentIds: string[], enrollments: Enrollment[],
+}) {
+  await ensureFeeEngineTables(db)
+  const key = String(options.item || '').trim().toLowerCase()
+  if (!key) throw new FinanceError('Choose the fee item.')
+  const structures = (await listStructures(db, options.tenantId, { termId: options.term.id })).filter(Boolean) as Structure[]
+  const paying = structures.flatMap(structure => structure.items.map(item => ({ structure, item }))).filter(entry => entry.item.name.toLowerCase() === key && entry.item.amount > 0)
+  if (!paying.length) throw new FinanceError(`"${options.item}" is not a fee item with an amount this term.`, 404)
+  if (paying.some(entry => entry.item.required)) throw new FinanceError(`"${options.item}" is paid by everyone in its classes. Tick "Optional" on it and save the fees first.`, 409)
+  const onRegister = new Map(options.enrollments.map(row => [row.studentId, row]))
+  const wanted = new Set([...new Set(options.studentIds.map(String))].filter(id => onRegister.has(id)))
+  const before = (await loadOptionalTakers(db, options.tenantId, options.term.id)).get(key) || new Set<string>()
+  const added = [...wanted].filter(id => !before.has(id))
+  const removed = [...before].filter(id => !wanted.has(id))
+  const now = new Date().toISOString()
+  const termMode = (await getDebtSettings(db, options.tenantId, options.term.id)).feeMode
+  const statements: D1PreparedStatement[] = [
+    ...removed.map(id => db.prepare(`DELETE FROM fee_optional_takers WHERE tenant_id = ? AND term_id = ? AND item_key = ? AND student_id = ?`).bind(options.tenantId, options.term.id, key, id)),
+    ...added.map(id => db.prepare(`INSERT OR IGNORE INTO fee_optional_takers (tenant_id, term_id, item_key, student_id, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(options.tenantId, options.term.id, key, id, options.actor.name || null, now)),
+  ]
+  for (let index = 0; index < statements.length; index += 80) await db.batch(statements.slice(index, index + 80))
+
+  // Accounts already created this term: bring them into line, in a few batches whatever the number
+  // of students (Ndovera's plan allows 50 database queries a request).
+  const own = await loadStudentAmounts(db, options.tenantId, options.term.id)
+  const hasOwn = (studentId: string) => own.get(studentId)?.amounts.has(key)
+  const changed = [...added, ...removed].filter(id => !hasOwn(id))
+  const charges = changed.length ? await chargesFor(db, options.tenantId, options.term.id, changed) : []
+  const hasAccount = new Set(charges.map(row => String(row.student_id)))
+  const itemCharges = charges.filter(row => row.status !== 'cancelled' && String(row.fee_item).toLowerCase() === key)
+  const byClass = new Map(paying.map(entry => [entry.structure.classId, entry]))
+  const groupRates = await loadGroupRates(db, options.tenantId, options.term)
+  const writes: D1PreparedStatement[] = []
+  let billed = 0
+  for (const studentId of added) {
+    // Only students whose account exists; the rest are billed with everyone when accounts are made.
+    if (hasOwn(studentId) || !hasAccount.has(studentId) || itemCharges.some(row => String(row.student_id) === studentId)) continue
+    const student = onRegister.get(studentId)!
+    const entry = byClass.get(student.classId)
+    if (!entry || entry.structure.status !== 'published' || (termMode === 'student' && !groupRates.has(studentId))) continue
+    const { structure, item } = entry
+    const scope = item.frequency === 'annual' ? `session:${structure.sessionId}` : item.frequency === 'once' ? 'once' : `term:${structure.termId}`
+    const derived = deriveObligation(item.amount, 0, false, 0, false)
+    writes.push(db.prepare(`INSERT OR IGNORE INTO fee_obligations (id, tenant_id, student_id, student_name, class_id, class_name, session_id, session_name, term_id, term_name,
+        structure_id, item_id, fee_item, frequency, bill_key, amount, adjustments_total, waived, net_amount, amount_paid, balance, status, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?)`).bind(
+      `feeob-${crypto.randomUUID()}`, options.tenantId, studentId, student.studentName || null, structure.classId, structure.className,
+      structure.sessionId, structure.sessionName, structure.termId, structure.termName, structure.id, item.id, item.name, item.frequency, `${studentId}|${scope}|${key}`,
+      item.amount, derived.net, derived.balance, derived.status, options.actor.name || null, now, now))
+    billed += 1
+  }
+  const reason = `No longer takes ${options.item} (${options.term.name})`
+  const credits: Record<string, any>[] = []
+  let removedCharges = 0
+  for (const row of itemCharges.filter(row => removed.includes(String(row.student_id)) && !hasOwn(String(row.student_id)))) {
+    const charge = mapObligation(row)
+    removedCharges += 1
+    if (charge.amountPaid > 0) { credits.push(row); continue }
+    writes.push(db.prepare(`UPDATE fee_obligations SET status = 'cancelled', balance = 0, cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND amount_paid = 0`).bind(now, reason, now, charge.id, options.tenantId))
+    writes.push(auditStatement(db, options.tenantId, { actor: options.actor, action: 'obligation_cancelled', studentId: charge.studentId, sessionId: charge.sessionId, termId: charge.termId, obligationId: charge.id, oldValue: { status: charge.status, balance: charge.balance }, newValue: { status: 'cancelled' }, reason }))
+  }
+  for (let index = 0; index < writes.length; index += 80) await db.batch(writes.slice(index, index + 80))
+  // Money already paid for it: credited back to the student's account (rare; one at a time).
+  for (const row of credits) {
+    const charge = mapObligation(row)
+    await addAdjustment(db, { tenantId: options.tenantId, obligationId: charge.id, kind: 'credit', amount: charge.netAmount, reason, actor: options.actor })
+  }
+  await auditStatement(db, options.tenantId, { actor: options.actor, action: 'optional_fee_takers_saved', sessionId: options.term.sessionId, termId: options.term.id, newValue: { item: options.item, takers: wanted.size, added: added.length, removed: removed.length, billed, removedCharges } }).run()
+  return { takers: wanted.size, added: added.length, removed: removed.length, billed, removedCharges }
+}
+
+/** This term's class-fee charges for some students: one read, in chunks of 90 ids. */
+async function chargesFor(db: D1Database, tenantId: string, termId: string, studentIds: string[]) {
+  const out: Record<string, any>[] = []
+  for (let index = 0; index < studentIds.length; index += 90) {
+    const chunk = studentIds.slice(index, index + 90)
+    const rows = await db.prepare(`SELECT * FROM fee_obligations WHERE tenant_id = ? AND student_id IN (${chunk.map(() => '?').join(',')}) AND term_id = ? AND structure_id IS NOT NULL`).bind(tenantId, ...chunk, termId).all()
+    out.push(...((rows.results || []) as Record<string, any>[]))
+  }
+  return out
 }

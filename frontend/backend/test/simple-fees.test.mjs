@@ -894,3 +894,34 @@ test('one press at a new term: last term’s fees carried forward and every acco
   assert.deepEqual([account(after, 'ada').classMove, account(after, 'ada').totalPayable], [null, 170000 + account(after, 'ada').outstanding])
   assert.equal((await call('owner', 'GET', '/api/school/finance/simple/overview')).body.counts.classMoves, 0)
 })
+
+test('an optional item (Lessons) set for the whole school is paid only by the students ticked for it, before and after accounts exist', async () => {
+  const { call, db } = await setup()
+  const columns = [{ name: 'Tuition' }, { name: 'Lessons', required: false }]
+  const rows = [{ classId: 'jss1', amounts: { Tuition: 100000, Lessons: 15000 } }, { classId: 'jss2', amounts: { Tuition: 110000, Lessons: 15000 } }]
+  assert.equal((await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', columns, rows })).status, 200)
+  let grid = (await call('owner', 'GET', '/api/school/finance/simple/grid?termId=t26-1')).body.grid
+  assert.deepEqual(grid.columns.map(column => [column.name, column.required]), [['Tuition', true], ['Lessons', false]])
+  assert.deepEqual(grid.takers, { Lessons: [] })
+  assert.equal((await call('owner', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Tuition', studentIds: ['ada'] })).status, 409, 'Tuition is for everyone')
+
+  // Ada takes Lessons; the accounts are made: only she pays it.
+  const ticked = await call('owner', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: ['ada', 'nobody'] })
+  assert.equal(ticked.status, 200, JSON.stringify(ticked.body))
+  assert.equal(ticked.body.takers, 1, 'only students on the register')
+  assert.deepEqual((await call('owner', 'GET', '/api/school/finance/simple/grid?termId=t26-1')).body.grid.takers, { Lessons: ['ada'] })
+  assert.equal((await call('owner', 'POST', '/api/school/finance/simple/lock', { termId: 't26-1' })).status, 200)
+  let accounts = (await call('bursar', 'GET', '/api/school/finance/simple/accounts')).body.accounts
+  assert.deepEqual([account(accounts, 'ada').termFee, account(accounts, 'bola').termFee], [115000, 100000])
+
+  // Later: Bola starts Lessons, Ada stops. Bola is billed now; Ada's unpaid charge is cancelled (recorded).
+  const moved = await call('owner', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: ['bola'] })
+  assert.deepEqual([moved.body.billed, moved.body.removedCharges], [1, 1])
+  accounts = (await call('bursar', 'GET', '/api/school/finance/simple/accounts')).body.accounts
+  assert.deepEqual([account(accounts, 'ada').totalPayable, account(accounts, 'bola').totalPayable], [100000, 115000])
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM finance_audit WHERE action = 'obligation_cancelled' AND reason LIKE 'No longer takes Lessons%'`).get().n, 1)
+  // Ticking again changes nothing and never bills twice.
+  assert.deepEqual((await call('owner', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: ['bola'] })).body.billed, 0)
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM fee_obligations WHERE student_id = 'bola' AND fee_item = 'Lessons' AND status != 'cancelled'`).get().n, 1)
+  assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: [] })).status, 200, 'the accountant can when fees are open to all')
+})

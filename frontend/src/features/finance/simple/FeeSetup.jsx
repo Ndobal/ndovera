@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { bulkEdit, discardFeeDraft, getFeeSource, getTermGrid, naira, previewChanges, rowTotal, saveTermGrid, studentTotal } from './simpleFeesApi';
+import { bulkEdit, discardFeeDraft, getFeeSource, getTermGrid, naira, previewChanges, rowTotal, saveOptionalTakers, saveTermGrid, studentTotal } from './simpleFeesApi';
 import { askConfirm } from '../../../shared/components/AppDialog';
 
 // A term's fees as one table: classes down the side, fee items across the top,
@@ -24,7 +24,7 @@ const STICKY_BODY = 'bg-[#b5e3f4] dark:bg-slate-900';
 const AUTOSAVE_MS = 3000;
 const CELL ='w-28 rounded-lg border border-[#c9a96e]/45 bg-white px-2 py-1 text-right text-sm text-[#191970] disabled:bg-slate-50';
 
-function ColumnEditor({ column, rows, scope = 'classes', onApply, onRename, onRemove, onClose }) {
+function ColumnEditor({ column, rows, scope = 'classes', onApply, onRename, onRemove, onClose, onOptional }) {
   const [mode, setMode] = useState('increase');
   const [value, setValue] = useState('');
   const [name, setName] = useState(column.name);
@@ -50,6 +50,12 @@ function ColumnEditor({ column, rows, scope = 'classes', onApply, onRename, onRe
             <table className="w-full"><tbody>{changes.map(line => <tr key={line.className}><td className="py-0.5">{line.className}</td><td className="text-right">{naira(line.from)}</td><td className="px-2">→</td><td className="text-right font-bold">{naira(line.to)}</td></tr>)}</tbody></table>
           </div>
         )}
+        {onOptional && (
+          <label className="mt-3 flex items-start gap-2 rounded-xl bg-[#fff6e0] p-3 text-sm">
+            <input type="checkbox" className="mt-1" checked={column.required === false} onChange={event => onOptional(event.target.checked)} />
+            <span><strong>Optional</strong> — only the students you tick pay it (Lessons, Extra care…). After publishing, press <em>Who takes it</em> under the item to tick them.</span>
+          </label>
+        )}
         <details className="mt-3 text-sm">
           <summary className="cursor-pointer font-bold text-[#800020]">Rename or remove this item</summary>
           <div className="mt-2 flex flex-wrap gap-2">
@@ -61,6 +67,75 @@ function ColumnEditor({ column, rows, scope = 'classes', onApply, onRename, onRe
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" className={SECONDARY} onClick={onClose}>Cancel</button>
           <button type="button" className={PRIMARY} disabled={mode === 'individual' ? false : !changes.length} onClick={() => (mode === 'individual' ? onClose() : onApply(next))}>{mode === 'individual' ? 'Done' : 'Apply'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Who takes an optional item this term: tick students (a whole class at once), then save. Students
+ * already billed are billed or have the charge removed at once; everyone else pays it when billed.
+ */
+function TakersDialog({ item, termId, register, taken, onClose, onSaved }) {
+  const [ticked, setTicked] = useState(() => new Set(taken));
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const needle = query.trim().toLowerCase();
+  const classes = useMemo(() => {
+    const byClass = new Map();
+    for (const student of register) {
+      if (needle && !`${student.studentName} ${student.className}`.toLowerCase().includes(needle)) continue;
+      const key = student.classId || '';
+      if (!byClass.has(key)) byClass.set(key, { className: student.className || 'No class', students: [] });
+      byClass.get(key).students.push(student);
+    }
+    return [...byClass.values()].sort((left, right) => left.className.localeCompare(right.className));
+  }, [register, needle]);
+  const toggle = (ids, on) => setTicked(previous => {
+    const next = new Set(previous);
+    ids.forEach(id => (on ? next.add(id) : next.delete(id)));
+    return next;
+  });
+  async function save() {
+    setBusy(true); setError('');
+    try {
+      const result = await saveOptionalTakers(termId, item, [...ticked]);
+      onSaved(result);
+    } catch (err) { setError(err.message || 'Could not save.'); setBusy(false); }
+  }
+  return (
+    <div className="fixed inset-0 z-[95] flex items-center justify-center bg-[#191970]/60 p-3" role="dialog" aria-modal="true" aria-label={`Who takes ${item}`}>
+      <div className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-3xl bg-white p-5 text-[#191970] shadow-2xl">
+        <h2 className="text-lg font-black text-[#800000]">Who takes {item}?</h2>
+        <p className="mt-1 text-sm">Only the students ticked pay {item}. {ticked.size} ticked.</p>
+        <input type="search" aria-label="Find a student" placeholder="Find a student or class" className="mt-3 w-full rounded-xl border border-[#c9a96e]/45 bg-white p-2 text-sm text-[#191970]" value={query} onChange={event => setQuery(event.target.value)} />
+        <div className="mt-3 flex-1 space-y-3 overflow-y-auto">
+          {classes.map(group => {
+            const ids = group.students.map(student => student.studentId);
+            const all = ids.every(id => ticked.has(id));
+            return (
+              <fieldset key={group.className} className="rounded-xl border border-[#c9a96e]/40 p-2">
+                <legend className="px-1 text-xs font-black uppercase text-[#800020]">
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={all} onChange={event => toggle(ids, event.target.checked)} aria-label={`Whole of ${group.className}`} /> {group.className}</label>
+                </legend>
+                <div className="grid gap-1 sm:grid-cols-2">
+                  {group.students.map(student => (
+                    <label key={student.studentId} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={ticked.has(student.studentId)} onChange={event => toggle([student.studentId], event.target.checked)} /> {student.studentName}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            );
+          })}
+          {!classes.length && <p className="text-sm">No students match.</p>}
+        </div>
+        {error && <p role="alert" className="mt-2 rounded-xl bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-800">{error}</p>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className={SECONDARY} onClick={onClose}>Cancel</button>
+          <button type="button" className={PRIMARY} disabled={busy} onClick={save}>{busy ? 'Saving…' : `Save (${ticked.size})`}</button>
         </div>
       </div>
     </div>
@@ -224,7 +299,7 @@ function FeeModeTabs({ mode, editable, onChange }) {
         {FEE_MODE_TABS.map(([key, label]) => (
           <button key={key} type="button" role="tab" aria-selected={mode === key} disabled={!editable && mode !== key}
             onClick={() => { if (mode !== key) onChange(key); }}
-            className={`-mb-0.5 rounded-t-2xl px-5 py-2.5 text-sm font-black ${mode === key ? 'border-2 border-b-0 border-[#800020]/30 bg-[#b5e3f4] text-[#800000] dark:bg-slate-900 dark:text-white' : 'text-[#800020] hover:bg-white/60 disabled:opacity-50'}`}>
+            className={`-mb-0.5 rounded-t-2xl px-5 py-2.5 text-sm font-black ${mode === key ? 'border-2 border-b-0 border-[#800020]/30 bg-[#b5e3f4] text-[#800000] dark:bg-slate-900 dark:text-white' : 'text-[#800020] hover:bg-white/60 disabled:opacity-50 dark:text-[#c9a96e] dark:hover:bg-slate-800'}`}>
             {label}
           </button>
         ))}
@@ -268,6 +343,8 @@ export default function FeeSetup({ initialTermId, initialSource, canEdit, onSave
   const [rows, setRows] = useState([]);
   const [dirty, setDirty] = useState(false);
   const [editingColumn, setEditingColumn] = useState(null);
+  // The optional item whose takers are being ticked.
+  const [takersFor, setTakersFor] = useState(null);
   const [decision, setDecision] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState({ text: '', tone: 'ok' });
@@ -600,15 +677,25 @@ export default function FeeSetup({ initialTermId, initialSource, canEdit, onSave
           <table className="w-full min-w-[640px] text-sm text-[#191970] dark:text-slate-200">
             <thead>
               <tr>
-                <th className="p-2 text-left text-xs font-bold uppercase text-[#800020]">Class</th>
+                <th className="p-2 text-left text-xs font-bold uppercase text-[#800020] dark:text-[#c9a96e]">Class</th>
                 {columns.map(item => (
                   <th key={item.name} className="p-2 text-right">
-                    <button type="button" disabled={!editable} onClick={() => setEditingColumn(item.name)} className="rounded-lg px-2 py-1 text-xs font-black uppercase text-[#800020] hover:bg-white disabled:hover:bg-transparent" title={editable ? 'Edit all' : ''}>
+                    <button type="button" disabled={!editable} onClick={() => setEditingColumn(item.name)} className="rounded-lg px-2 py-1 text-xs font-black uppercase text-[#800020] dark:text-[#c9a96e] hover:bg-white disabled:hover:bg-transparent" title={editable ? 'Edit all' : ''}>
                       {item.name}{editable ? ' ✎' : ''}
                     </button>
+                    {item.required === false && (
+                      <span className="block text-[11px] font-semibold normal-case text-[#191970] dark:text-slate-300">
+                        Optional
+                        {Array.isArray(data.grid.takers?.[item.name]) ? (
+                          canEdit ? (
+                            <button type="button" onClick={() => setTakersFor(item.name)} className="ml-1 font-bold text-[#800020] underline dark:text-[#c9a96e]">Who takes it ({data.grid.takers[item.name].length})</button>
+                          ) : <> · {data.grid.takers[item.name].length} take it</>
+                        ) : <> · publish, then tick who takes it</>}
+                      </span>
+                    )}
                   </th>
                 ))}
-                <th className="p-2 text-right text-xs font-bold uppercase text-[#800020]">Total</th>
+                <th className="p-2 text-right text-xs font-bold uppercase text-[#800020] dark:text-[#c9a96e]">Total</th>
               </tr>
             </thead>
             <tbody>
@@ -624,7 +711,7 @@ export default function FeeSetup({ initialTermId, initialSource, canEdit, onSave
                 </tr>
               ))}
             </tbody>
-            <tfoot><tr className="border-t-2 border-[#191970]"><td className="p-2 text-xs font-bold uppercase text-[#800020]" colSpan={columns.length + 1}>All classes</td><td className="p-2 text-right font-black">{naira(grandTotal)}</td></tr></tfoot>
+            <tfoot><tr className="border-t-2 border-[#191970]"><td className="p-2 text-xs font-bold uppercase text-[#800020] dark:text-[#c9a96e]" colSpan={columns.length + 1}>All classes</td><td className="p-2 text-right font-black">{naira(grandTotal)}</td></tr></tfoot>
           </table>
         </div>
         {editable && <button type="button" className={`${SECONDARY} mt-3`} onClick={addColumn}>+ Add Fee Item</button>}
@@ -672,9 +759,24 @@ export default function FeeSetup({ initialTermId, initialSource, canEdit, onSave
         {data.grid.billedStudents > 0 && <p className="mt-2 text-xs text-[#191970] dark:text-slate-300">{data.grid.billedStudents} student account(s) use these fees.{debtMode === 'carry' ? ' Outstanding balances from earlier terms are added to each account automatically.' : ''}</p>}
       </section>
 
+      {takersFor && (
+        <TakersDialog
+          item={takersFor} termId={term.id} register={data.students || []} taken={data.grid.takers?.[takersFor] || []}
+          onClose={() => setTakersFor(null)}
+          onSaved={result => {
+            setTakersFor(null);
+            const changed = [result.billed ? `${result.billed} billed now` : '', result.removedCharges ? `${result.removedCharges} charge${result.removedCharges === 1 ? '' : 's'} removed (recorded on their accounts)` : ''].filter(Boolean).join(', ');
+            setNotice({ text: `${result.takers} student${result.takers === 1 ? ' takes' : 's take'} ${takersFor}.${changed ? ` ${changed}.` : ''}`, tone: 'ok' });
+            load(term.id, null);
+            onSaved?.();
+          }}
+        />
+      )}
+
       {column && (
         <ColumnEditor
           column={column} scope={feeMode === 'student' ? 'students' : 'classes'}
+          onOptional={feeMode === 'class' ? optional => { setColumns(columns.map(item => (item.name === column.name ? { ...item, required: !optional } : item))); setDirty(true); } : null}
           rows={feeMode === 'student' ? withClass(studentList).map(student => ({ ...student, className: student.studentName })) : rows}
           onApply={next => {
             if (feeMode === 'student') {

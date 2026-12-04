@@ -393,7 +393,7 @@ import { PhoneTakenError, ensureLoginPhonesTable, looksLikePhone, normalizePhone
 import {
   Enrollment, TermRef, accountSummaries, addStudentCharge, adjustStudent, applyFamilyDiscount, billStudents, canEditFees, getFeeSettings, getTermGrid, getTermLock,
   discardFeeDraft, getFeeDraft, gridFromFeeConfig, listFeeTerms, loadStudentAmounts, lockTerm, saveFeeDraft, resolveClassMove, saveFeeSettings, saveTermGrid, scheduleTerm, studentStatement, studentsWithFees, unbilledStudents, unlockTerm,
-  ensureFeeEngineTables, feeGroupBadges, feeSectionOf, listFeeGroups, loadGroupRates, saveFeeGroup, setFeeGroupMembers,
+  ensureFeeEngineTables, feeGroupBadges, feeSectionOf, listFeeGroups, loadGroupRates, saveFeeGroup, saveOptionalTakers, setFeeGroupMembers,
 } from './feeEngine'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
@@ -6990,7 +6990,9 @@ async function authenticate(c: any, next: any) {
     // role switcher asks for a role the token lacks, the person's stored roles decide — read
     // once, and only then. A header can still never grant a role nobody gave them.
     const requestedRole = normalizeRole(c.req.header('X-Selected-Role') || '')
-    if (requestedRole && roleContext.selectedRole !== requestedRole) {
+    // Ndovera support acts as the school's owner and nothing else: the owner's other roles (or a
+    // role left selected in the browser) never change what support can see and do.
+    if (requestedRole && roleContext.selectedRole !== requestedRole && !payload.impersonatedBy) {
       const stored = await resolveSettingsIdentity(c.env.APP_DB, String(payload.id || payload.email || payload.sub || '')).catch(() => null)
       if (stored && (stored.settings || stored.userRow)) {
         const current = buildRoleContext(stored.settings || {}, stored.userRow?.role, requestedRole)
@@ -7902,13 +7904,16 @@ app.get('/api/users/me', authenticate, async (c) => {
   const id = resolved.settingsKey || rawId
   const settings = resolved.settings
   const roleContext = buildRoleContext(settings || {}, resolved.userRow?.role, currentUser.activeRole || currentUser.role)
-  const role = roleContext.selectedRole
+  // A support session is the school's owner in that school, whatever the owner's record says.
+  const support = Boolean(currentUser.impersonatedBy)
+  const role = support ? 'owner' : roleContext.selectedRole
   const name = settings?.name || resolved.userRow?.name || currentUser.name || id
-  const tenantId = settings?.tenantId || settings?.schoolId
+  const tenantId = support ? String(currentUser.tenantId || '') : settings?.tenantId || settings?.schoolId
   const tenant = tenantId
     ? await getTenantById(c.env.APP_DB, tenantId)
     : await getTenantByOwnerEmail(c.env.APP_DB, id)
-  const user = attachTenantContext(buildUserProfile(id, role, name, settings || {}), tenant)
+  const profile = buildUserProfile(id, role, name, support ? { ...(settings || {}), roles: ['owner'], role: 'owner', tenantId, schoolId: tenantId } : settings || {})
+  const user = attachTenantContext(support ? { ...profile, roles: ['owner'], switchableRoles: ['owner'], adminRoles: [], supportSession: true } : profile, tenant)
   return c.json({ success: true, user, ...user })
 })
 
@@ -8212,7 +8217,7 @@ app.post('/api/ami/school-access/:id/open', authenticate, async (c) => {
     impersonatedBy: requestedBy, grantId: String(grant.id), exp,
   }, c.env.JWT_SECRET)
   await addAudit(c.env.APP_DB, String(grant.tenant_id), { action: 'amiOpenedSchool', data: { by: requestedBy, grantId: grant.id } }).catch(() => {})
-  return c.json({ success: true, token, role: 'owner', name: ownerName, tenantId: String(grant.tenant_id), expiresAt: new Date(exp * 1000).toISOString(), grantExpiresAt: grant.expires_at })
+  return c.json({ success: true, token, id: ownerId, email: ownerEmail || ownerId, role: 'owner', roles: ['owner'], name: ownerName, tenantId: String(grant.tenant_id), expiresAt: new Date(exp * 1000).toISOString(), grantExpiresAt: grant.expires_at })
 })
 
 /** Ami: the task is done — access ends now (a new request is needed to continue). */
@@ -40456,6 +40461,23 @@ app.get('/api/school/finance/simple/source', authenticate, async (c) => {
     return c.json({ success: true, found: true, origin, label, feeMode, columns: table.columns, rows: table.rows, students, newStudents, leftOut: table.students.length - students.length })
   } catch (error) {
     return financeFailure(c, error, 'Could not load those fees.')
+  }
+})
+
+// Optional items (Lessons, Extra care…): who takes each this term. Only those ticked pay it; when
+// accounts already exist, the newly ticked are billed and the unticked have the charge removed.
+app.post('/api/school/finance/simple/optional-takers', authenticate, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const context = await simpleFeeContext(c, body.termId)
+    if (!context.canEditFees) return c.json({ success: false, message: 'Only those who may change fees can choose who takes an optional item.' }, 403)
+    const term = requireTerm(context.term)
+    const studentIds = (Array.isArray(body.studentIds) ? body.studentIds : []).slice(0, 3000).map((id: unknown) => String(id || '').slice(0, 200)).filter(Boolean)
+    const enrollments = await termEnrollments(context.db, context.tenantId, term.sessionId, context.actor.id)
+    const result = await saveOptionalTakers(context.db, { tenantId: context.tenantId, actor: context.actor, term, item: String(body.item || '').slice(0, 80), studentIds, enrollments })
+    return c.json({ success: true, ...result })
+  } catch (error) {
+    return financeFailure(c, error, 'Could not save who takes this item.')
   }
 })
 

@@ -3,11 +3,10 @@ import {
   getPlatformAnalytics,
   getSchoolAccessGrants,
   requestSchoolAccess,
-  openSchoolAccess,
   revokeSchoolAccessGrant,
   completeSchoolAccess,
 } from '../services/tenantApi';
-import { getStoredAuth, persistAuth } from '../../auth/services/authApi';
+import { openSupportSession } from './SchoolAccessPanel';
 import { askConfirm, askText } from '../../../shared/components/AppDialog';
 import { FIELD, Panel, Pill, TD, TH } from '../../ami/AmiUi';
 
@@ -68,13 +67,7 @@ export default function AmiPlatformAnalytics() {
   async function openSchool(grant) {
     setBusy(grant.tenantId);
     try {
-      const res = await openSchoolAccess(grant.id);
-      const current = getStoredAuth();
-      if (current?.token) window.localStorage.setItem('ami_return_token', current.token);
-      // The support session's grant and end time, for the banner (time left, task done, auto-return).
-      window.localStorage.setItem('ami_support_grant', JSON.stringify({ id: grant.id, until: res.grantExpiresAt || res.expiresAt, school: grant.tenantId }));
-      persistAuth({ token: res.token, user: { role: 'owner', name: res.name, tenantId: res.tenantId } }, {});
-      window.location.href = '/roles/owner';
+      await openSupportSession(grant);
     } catch (e) {
       setError(e.message || 'Could not open the school.');
       setBusy('');

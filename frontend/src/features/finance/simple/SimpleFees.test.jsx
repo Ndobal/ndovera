@@ -7,7 +7,7 @@ import * as api from './simpleFeesApi';
 
 jest.mock('./simpleFeesApi', () => {
   const actual = jest.requireActual('./simpleFeesApi');
-  return { ...actual, getTermGrid: jest.fn(), getSavedTemplate: jest.fn(), getFeeSource: jest.fn(), saveTermGrid: jest.fn(), lockTermFees: jest.fn(), recordSimplePayment: jest.fn(), listAccounts: jest.fn() };
+  return { ...actual, getTermGrid: jest.fn(), getSavedTemplate: jest.fn(), getFeeSource: jest.fn(), saveTermGrid: jest.fn(), saveOptionalTakers: jest.fn(), lockTermFees: jest.fn(), recordSimplePayment: jest.fn(), listAccounts: jest.fn() };
 });
 
 const rows = [
@@ -207,4 +207,34 @@ test('next term, set before it opens: the page says nobody is billed yet, and pu
   fireEvent.click(screen.getByRole('button', { name: 'Publish Second Term fees in advance' }));
   await waitFor(() => expect(api.saveTermGrid).toHaveBeenCalledWith(expect.objectContaining({ action: 'publish', termId: 't2', debtMode: 'write_off' })));
   expect(await screen.findByText(/Published in advance\. Nobody has been billed yet: when Second Term opens/)).toBeTruthy();
+});
+
+test('an optional item: tick "Optional" on it, then choose who takes it (a whole class at once); only they pay', async () => {
+  const published = {
+    grid: { term, columns: [{ name: 'Tuition', required: true, frequency: 'term' }, { name: 'Lessons', required: false, frequency: 'term' }], rows: rows.map(row => ({ ...row, amounts: { Tuition: 100000, Lessons: 15000 } })), configured: true, lock: { locked: false }, billedStudents: 2, takers: { Lessons: ['ada'] } },
+    terms: [term], settings: { editors: ['owner'] }, canEditFees: true,
+    students: [{ studentId: 'ada', studentName: 'Ada Obi', classId: 'p1', className: 'Primary 1' }, { studentId: 'bola', studentName: 'Bola Ade', classId: 'p1', className: 'Primary 1' }, { studentId: 'chi', studentName: 'Chi Eze', classId: 'n1', className: 'Nursery 1' }],
+  };
+  api.getTermGrid.mockResolvedValue(published);
+  api.saveOptionalTakers.mockResolvedValue({ takers: 2, billed: 1, removedCharges: 0 });
+  const { container } = render(<FeeSetup initialTermId="t2" canEdit />);
+
+  // Tuition is for everyone; the Optional tick is in its editor.
+  fireEvent.click(await screen.findByRole('button', { name: /^Tuition/ }));
+  const editor = screen.getByRole('dialog', { name: 'Edit Tuition' });
+  expect(within(editor).getByRole('checkbox')).not.toBeChecked();
+  fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Who takes it (1)' }));
+  const dialog = screen.getByRole('dialog', { name: 'Who takes Lessons' });
+  expect(within(dialog).getByLabelText('Ada Obi')).toBeChecked();
+  fireEvent.click(within(dialog).getByLabelText('Whole of Primary 1'));
+  expect(within(dialog).getByLabelText('Bola Ade')).toBeChecked();
+  expect(within(dialog).getByLabelText('Chi Eze')).not.toBeChecked();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save (2)' }));
+  await waitFor(() => expect(api.saveOptionalTakers).toHaveBeenCalledWith('t2', 'Lessons', ['ada', 'bola']));
+  expect(await screen.findByText('2 students take Lessons. 1 billed now.')).toBeTruthy();
+
+  const { findContrastProblems, describeProblems } = require('../../../shared/testing/contrast');
+  expect(describeProblems(findContrastProblems(container, 'dark'))).toBe('');
 });

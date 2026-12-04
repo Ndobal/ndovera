@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import lazyPage from './shared/lazyPage';
 import { AmiSchoolClosuresPage, ClosureGate, SchoolClosurePage } from './features/school/closure/SchoolClosure';
 import { PunctualityWinnerBanner, StaffPunctualityPage } from './features/attendance/punctuality/PunctualityPages';
@@ -600,9 +600,14 @@ function ReturnToAmiBanner() {
   const returnToken = typeof window !== 'undefined' ? window.localStorage.getItem('ami_return_token') : '';
   const grant = (() => { try { return JSON.parse(window.localStorage.getItem('ami_support_grant') || 'null'); } catch { return null; } })();
   const [now, setNow] = useState(() => Date.now());
+  const bannerRef = useRef(null);
   function back(message) {
-    persistAuth({ token: returnToken, user: { role: 'ami', name: 'Ami' } }, {});
+    // Ami's own sign-in as it was before the school was opened (her id, email and roles).
+    const savedUser = (() => { try { return JSON.parse(window.localStorage.getItem('ami_return_user') || 'null'); } catch { return null; } })();
+    const restored = persistAuth({ token: returnToken, user: savedUser?.role ? savedUser : { role: 'ami', name: 'Ami' } }, {});
+    if (restored.user?.id) window.localStorage.setItem('userId', restored.user.id); else window.localStorage.removeItem('userId');
     window.localStorage.removeItem('ami_return_token');
+    window.localStorage.removeItem('ami_return_user');
     window.localStorage.removeItem('ami_support_grant');
     if (message) { try { window.sessionStorage.setItem('ami_support_notice', message); } catch { /* ignore */ } }
     window.location.href = '/roles/ami';
@@ -613,15 +618,30 @@ function ReturnToAmiBanner() {
       setNow(Date.now());
       if (grant?.until && Date.parse(grant.until) <= Date.now()) { back('Your support access to that school has ended (time is up).'); return; }
       // Ended early (task done elsewhere, or the owner deactivated it): the server refuses the session.
+      // This check also renews the session, so a support tab left open does not run out between
+      // pages while the owner's approval lasts.
       try {
         const token = window.localStorage.getItem('token');
-        const response = await fetch('/api/users/me', { headers: token ? { Authorization: `Bearer ${token}` } : {}, credentials: 'include' });
+        const response = await fetch(getApiUrl('/api/users/me'), { headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-Selected-Role': 'owner' }, credentials: 'include' });
+        syncRefreshedToken(response);
         if (response.status === 401) back('Your support access to that school has ended.');
       } catch { /* offline: try again next time */ }
     };
     const timer = window.setInterval(tick, 60000);
     return () => window.clearInterval(timer);
   }, [returnToken]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Keep the page's own bottom buttons and bars above the banner.
+  useLayoutEffect(() => {
+    const element = bannerRef.current;
+    if (!returnToken || !element) return undefined;
+    const body = document.body;
+    const fit = () => body.style.setProperty('--support-banner', `${element.offsetHeight}px`);
+    body.classList.add('support-session');
+    fit();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    observer?.observe(element);
+    return () => { observer?.disconnect(); body.classList.remove('support-session'); body.style.removeProperty('--support-banner'); };
+  }, [returnToken]);
   if (!returnToken) return null;
   const left = grant?.until ? Math.max(0, Date.parse(grant.until) - now) : 0;
   const leftText = left ? `${Math.floor(left / 3600000)}h ${Math.floor((left % 3600000) / 60000)}m left` : '';
@@ -633,7 +653,7 @@ function ReturnToAmiBanner() {
     back('Task marked done. Access to that school has ended.');
   }
   return (
-    <div className="fixed inset-x-0 bottom-0 z-[200] flex flex-wrap items-center justify-between gap-2 bg-[#800020] px-4 pt-2 pb-[calc(0.5rem+var(--safe-bottom))] text-sm text-white">
+    <div ref={bannerRef} className="fixed inset-x-0 bottom-0 z-[200] flex flex-wrap items-center justify-between gap-2 bg-[#800020] px-4 pt-2 pb-[calc(0.5rem+var(--safe-bottom))] text-sm text-white">
       <span>You are managing this school as its owner (NDOVERA support session){leftText ? ` · ${leftText}` : ''}. It ends when the time is up, when you mark the task done, or if the owner deactivates it.</span>
       <span className="flex gap-2">
         <button type="button" onClick={done} className="rounded-lg bg-[#1a5c38] px-3 py-1 text-xs font-bold text-white">Task done</button>

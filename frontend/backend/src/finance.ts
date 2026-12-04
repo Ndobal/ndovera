@@ -319,6 +319,8 @@ export async function issueBills(db: D1Database, options: {
   amountFor?: (studentId: string, itemName: string) => number | undefined,
   // Items only some students in the class pay (the class amount is nothing).
   extraItems?: (studentId: string) => Array<{ name: string, amount: number, frequency: string }>,
+  // An optional item this student takes (the Term Fees table's ticks).
+  takes?: (studentId: string, itemName: string) => boolean,
 }) {
   const structure = await getStructure(db, options.tenantId, options.structureId)
   if (!structure) throw new FinanceError('Fee structure not found.', 404)
@@ -339,7 +341,7 @@ export async function issueBills(db: D1Database, options: {
         if (own > 0) lines.push({ id: item.id, name: item.name, amount: own, frequency: item.frequency })
         continue
       }
-      if (!item.required && !optedIn.has(`${item.id}|${student.studentId}`)) continue
+      if (!item.required && !optedIn.has(`${item.id}|${student.studentId}`) && !options.takes?.(student.studentId, item.name)) continue
       lines.push({ id: item.id, name: item.name, amount: item.amount, frequency: item.frequency })
     }
     const named = new Set(structure.items.map(item => item.name.toLowerCase()))

@@ -1209,8 +1209,23 @@ function PastStudentsPanel({ onRestored }) {
 
 // Persistent banner for background bulk-import jobs: polls status, shows progress
 // (survives leaving/returning to the page), and offers retry for failed rows.
+// A finished import's message can be closed; it stays closed on this device (people added are kept).
+const CLOSED_IMPORTS_KEY = 'ndovera:closed-imports';
+function closedImports() {
+  try { return new Set(JSON.parse(localStorage.getItem(CLOSED_IMPORTS_KEY) || '[]')); } catch { return new Set(); }
+}
+
 function BulkJobBanner() {
   const [jobs, setJobs] = useState([]);
+  const [closed, setClosed] = useState(closedImports);
+  function closeJob(id) {
+    setClosed(previous => {
+      const next = new Set(previous);
+      next.add(id);
+      try { localStorage.setItem(CLOSED_IMPORTS_KEY, JSON.stringify([...next].slice(-50))); } catch { /* private mode */ }
+      return next;
+    });
+  }
 
   useEffect(() => {
     let active = true;
@@ -1243,6 +1258,7 @@ function BulkJobBanner() {
 
   const recent = jobs.filter(j => {
     if (j.status === 'pending' || j.status === 'processing') return true;
+    if (closed.has(j.id)) return false;
     const age = Date.now() - new Date(j.createdAt || 0).getTime();
     return age < 1000 * 60 * 60 * 24; // keep finished jobs visible for 24h
   }).slice(0, 2);
@@ -1264,8 +1280,13 @@ function BulkJobBanner() {
               <p className="text-sm font-bold text-[#191970] dark:text-slate-100">
                 {active ? '⏳ Bulk import in progress' : job.failed > 0 ? '⚠️ Bulk import finished with some failures' : '✓ Bulk import complete'} — {job.message}
               </p>
-              {!active && job.failed > 0 ? (
-                <button onClick={() => retry(job.id)} className="shrink-0 rounded-xl bg-[#800020] px-3 py-1.5 text-xs font-bold text-white">Retry {job.failed} failed</button>
+              {!active ? (
+                <span className="flex shrink-0 gap-2">
+                  {job.failed > 0 ? (
+                    <button type="button" onClick={() => retry(job.id)} className="rounded-xl bg-[#800020] px-3 py-1.5 text-xs font-bold text-white">Retry {job.failed} failed</button>
+                  ) : null}
+                  <button type="button" onClick={() => closeJob(job.id)} aria-label="Close this import message" className="rounded-xl border border-[#191970]/40 bg-white px-3 py-1.5 text-xs font-bold text-[#191970] dark:border-white/20 dark:bg-slate-900 dark:text-white">✕ Close</button>
+                </span>
               ) : null}
             </div>
             {active ? (

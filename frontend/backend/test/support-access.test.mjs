@@ -105,3 +105,22 @@ test('a support session finds its school on every page (school details, branding
     assert.doesNotMatch(JSON.stringify(response.body), /[Tt]enant not found/, path)
   }
 })
+
+test("a support session is the owner in every school, whatever other roles the owner's record lists", async () => {
+  const db = await setup()
+  // This school's owner also teaches, and their record names teacher first.
+  db.db.prepare(`UPDATE settings SET payload = ? WHERE studentId = 'owner@a.test'`).run(JSON.stringify({ name: 'Name o-1', email: 'owner@a.test', role: 'teacher', roles: ['teacher', 'owner'], tenantId: 'school-a', status: 'active' }))
+  db.db.exec(`UPDATE users SET role = 'teacher' WHERE email = 'owner@a.test'`)
+  const requested = await call(db, 'ami', 'POST', '/api/ami/school-access/request', { tenantId: 'school-a', reason: 'Set up people', hours: 2 })
+  await call(db, 'owner', 'POST', `/api/school/access-requests/${requested.body.grant.id}/decide`, { decision: 'approve', hours: 2 })
+  const opened = await call(db, 'ami', 'POST', `/api/ami/school-access/${requested.body.grant.id}/open`)
+  assert.deepEqual([opened.body.id, opened.body.role, opened.body.tenantId], ['o-1', 'owner', 'school-a'])
+  for (const selected of ['', 'teacher', 'ami']) {
+    const response = await worker.fetch(new Request('https://ndovera.com/api/users/me', { headers: { Authorization: `Bearer ${opened.body.token}`, ...(selected ? { 'X-Selected-Role': selected } : {}) } }),
+      { APP_DB: db, JWT_SECRET: SECRET }, { waitUntil() {}, passThroughOnException() {} })
+    const body = await response.json()
+    assert.equal(response.status, 200, selected)
+    assert.deepEqual([body.user.role, body.user.roles, body.user.tenantId], ['owner', ['owner'], 'school-a'], `selected "${selected}"`)
+    assert.equal(decode(response.headers.get('X-Refresh-Token')).role, 'owner')
+  }
+})

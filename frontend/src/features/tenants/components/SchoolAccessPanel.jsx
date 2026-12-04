@@ -13,13 +13,22 @@ const LABEL = 'block text-[11px] font-bold uppercase tracking-[0.14em] text-[#80
 
 const stamp = value => (value ? new Date(value).toLocaleString('en-NG', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '');
 
-/** Open the school as its owner for this approved request (Ami returns from the banner inside). */
+/**
+ * Open the school as its owner for this approved request (Ami returns from the banner inside).
+ * The browser holds the owner's real id, the owner role only, and Ami's own sign-in to go back to,
+ * so every page behaves exactly as it does for the school's owner.
+ */
 export async function openSupportSession(grant) {
   const res = await openSchoolAccess(grant.id);
   const current = getStoredAuth();
   if (current?.token) window.localStorage.setItem('ami_return_token', current.token);
+  if (current?.user) window.localStorage.setItem('ami_return_user', JSON.stringify(current.user));
   window.localStorage.setItem('ami_support_grant', JSON.stringify({ id: grant.id, until: res.grantExpiresAt || res.expiresAt, school: grant.tenantId }));
-  persistAuth({ token: res.token, user: { role: 'owner', name: res.name, tenantId: res.tenantId } }, {});
+  persistAuth({ token: res.token, user: { id: res.id, email: res.email, role: 'owner', roles: ['owner'], name: res.name, tenantId: res.tenantId, schoolId: res.tenantId } }, {});
+  // Ami's own id must not linger for pages that still read the old keys.
+  if (res.id) window.localStorage.setItem('userId', res.id); else window.localStorage.removeItem('userId');
+  window.localStorage.removeItem('classroomId');
+  window.localStorage.setItem('selectedRole', 'owner');
   window.location.href = '/roles/owner';
 }
 

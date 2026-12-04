@@ -127,3 +127,8 @@ export const postStandings = (body = {}) => request('/api/school/finance/standin
 export const listStandingsReports = () => request('/api/school/finance/standings/reports');
 export const getStandingsReport = reportId => request(`/api/school/finance/standings/reports/${id(reportId)}`);
 export const saveStandingsSettings = body => request('/api/school/finance/standings/settings', { method: 'PUT', body });
+
+/** An optional item (Lessons, Extra care…): the students who take it this term (only they pay it). */
+export function saveOptionalTakers(termId, item, studentIds) {
+  return request('/api/school/finance/simple/optional-takers', { method: 'POST', body: { termId, item, studentIds } });
+}
