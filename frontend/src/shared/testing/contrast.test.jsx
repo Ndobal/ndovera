@@ -61,6 +61,8 @@ import { HeadCommentAssistant, TeacherCommentAssistant } from '../../features/re
 import * as canteenMock from '../../features/canteen/canteenApi';
 import MeetingsPage from '../../features/meetings/MeetingsPage';
 import * as meetingsMock from '../../features/meetings/meetingsApi';
+import DocumentsPage from '../../features/documents/DocumentsPage';
+import * as documentsMock from '../../features/documents/documentsApi';
 import SchoolEmailPanel from '../../features/communications/SchoolEmailPanel';
 import * as schoolEmailApi from '../../features/communications/schoolEmailApi';
 import PassPayPage from '../../features/practice-arena/PassPayPage';
@@ -112,6 +114,7 @@ jest.mock('../hooks/useFeatureFlags', () => () => ({ featureFlags: { aurasEnable
 jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.requireActual('../../features/communications/communicationsApi'), getInbox: jest.fn(() => Promise.resolve({ items: [] })), getMyChoices: jest.fn(), saveMyChoices: jest.fn(() => Promise.resolve({})), markInboxRead: jest.fn(() => Promise.resolve({})) }));
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
+jest.mock('../../features/documents/documentsApi', () => ({ ...jest.requireActual('../../features/documents/documentsApi'), listDocuments: jest.fn(), findPeople: jest.fn() }));
 jest.mock('../../features/canteen/canteenApi', () => ({ ...jest.requireActual('../../features/canteen/canteenApi'), getCanteen: jest.fn(), listBatches: jest.fn(), getReport: jest.fn(), getAccounts: jest.fn(), findBuyers: jest.fn() }));
 jest.mock('../../features/events/eventsApi', () => ({ ...jest.requireActual('../../features/events/eventsApi'), listEvents: jest.fn(), getEvent: jest.fn(), getEventsReport: jest.fn() }));
 jest.mock('jspdf', () => ({ jsPDF: jest.fn() }));
@@ -976,4 +979,26 @@ test("the comment helpers are readable: the teacher's questions and matches, bro
   const incomplete = render(<HeadCommentAssistant sheet={{ mode: 'practice', classId: 'c1', period: {}, published: true }} student={{ ...student, rows: [...student.rows, { subjectName: 'French', total: 0, missing: true }] }} />);
   await screen.findByText(/not complete/);
   expectReadable(incomplete.container, "Head's comment helper (incomplete, published)");
+});
+
+test('official documents are readable: the issuer list and form, and a holder', async () => {
+  const doc = (status, extra = {}) => ({ id: `d-${status}`, code: 'NDV-2345-6789-AB', kind: 'certificate', kindLabel: 'Certificate', title: 'Certificate of Completion', holderType: 'student', holderId: 's1', holderName: 'Ada Obi', holderClass: 'JSS 3A', summary: 'Completed JSS', issuedOn: '2026-12-07', status, statusReason: status === 'valid' ? '' : 'Wrong name', replacedByCode: status === 'replaced' ? 'NDV-2345-6789-CD' : '', replacesCode: '', issuedBy: 'Mrs Head', verifyCount: 2, link: 'https://ndovera.com/api/public/verify/NDV-2345-6789-AB', ...extra });
+  const kinds = [{ value: 'certificate', label: 'Certificate' }];
+  documentsMock.listDocuments.mockResolvedValue({ success: true, view: 'issuer', schoolName: 'Genesis', kinds, documents: [doc('valid'), doc('revoked'), doc('replaced')] });
+  documentsMock.findPeople.mockResolvedValue({ success: true, people: [{ id: 's1', name: 'Ada Obi', className: 'JSS 3A' }] });
+  const issuer = render(<DocumentsPage />);
+  await screen.findByText('Official documents');
+  await screen.findAllByText('Certificate of Completion');
+  expectReadable(issuer.container, 'Documents (issuer list)');
+  fireEvent.click(screen.getByRole('button', { name: 'Issue a document' }));
+  fireEvent.change(screen.getByLabelText(/Find the student/), { target: { value: 'Ada' } });
+  await screen.findByRole('button', { name: /Ada Obi · JSS 3A/ });
+  expectReadable(issuer.container, 'Documents (issue form)');
+  issuer.unmount();
+
+  documentsMock.listDocuments.mockResolvedValue({ success: true, view: 'holder', schoolName: 'Genesis', kinds, documents: [doc('valid')] });
+  const holder = render(<DocumentsPage />);
+  await screen.findByText('Certificate of Completion');
+  expectReadable(holder.container, 'Documents (holder)');
+  holder.unmount();
 });

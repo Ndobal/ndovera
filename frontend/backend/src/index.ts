@@ -396,6 +396,7 @@ import {
   ensureFeeEngineTables, feeGroupBadges, feeSectionOf, listFeeGroups, loadGroupRates, saveFeeGroup, saveOptionalTakers, setFeeGroupMembers, loadTermFeeStarts, saveTermFeeStarts, writeOffStudent,
 } from './feeEngine'
 import { feeRedoDetail, listFeeRedos, startFeeRedo, stepFeeRedo } from './feeRedo'
+import { DOCUMENT_ISSUERS, DOCUMENT_KINDS, DocumentError, getDocument as getSchoolDocument, issueDocument as issueSchoolDocument, listDocuments as listSchoolDocuments, reissueDocument as reissueSchoolDocument, renderDocumentVerificationHtml, revokeDocument as revokeSchoolDocument, verifyDocument as verifySchoolDocument } from './schoolDocuments'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
   deleteCurriculumTopic, deleteExamSpec, deleteSpecTopic, examGrounding, examOptionsFor, examSpecImportPrompt, extractJsonArray, getCurriculum,
@@ -11572,6 +11573,130 @@ app.get('/api/school-library/mine', authenticate, async (c) => {
   try { return c.json({ success: true, loans: await listLoans(c.env.APP_DB, tenantId, { borrowerIds: ids.filter(Boolean), limit: 60 }) }) }
   catch (error) { return libraryFailure(c, error, 'Could not load the loans.') }
 })
+
+// ─── Official documents, verifiable online (schoolDocuments.ts) ─────────────
+// The Owner, Head of School and ICT issue certificates, transcripts, letters…; each has a code
+// and link anyone can check. Holders (and a student's parents) see their own documents.
+
+function documentFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof DocumentError || error instanceof TransportError) return c.json({ success: false, message: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback }, 500)
+}
+
+async function documentActor(c: any) {
+  const base = await transportActor(c)
+  const issuer = DOCUMENT_ISSUERS.includes(base.role) || base.roles.some(role => DOCUMENT_ISSUERS.includes(role))
+  return { ...base, issuer, actor: { id: base.actorId, name: base.actorName } }
+}
+
+function documentLink(c: any, code: string) {
+  return `https://${c.env.TENANT_BASE_DOMAIN || DEFAULT_TENANT_BASE_DOMAIN}/api/public/verify/${encodeURIComponent(code)}`
+}
+
+/** A student or staff member of this school, with their class (for the document). */
+async function documentHolder(db: D1Database, tenantId: string, holderType: string, holderId: unknown) {
+  const id = String(holderId || '').slice(0, 200)
+  if (holderType === 'applicant' || !id) return null
+  const row = await db.prepare(`SELECT id, name, email, role FROM users WHERE id = ? AND tenantId = ?`).bind(id, tenantId).first().catch(() => null) as Record<string, any> | null
+  if (!row) throw new DocumentError('That person is not in this school.', 404)
+  const isStudent = normalizeRole(String(row.role || '')) === 'student'
+  if ((holderType === 'student') !== isStudent || normalizeRole(String(row.role || '')) === 'parent') throw new DocumentError(holderType === 'student' ? 'Choose a student.' : 'Choose a staff member.')
+  const person = (await transportPeople(db, tenantId, [id])).get(id)
+  return { id, name: String(row.name || row.email || ''), className: isStudent ? String(person?.className || '') : '' }
+}
+
+app.get('/api/documents', authenticate, async (c) => {
+  try {
+    const actor = await documentActor(c)
+    const db = c.env.APP_DB
+    const school = await db.prepare(`SELECT school_name FROM tenants WHERE id = ?`).bind(actor.tenantId).first().catch(() => null) as Record<string, any> | null
+    const kinds = Object.entries(DOCUMENT_KINDS).map(([value, label]) => ({ value, label }))
+    const withLinks = (list: Array<Record<string, any>>) => list.map(doc => ({ ...doc, link: documentLink(c, String(doc.code)) }))
+    if (actor.issuer) {
+      return c.json({ success: true, view: 'issuer', schoolName: String(school?.school_name || ''), kinds, documents: withLinks(await listSchoolDocuments(db, actor.tenantId, { q: c.req.query('q') })) })
+    }
+    // Everyone else sees their own documents; a parent sees their children's.
+    const holderIds = actor.role === 'parent' ? await transportChildIds(db, actor.tenantId, actor.actorId, actor.role, actor.settings) : [actor.actorId]
+    return c.json({ success: true, view: 'holder', schoolName: String(school?.school_name || ''), kinds, documents: withLinks(await listSchoolDocuments(db, actor.tenantId, { holderIds })) })
+  } catch (error) { return documentFailure(c, error, 'Could not load the documents.') }
+})
+
+app.get('/api/documents/people', authenticate, async (c) => {
+  try {
+    const actor = await documentActor(c)
+    if (!actor.issuer) throw new DocumentError('Only the Owner, Head of School or ICT issue documents.', 403)
+    const q = String(c.req.query('q') || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (q.length < 2) return c.json({ success: true, people: [] })
+    const students = c.req.query('type') !== 'staff'
+    const rows = await c.env.APP_DB.prepare(`SELECT id, name, email, role FROM users WHERE tenantId = ? AND name LIKE ? AND ${students ? "lower(role) = 'student'" : "lower(role) NOT IN ('student', 'parent')"}
+      AND (status IS NULL OR lower(status) != 'deleted') ORDER BY name LIMIT 20`).bind(actor.tenantId, `%${q}%`).all().catch(() => ({ results: [] }))
+    const list = (rows.results || []) as Record<string, any>[]
+    const people = students ? await transportPeople(c.env.APP_DB, actor.tenantId, list.map(row => String(row.id))) : new Map()
+    return c.json({ success: true, people: list.map(row => ({ id: String(row.id), name: String(row.name || row.email || ''), className: String(people.get(String(row.id))?.className || ''), role: String(row.role || '') })) })
+  } catch (error) { return documentFailure(c, error, 'Could not search.') }
+})
+
+app.get('/api/documents/:id', authenticate, async (c) => {
+  try {
+    const actor = await documentActor(c)
+    const doc = await getSchoolDocument(c.env.APP_DB, actor.tenantId, c.req.param('id'))
+    if (!actor.issuer) {
+      const mine = actor.role === 'parent' ? await transportChildIds(c.env.APP_DB, actor.tenantId, actor.actorId, actor.role, actor.settings) : [actor.actorId]
+      if (!doc.holderId || !mine.includes(doc.holderId)) throw new DocumentError('Document not found.', 404)
+    }
+    return c.json({ success: true, document: { ...doc, link: documentLink(c, doc.code) } })
+  } catch (error) { return documentFailure(c, error, 'Could not load the document.') }
+})
+
+app.post('/api/documents', authenticate, async (c) => {
+  try {
+    const actor = await documentActor(c)
+    if (!actor.issuer) throw new DocumentError('Only the Owner, Head of School or ICT issue documents.', 403)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const holderType = ['student', 'staff', 'applicant'].includes(String(body.holderType)) ? String(body.holderType) : 'student'
+    const holder = await documentHolder(c.env.APP_DB, actor.tenantId, holderType, body.holderId)
+    const doc = await issueSchoolDocument(c.env.APP_DB, { tenantId: actor.tenantId, actor: actor.actor, input: { ...body, holderType }, holder })
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'documentIssued', data: { code: doc.code, kind: doc.kind, holder: doc.holderName, by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, document: { ...doc, link: documentLink(c, doc.code) } })
+  } catch (error) { return documentFailure(c, error, 'Could not issue the document.') }
+})
+
+app.post('/api/documents/:id/revoke', authenticate, async (c) => {
+  try {
+    const actor = await documentActor(c)
+    if (!actor.issuer) throw new DocumentError('Only the Owner, Head of School or ICT change documents.', 403)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const doc = await revokeSchoolDocument(c.env.APP_DB, { tenantId: actor.tenantId, actor: actor.actor, id: c.req.param('id'), reason: body.reason })
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'documentRevoked', data: { code: doc.code, reason: doc.statusReason, by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, document: { ...doc, link: documentLink(c, doc.code) } })
+  } catch (error) { return documentFailure(c, error, 'Could not revoke the document.') }
+})
+
+app.post('/api/documents/:id/reissue', authenticate, async (c) => {
+  try {
+    const actor = await documentActor(c)
+    if (!actor.issuer) throw new DocumentError('Only the Owner, Head of School or ICT change documents.', 403)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const result = await reissueSchoolDocument(c.env.APP_DB, { tenantId: actor.tenantId, actor: actor.actor, id: c.req.param('id'), input: body, reason: body.reason })
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'documentReissued', data: { from: result.replaced.code, to: result.document.code, by: actor.actorName } }).catch(() => null)
+    return c.json({ success: true, document: { ...result.document, link: documentLink(c, result.document.code) }, replaced: result.replaced })
+  } catch (error) { return documentFailure(c, error, 'Could not reissue the document.') }
+})
+
+/** The public check anyone can open from the document's link or QR code (or ?format=json). */
+async function documentVerificationResponse(c: any) {
+  try {
+    const result = await verifySchoolDocument(c.env.APP_DB, c.req.param('code'))
+    if (c.req.query('format') === 'json') return c.json({ success: true, ...result }, result.found ? 200 : 404)
+    return c.html(renderDocumentVerificationHtml(result), result.found ? 200 : 404)
+  } catch (error) {
+    console.error('Document check failed', error)
+    return c.html(renderDocumentVerificationHtml({ found: false, code: String(c.req.param('code') || '').slice(0, 40) }), 500)
+  }
+}
+app.get('/api/public/verify/:code', documentVerificationResponse)
+app.get('/document-verification/:code', documentVerificationResponse)
 
 // ─── Parent–teacher meetings (meetings.ts) ───────────────────────────────────
 // Parents book their children's teachers; teachers offer times, answer and record the outcome;
