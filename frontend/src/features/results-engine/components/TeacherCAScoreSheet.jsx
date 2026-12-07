@@ -376,7 +376,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
       setSheet(await getTeacherScoreSheet({ classId, mode: mode === 'practice' ? 'practice' : undefined }));
       setMessage(removing ? `${name} is off ${subject.subjectName}.` : `${name} is back on ${subject.subjectName}.`);
     } catch (changeError) {
-      setError(changeError.message || 'Unable to change this student's subjects.');
+      setError(changeError.message || 'Unable to change this student’s subjects.');
     } finally {
       setSaving(false);
     }
