@@ -1931,6 +1931,14 @@ async function resolveCurrentResultPeriod(
     if (calendar?.configured && calendar.sessionName && calendar.termName) {
       return { sessionId: calendar.sessionId, termId: calendar.termId, sessionName: calendar.sessionName, termName: calendar.termName }
     }
+    // Between terms (the term ended, the next has not begun): results are done in this break, so
+    // they stay on the term that has just ended. Falling through to the old session record here
+    // opened an empty sheet for a different period (Genesis, 5 Dec 2026: every score "gone").
+    if (calendar?.configured && calendar.sessionId && !calendar.termName) {
+      const ended = await db.prepare(`SELECT id, name FROM academic_terms WHERE tenant_id = ? AND session_id = ? AND status = 'completed' ORDER BY sequence DESC LIMIT 1`)
+        .bind(tenantId, calendar.sessionId).first().catch(() => null) as Record<string, any> | null
+      if (ended?.name) return { sessionId: calendar.sessionId, termId: String(ended.id), sessionName: calendar.sessionName, termName: String(ended.name) }
+    }
   }
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS school_sessions (id TEXT PRIMARY KEY, tenantId TEXT, session TEXT, term TEXT, startDate TEXT, endDate TEXT, createdAt TEXT)`).run()
@@ -9411,11 +9419,29 @@ app.post('/api/ami/tenants/term-bills/:billId/payments', authenticate, async (c)
   try {
     const result = await recordInvoicePayment(c.env.APP_DB, { id: bill.id, tenantId: bill.tenantId, amountCents: bill.amountCents, status: bill.status, receiptNo: bill.receiptNo }, {
       amountCents: koboOf(body.amount), method: String(body.method || 'bank_transfer'), reference: body.reference, paidOn: body.paidOn, note: body.note, recordedBy: amiActorName(c), source: 'ami',
+      // Part payment: the lock moves a month on, unless Ami keeps the date ('none') or sets one.
+      extend: body.extend,
     }, () => documentNumber('RCT'))
     await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: 'invoicePaymentRecorded', data: { billId: bill.id, amount: body.amount, method: body.method, by: amiActorName(c) } }).catch(() => {})
     if (result.id) c.executionCtx?.waitUntil?.(sendPaymentReceipt(c, result.id))
     return c.json({ success: true, ...result })
   } catch (error) { return invoicePaymentFailure(c, error, 'Could not record the payment.') }
+})
+
+/** Ami decides when an unpaid invoice locks the school: any date after today (recorded). */
+app.post('/api/ami/tenants/term-bills/:billId/lock-date', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const bill = await getTermBill(c.env.APP_DB, 'id', String(c.req.param('billId') || ''))
+  if (!bill) return c.json({ error: 'Term bill not found.' }, 404)
+  if (bill.status === 'paid' || bill.status === 'draft') return c.json({ error: bill.status === 'paid' ? 'This invoice is paid; nothing is locked.' : 'Send the invoice first.' }, 409)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const day = String(body.until || '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return c.json({ error: 'Choose the date the school is locked if still unpaid.' }, 400)
+  const until = `${day}T23:59:59.000Z`
+  if (until <= new Date().toISOString()) return c.json({ error: 'Choose a date after today.' }, 400)
+  await c.env.APP_DB.prepare(`UPDATE tenant_term_bills SET grace_until = ?, updated_at = ? WHERE id = ?`).bind(until, new Date().toISOString(), bill.id).run()
+  await addAudit(c.env.APP_DB, `tenant:${bill.tenantId}`, { action: 'invoiceLockDateSet', data: { billId: bill.id, from: bill.graceUntil || bill.dueAt, to: until, by: amiActorName(c) } }).catch(() => {})
+  return c.json({ success: true, lockUntil: until })
 })
 
 /** Ami: payments schools say they made, waiting to be confirmed (newest first). */
@@ -9437,7 +9463,7 @@ app.post('/api/ami/invoice-payments/:id/:decision', authenticate, async (c) => {
       return c.json({ success: true, ...(totals || {}) })
     }
     if (decision !== 'confirm' && decision !== 'reject') return c.json({ error: 'Unknown action.' }, 404)
-    const result = await decideInvoiceClaim(c.env.APP_DB, String(c.req.param('id')), { confirm: decision === 'confirm', amount: body.amount, reason: body.reason, by: amiActorName(c) }, loadBill, () => documentNumber('RCT'))
+    const result = await decideInvoiceClaim(c.env.APP_DB, String(c.req.param('id')), { confirm: decision === 'confirm', amount: body.amount, reason: body.reason, by: amiActorName(c), extend: body.extend }, loadBill, () => documentNumber('RCT'))
     await addAudit(c.env.APP_DB, `tenant:${result.payment.tenantId}`, { action: decision === 'confirm' ? 'invoicePaymentConfirmed' : 'invoicePaymentRejected', data: { paymentId: result.payment.id, billId: result.payment.billId, amount: result.payment.amountCents / 100, by: amiActorName(c) } }).catch(() => {})
     if (decision === 'confirm') c.executionCtx?.waitUntil?.(sendPaymentReceipt(c, result.payment.id))
     return c.json({ success: true, ...result })
@@ -20941,7 +20967,9 @@ function currentTermFeeOf(bills: Array<ReturnType<typeof mapTermBillRow>>, sessi
   if (!bill) return { session, term, status: 'not_invoiced' as const, amount: 0, billId: '' }
   if (bill.status === 'draft') return { session, term, status: 'not_invoiced' as const, amount: bill.amount, billId: bill.id }
   const overdue = Boolean(bill.graceUntil && bill.graceUntil <= new Date().toISOString())
-  return { session, term, status: overdue ? 'overdue' as const : 'unpaid' as const, amount: bill.amount, billId: bill.id, dueAt: bill.graceUntil || bill.dueAt }
+  // Part payments count: the school sees what is still owed.
+  const paid = Math.min(bill.amountCents, Number(bill.paidCents || 0)) / KOBO_PER_NAIRA
+  return { session, term, status: overdue ? 'overdue' as const : 'unpaid' as const, amount: bill.amount, paid, balance: Math.max(0, bill.amount - paid), billId: bill.id, dueAt: bill.graceUntil || bill.dueAt }
 }
 
 function isTermBillBlockedRole(role: string) {
@@ -30963,11 +30991,16 @@ async function resultsFeeHold(c: any, tenantId: string, session: string, term: s
   const bills = await listTenantTermBills(c.env.APP_DB, tenantId, 40).catch(() => [])
   const fee: Record<string, any> = currentTermFeeOf(bills, session, term, isFreeSchool(tenant))
   if (!['unpaid', 'overdue'].includes(String(fee.status))) return null
+  // Part paid and not yet past its lock date: results can be published meanwhile.
+  if (fee.status === 'unpaid' && Number(fee.paid || 0) > 0) return null
   const bill = bills.find(item => item.id === fee.billId) as Record<string, any> | undefined
   const payUrl = bill?.payToken ? invoicePayUrl(c, String(bill.payToken)) : ''
-  const amount = `₦${Number(fee.amount || 0).toLocaleString('en-NG')}`
-  const message = `Results for ${term}, ${session} cannot be published until this term's Ndovera subscription (${amount}) is paid. Pay the invoice, then publish.`
-  return c.json({ success: false, code: 'TERM_FEE_UNPAID', error: message, message, payUrl, amount: Number(fee.amount || 0), billId: fee.billId }, 402)
+  const owed = Number(fee.balance ?? fee.amount ?? 0)
+  const amount = `₦${owed.toLocaleString('en-NG')}`
+  const message = Number(fee.paid || 0) > 0
+    ? `Results for ${term}, ${session} cannot be published: the rest of this term's Ndovera subscription (${amount}) was due by ${String(fee.dueAt || '').slice(0, 10)}. Pay the balance, then publish.`
+    : `Results for ${term}, ${session} cannot be published until this term's Ndovera subscription (${amount}) is paid. Pay the invoice, then publish.`
+  return c.json({ success: false, code: 'TERM_FEE_UNPAID', error: message, message, payUrl, amount: owed, billId: fee.billId }, 402)
 }
 
 app.post('/api/results/publish', authenticate, async (c) => {

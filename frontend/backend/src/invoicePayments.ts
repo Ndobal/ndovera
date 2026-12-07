@@ -114,11 +114,40 @@ export async function refreshBillPaid(db: D1Database, bill: { id: string, amount
 
 type BillRef = { id: string, tenantId: string, amountCents: number, status: string, receiptNo?: string | null }
 
+/** A part payment moves the date the school is locked: a month after it is paid, unless Ami decides. */
+export const PART_PAYMENT_EXTENSION_DAYS = 30
+
+/**
+ * After a part payment: the lock date (grace_until) moves to a month after the payment, never
+ * earlier than it already is. Ami may instead keep the date ('none') or set one herself (a date).
+ * A bill paid in full has nothing to lock. Returns the new date, or null when it did not change.
+ */
+export async function extendLockAfterPayment(db: D1Database, billId: string, options: { extend?: unknown, paidOn?: string, fullyPaid: boolean }) {
+  if (options.fullyPaid) return null
+  const choice = String(options.extend ?? 'month').trim()
+  if (choice === 'none') return null
+  const row = await db.prepare(`SELECT grace_until, due_at, status FROM tenant_term_bills WHERE id = ?`).bind(billId).first() as Record<string, any> | null
+  if (!row || row.status === 'paid' || row.status === 'draft') return null
+  let until: string
+  if (/^\d{4}-\d{2}-\d{2}/.test(choice)) {
+    until = `${choice.slice(0, 10)}T23:59:59.000Z`
+    if (until <= now()) throw new InvoicePaymentError('Choose a lock date after today.', 400)
+  } else {
+    const from = Math.max(Date.now(), Date.parse(`${dayOf(options.paidOn)}T12:00:00.000Z`) || 0)
+    const monthLater = new Date(from + PART_PAYMENT_EXTENSION_DAYS * 86400000).toISOString()
+    const current = String(row.grace_until || row.due_at || '')
+    if (current && current >= monthLater) return null
+    until = monthLater
+  }
+  await db.prepare(`UPDATE tenant_term_bills SET grace_until = ?, updated_at = ? WHERE id = ?`).bind(until, now(), billId).run()
+  return until
+}
+
 /**
  * A payment that counts at once: Ami recording one, or an online payment Flutterwave verified.
  * An amount above the balance is refused for Ami (a mistake) but kept for an online payment.
  */
-export async function recordInvoicePayment(db: D1Database, bill: BillRef, input: { amountCents: number, method: string, reference?: string, paidOn?: string, note?: string, payerName?: string, recordedBy: string, source: 'ami' | 'online' }, receiptNo: () => string) {
+export async function recordInvoicePayment(db: D1Database, bill: BillRef, input: { amountCents: number, method: string, reference?: string, paidOn?: string, note?: string, payerName?: string, recordedBy: string, source: 'ami' | 'online', extend?: unknown }, receiptNo: () => string) {
   await ensureInvoicePaymentTables(db)
   if (bill.status === 'draft') throw new InvoicePaymentError('Send the invoice before recording payments against it.', 409)
   const method = (PAYMENT_METHODS as readonly string[]).includes(input.method) ? input.method : 'other'
@@ -137,7 +166,8 @@ export async function recordInvoicePayment(db: D1Database, bill: BillRef, input:
       input.source, String(input.payerName || '').slice(0, 120), input.recordedBy, input.recordedBy, stamp, stamp).run()
   const recorded = Number(inserted?.meta?.changes || 0) > 0
   const totals = await refreshBillPaid(db, bill, receiptNo)
-  return { id: recorded ? id : null, duplicate: !recorded, ...totals }
+  const lockUntil = recorded ? await extendLockAfterPayment(db, bill.id, { extend: input.extend, paidOn: input.paidOn, fullyPaid: totals.fullyPaid }) : null
+  return { id: recorded ? id : null, duplicate: !recorded, ...totals, lockUntil }
 }
 
 /**
@@ -180,7 +210,7 @@ export async function claimInvoicePayment(db: D1Database, bill: BillRef, input: 
 }
 
 /** Ami confirms a school's claim (optionally with the amount actually received) or rejects it with a reason. */
-export async function decideInvoiceClaim(db: D1Database, paymentId: string, decision: { confirm: boolean, amount?: unknown, reason?: string, by: string }, loadBill: (billId: string) => Promise<BillRef | null>, receiptNo: () => string) {
+export async function decideInvoiceClaim(db: D1Database, paymentId: string, decision: { confirm: boolean, amount?: unknown, reason?: string, by: string, extend?: unknown }, loadBill: (billId: string) => Promise<BillRef | null>, receiptNo: () => string) {
   await ensureInvoicePaymentTables(db)
   const row = await db.prepare(`SELECT * FROM platform_invoice_payments WHERE id = ?`).bind(paymentId).first() as Record<string, any> | null
   if (!row) throw new InvoicePaymentError('Payment not found.', 404)
@@ -196,7 +226,9 @@ export async function decideInvoiceClaim(db: D1Database, paymentId: string, deci
   }
   const amountCents = decision.amount !== undefined && decision.amount !== '' && decision.amount !== null ? koboOf(decision.amount) : Number(row.amount_cents)
   await db.prepare(`UPDATE platform_invoice_payments SET status = 'confirmed', amount_cents = ?, decided_by = ?, decided_at = ? WHERE id = ? AND status = 'claimed'`).bind(amountCents, decision.by, stamp, paymentId).run()
-  return { payment: mapPayment({ ...row, status: 'confirmed', amount_cents: amountCents, decided_by: decision.by, decided_at: stamp }), ...(await refreshBillPaid(db, bill, receiptNo)) }
+  const totals = await refreshBillPaid(db, bill, receiptNo)
+  const lockUntil = await extendLockAfterPayment(db, bill.id, { extend: decision.extend, paidOn: String(row.paid_on || ''), fullyPaid: totals.fullyPaid })
+  return { payment: mapPayment({ ...row, status: 'confirmed', amount_cents: amountCents, decided_by: decision.by, decided_at: stamp }), ...totals, lockUntil }
 }
 
 /** Ami withdraws a payment recorded by mistake (it stays on record, marked rejected). */

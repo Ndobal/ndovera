@@ -34,3 +34,14 @@ test('a new term with no bill yet is not paid: onboarding or last term never cou
   expect(screen.getByText(/First Term, 2026\/2027: not paid yet/)).toBeTruthy();
   expect(screen.getByText(/₦57,500\.00/)).toBeTruthy();
 });
+
+test('after a part payment the school sees what is still owed, not the full invoice', async () => {
+  getMyTermBills.mockResolvedValue({
+    bills: [{ id: 'a', status: 'unpaid', amount: 107500, paidCents: 5000000, graceUntil: '2999-11-14T00:00:00Z', payUrl: 'https://ndovera.com/invoice/tok' }],
+    currentTerm: { session: '2026/2027', term: 'Second Term', status: 'unpaid', amount: 107500, paid: 50000, balance: 57500, dueAt: '2999-11-14T00:00:00Z' },
+  });
+  render(<SubscriptionSummaryCard role="owner" />);
+  expect(await screen.findByText(/₦57,500\.00 due/)).toBeTruthy();
+  expect(screen.queryByText(/₦107,500\.00 due/)).toBeNull();
+  expect(screen.getByText(/₦50,000\.00 paid so far\. Please pay the rest by/)).toBeTruthy();
+});

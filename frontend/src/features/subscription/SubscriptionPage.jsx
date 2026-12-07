@@ -10,10 +10,13 @@ const CARD = 'rounded-3xl border border-[#c9a96e]/40 bg-[#b5e3f4] p-5 dark:borde
 export const nairaAmount = value => `₦${Number(value || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export const shortDate = value => (value ? new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 
-/** Sent, unpaid Ndovera bills: the total, the earliest due date and whether one is overdue. */
+/** What is still owed on a bill: its amount less the payments confirmed so far. */
+export const billBalance = bill => Math.max(0, Number(bill.amount || 0) - Number(bill.paidCents || 0) / 100);
+
+/** Sent, unpaid Ndovera bills: what is still owed, the earliest lock date and whether one is overdue. */
 export function outstandingOf(bills = []) {
   const open = bills.filter(bill => bill.status !== 'paid' && bill.status !== 'draft').sort((a, b) => String(a.graceUntil || a.dueAt || '').localeCompare(String(b.graceUntil || b.dueAt || '')));
-  const total = open.reduce((sum, bill) => sum + Number(bill.amount || 0), 0);
+  const total = open.reduce((sum, bill) => sum + billBalance(bill), 0);
   const dueAt = open[0]?.graceUntil || open[0]?.dueAt || null;
   const overdue = Boolean(dueAt && new Date(dueAt) <= new Date());
   return { open, total, dueAt, overdue, payUrl: open.find(bill => bill.payUrl)?.payUrl || '' };
@@ -31,6 +34,11 @@ export function termFeeView(currentTerm) {
   if (currentTerm.status === 'paid') return { paid: true, period, amount, text: `${period}: paid${currentTerm.paidAt ? ` on ${shortDate(currentTerm.paidAt)}` : ''}.` };
   if (currentTerm.status === 'not_invoiced') {
     return { paid: false, period, amount, estimated: !currentTerm.amount, text: `${period}: not paid yet. Ndovera will send this term's invoice${amount ? ` (about ${nairaAmount(amount)})` : ''}; you can pay online once it arrives.` };
+  }
+  const paidSoFar = Number(currentTerm.paid || 0);
+  if (paidSoFar > 0) {
+    const balance = Number(currentTerm.balance ?? amount - paidSoFar);
+    return { paid: false, period, amount: balance, overdue: currentTerm.status === 'overdue', text: `${period}: ${nairaAmount(paidSoFar)} paid, ${nairaAmount(balance)} still to pay${currentTerm.dueAt ? ` by ${shortDate(currentTerm.dueAt)}` : ''}.` };
   }
   return { paid: false, period, amount, overdue: currentTerm.status === 'overdue', text: `${period}: not paid${currentTerm.dueAt ? `, due by ${shortDate(currentTerm.dueAt)}` : ''}.` };
 }
@@ -119,7 +127,9 @@ export default function SubscriptionPage() {
                     <div className="min-w-0 flex-1">
                       <p className="font-bold text-[#191970] dark:text-slate-100">{bill.invoiceNo || 'Term bill'} · {[bill.term, bill.session].filter(Boolean).join(', ')}</p>
                       <p className="text-xs text-slate-600 dark:text-slate-300">
-                        {nairaAmount(bill.amount)} · {bill.status === 'paid' ? `paid ${shortDate(bill.paidAt)}${bill.receiptNo ? ` · receipt ${bill.receiptNo}` : ''}` : `due ${shortDate(bill.graceUntil || bill.dueAt)}`}
+                        {nairaAmount(bill.amount)} · {bill.status === 'paid'
+                          ? `paid ${shortDate(bill.paidAt)}${bill.receiptNo ? ` · receipt ${bill.receiptNo}` : ''}`
+                          : `${Number(bill.paidCents || 0) > 0 ? `${nairaAmount(Number(bill.paidCents) / 100)} paid · ${nairaAmount(billBalance(bill))} to pay · ` : ''}due ${shortDate(bill.graceUntil || bill.dueAt)}`}
                       </p>
                     </div>
                     <StatusPill status={bill.status} overdue={late} />

@@ -476,3 +476,23 @@ test("a student who does not take a subject is taken off it by its teacher, the 
   assert.equal((await restore('maths', 'm1', 's-2')).status, 200)
   assert.deepEqual((await call(db, 'maths', 'GET', '/api/results/sheet?classId=jss1')).body.exclusions, {})
 })
+
+test('between terms (the term closed by date, the next not begun) the score sheet stays on the term that ended, scores and all', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  await call(db, 'maths', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 20, 20, 55]]))
+  // An old pre-calendar session record, as Genesis has: it must not take over.
+  db.db.exec(`CREATE TABLE IF NOT EXISTS school_sessions (id TEXT PRIMARY KEY, tenantId TEXT, session TEXT, term TEXT, startDate TEXT, endDate TEXT, createdAt TEXT);
+    INSERT INTO school_sessions VALUES ('old', 'school-a', '2025/2026', 'Term 3', '', '', '2025-01-01')`)
+  // The nightly job closes First Term when its end date passes; Second Term starts later.
+  db.db.exec(`UPDATE academic_terms SET status = 'completed', completed_at = '2026-12-04T23:00:19.831Z' WHERE name = 'First Term'`)
+  const sheet = (await call(db, 'maths', 'GET', '/api/results/sheet?classId=jss1')).body
+  assert.deepEqual([sheet.period?.sessionName, sheet.period?.termName], ['2026/2027', 'First Term'])
+  assert.equal(sheet.entries.filter(entry => entry.subjectId === 'm1').length, 2, 'the scores typed in First Term are there')
+  // Saving in the break goes to First Term too.
+  await call(db, 'maths', 'POST', '/api/results/entries', scores('m1', [['s-1', 16, 10, 50]]))
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM result_ca_entries WHERE term_name != 'First Term'`).get().n, 0)
+  // Once Second Term opens, the sheet moves on.
+  db.db.exec(`UPDATE academic_terms SET status = 'active' WHERE name = 'Second Term'`)
+  assert.equal((await call(db, 'maths', 'GET', '/api/results/sheet?classId=jss1')).body.period?.termName, 'Second Term')
+})

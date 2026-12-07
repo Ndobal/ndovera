@@ -331,3 +331,36 @@ test('invoices prepare and send themselves; new students raise them until paid; 
   assert.equal((await call('ami', 'PUT', '/api/ami/auto-invoices', { enabled: false })).body.settings.enabled, false)
   assert.equal((await call('ami', 'GET', '/api/ami/auto-invoices')).body.settings.enabled, false)
 })
+
+test('a part payment moves the lock date a month on (or as Ami decides), and the school sees what is still owed', async () => {
+  const { call, db } = await setup()
+  const prepared = await call('ami', 'POST', '/api/ami/tenants/school-a/invoices', { session: '2026/2027', term: 'Second Term' })
+  const bill = prepared.body.bill
+  await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/send`)
+  // Overdue: the lock date has passed, so the Owner is locked out.
+  db.db.prepare(`UPDATE tenant_term_bills SET grace_until = ? WHERE id = ?`).run(new Date(Date.now() - 86400000).toISOString(), bill.id)
+  const lockOf = () => db.db.prepare(`SELECT grace_until FROM tenant_term_bills WHERE id = ?`).get(bill.id).grace_until
+  const days = iso => Math.round((Date.parse(iso) - Date.now()) / 86400000)
+
+  // A part payment: unlocked for a month from today.
+  const part = await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/payments`, { amount: 500, method: 'bank_transfer' })
+  assert.equal(part.status, 200, JSON.stringify(part.body))
+  assert.equal(days(part.body.lockUntil), 30)
+  assert.equal(days(lockOf()), 30)
+  const mine = (await call('owner', 'GET', '/api/tenants/term-bills')).body
+  assert.equal(mine.overdue, null)
+  assert.equal(mine.bills[0].paidCents, 50000)
+
+  // Ami keeps the date for the next part payment, then sets one herself.
+  const kept = await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/payments`, { amount: 100, method: 'cash', extend: 'none' })
+  assert.equal(kept.body.lockUntil, null)
+  assert.equal(days(lockOf()), 30)
+  const in10 = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10)
+  assert.equal((await call('owner', 'POST', `/api/ami/tenants/term-bills/${bill.id}/lock-date`, { until: in10 })).status, 403)
+  assert.equal((await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/lock-date`, { until: '2020-01-01' })).status, 400)
+  assert.equal((await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/lock-date`, { until: in10 })).status, 200)
+  assert.equal(lockOf().slice(0, 10), in10)
+  // A later payment never brings the date nearer than a month from that payment.
+  const again = await call('ami', 'POST', `/api/ami/tenants/term-bills/${bill.id}/payments`, { amount: 100, method: 'cash' })
+  assert.equal(days(again.body.lockUntil), 30)
+})

@@ -18,6 +18,8 @@ export default function SubscriptionSummaryCard({ role = 'owner' }) {
   const { open, total, dueAt, overdue, payUrl } = outstandingOf(bills);
   // "All paid" only when this term's own fee is paid, never because no bill exists yet.
   const termFee = termFeeView(currentTerm);
+  // Part payments: the headline is what is still owed, and this says what has been paid.
+  const paidSoFar = open.reduce((sum, bill) => sum + Number(bill.paidCents || 0) / 100, 0);
   const unpaidTerm = !open.length && termFee && !termFee.paid;
   const tone = unpaidTerm ? 'border-amber-300 bg-amber-50' : !open.length ? 'border-emerald-300 bg-emerald-50' : overdue ? 'border-rose-400 bg-rose-50' : 'border-amber-300 bg-amber-50';
   const headline = open.length ? `${nairaAmount(total)} due` : unpaidTerm ? 'Term fee not paid' : termFee?.paid ? 'All paid' : 'Nothing due';
@@ -29,7 +31,7 @@ export default function SubscriptionSummaryCard({ role = 'owner' }) {
         <p className={`text-2xl font-black ${open.length || unpaidTerm ? 'text-[#800000]' : 'text-[#1a5c38]'}`}>{headline}</p>
         <p className="text-sm text-[#191970]">
           {open.length
-            ? (overdue ? `Overdue since ${shortDate(dueAt)}: Owner, HoS and ICT access is locked until paid.` : `Please pay by ${shortDate(dueAt)}.`)
+            ? `${paidSoFar ? `${nairaAmount(paidSoFar)} paid so far. ` : ''}${overdue ? `Overdue since ${shortDate(dueAt)}: Owner, HoS and ICT access is locked until paid.` : `Please pay ${paidSoFar ? 'the rest ' : ''}by ${shortDate(dueAt)}.`}`
             : unpaidTerm ? termFee.text : termFee?.paid ? `${termFee.text} See receipts, credits and bundles under More.` : 'No outstanding bill. See receipts, credits and bundles under More.'}
         </p>
       </div>
