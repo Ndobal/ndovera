@@ -3348,39 +3348,30 @@ export async function runScheduledAcademicTransitions(db: D1Database, options: {
   const today = options.today || lagosToday()
   const transitions: Array<Record<string, any>> = []
 
-  // A term whose end date has passed hands over to the next term in its session.
-  const endedTerms = await db.prepare(
-    `SELECT * FROM academic_terms WHERE status = 'active' AND end_date < ?`
-  ).bind(today).all().catch(() => ({ results: [] }))
+  // A term whose end date has passed stays the school's current term through the break, until the
+  // next term opens (or a new session takes over): scores, reports and fees for it are finished in
+  // the break. Closing it on the end date left schools with no term, so new scores went to an old
+  // period and the sheets looked wiped (Genesis and others, 5 Dec 2026). Only the terms whose next
+  // term is due are read, so schools sitting in a break cost nothing here.
+  const dueHandovers = await db.prepare(
+    `SELECT ended.tenant_id, ended.name AS from_name, next.id AS next_id, next.name AS next_name
+     FROM (
+       SELECT t.tenant_id, t.name,
+         (SELECT n.id FROM academic_terms n
+          WHERE n.tenant_id = t.tenant_id AND n.session_id = t.session_id AND n.sequence > t.sequence
+          ORDER BY n.sequence ASC LIMIT 1) AS next_term_id
+       FROM academic_terms t WHERE t.status = 'active' AND t.end_date < ?
+     ) ended
+     JOIN academic_terms next ON next.id = ended.next_term_id
+     WHERE next.auto_activate = 1 AND next.start_date <= ?
+     LIMIT 5`
+  ).bind(today, today).all().catch(() => ({ results: [] }))
 
-  for (const row of ((endedTerms.results || []) as Record<string, any>[])) {
-    const term = mapTermRow(row)
+  for (const row of ((dueHandovers.results || []) as Record<string, any>[])) {
     const tenantId = String(row.tenant_id || '')
     if (!tenantId) continue
-
-    const nextRow = await db.prepare(
-      `SELECT * FROM academic_terms
-       WHERE tenant_id = ? AND session_id = ? AND sequence > ?
-       ORDER BY sequence ASC LIMIT 1`
-    ).bind(tenantId, term.sessionId, term.sequence).first() as Record<string, any> | null
-
-    if (nextRow) {
-      const next = mapTermRow(nextRow)
-      if (!next.autoActivate) continue
-      if (next.startDate > today) {
-        // The break between the two terms is still running; just close the old one.
-        await closeTerm(db, { tenantId, termId: term.id }).catch(() => null)
-        transitions.push({ tenantId, kind: 'term-closed', termName: term.name })
-        continue
-      }
-      await activateTerm(db, { tenantId, termId: next.id }).catch(() => null)
-      transitions.push({ tenantId, kind: 'term-activated', from: term.name, to: next.name })
-      continue
-    }
-
-    // No later term: the session's teaching year is over.
-    await closeTerm(db, { tenantId, termId: term.id }).catch(() => null)
-    transitions.push({ tenantId, kind: 'session-teaching-complete', termName: term.name })
+    await activateTerm(db, { tenantId, termId: String(row.next_id) }).catch(() => null)
+    transitions.push({ tenantId, kind: 'term-activated', from: String(row.from_name || ''), to: String(row.next_name || '') })
   }
 
   // A session scheduled to start takes over from whatever is running.

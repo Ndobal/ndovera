@@ -1159,13 +1159,13 @@ test('a term that has ended hands over on its configured date', async () => {
   await academic.activateSession(db, { tenantId: TENANT, sessionId: detail.session.id })
   await enrolAll(db, detail.session.id, students)
 
-  // Mid-holiday: first term is over but second has not started.
+  // Mid-holiday: first term is over but second has not started. First Term stays the current
+  // term through the break, so scores typed now still land on it.
   let run = await academic.runScheduledAcademicTransitions(db, { today: '2026-12-28' })
-  assert.ok(run.transitions.some(t => t.kind === 'term-closed'))
-  assert.equal(await academic.getActiveTerm(db, TENANT), null)
+  assert.equal(run.transitions.length, 0)
+  assert.equal((await academic.getActiveTerm(db, TENANT)).name, 'First Term')
 
   // Resumption day.
-  await academic.activateTerm(db, { tenantId: TENANT, termId: (await academic.listTerms(db, TENANT, detail.session.id))[0].id })
   run = await academic.runScheduledAcademicTransitions(db, { today: '2027-01-11' })
   assert.ok(run.transitions.some(t => t.kind === 'term-activated' && t.to === 'Second Term'))
   assert.equal((await academic.getActiveTerm(db, TENANT)).name, 'Second Term')
@@ -1205,6 +1205,18 @@ test('a session with nobody to enrol still refuses to open', async () => {
   assert.ok(run.transitions.some(t => t.kind === 'session-activation-skipped'))
   assert.equal(await academic.getActiveSession(db, TENANT), null)
   assert.equal(detail.enrolment.enrolled, 0)
+  db.close()
+})
+
+test('the last term of a session stays open after its end date until a new session takes over', async () => {
+  const db = await freshDb()
+  const detail = await academic.createSession(db, { tenantId: TENANT, ...SESSION_2026 })
+  await academic.activateSession(db, { tenantId: TENANT, sessionId: detail.session.id })
+  const terms = await academic.listTerms(db, TENANT, detail.session.id)
+  await academic.activateTerm(db, { tenantId: TENANT, termId: terms[terms.length - 1].id })
+  const run = await academic.runScheduledAcademicTransitions(db, { today: '2027-08-30' })
+  assert.ok(!run.transitions.some(t => /closed|complete/.test(t.kind)), JSON.stringify(run.transitions))
+  assert.equal((await academic.getActiveTerm(db, TENANT)).id, terms[terms.length - 1].id)
   db.close()
 })
 
