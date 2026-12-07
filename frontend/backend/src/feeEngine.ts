@@ -147,7 +147,7 @@ export async function loadOptionalTakers(db: D1Database, tenantId: string, termI
  * A student in a fee group (staff child, scholarship…) pays the group's rate for their section
  * in place of every class item; their own extras (club fee, excursions) are still billed.
  */
-function studentBilling(students: StudentAmounts, feeMode = 'class', groupRates: GroupRates = new Map(), takers: OptionalTakers = new Map()) {
+export function studentBilling(students: StudentAmounts, feeMode = 'class', groupRates: GroupRates = new Map(), takers: OptionalTakers = new Map()) {
   // A group member with no individual amounts is billed the class fee in full; the group rate
   // is then given as a discount (applyGroupDiscounts), so everyone sees the class fee, the
   // discount and what is due. Individual amounts are billed as entered and win over a group.
@@ -209,7 +209,7 @@ export async function applyGroupDiscounts(db: D1Database, options: { tenantId: s
 
 export const FEE_GROUP_SECTIONS = ['nursery', 'primary', 'secondary'] as const
 export const DEFAULT_FEE_GROUPS = ['Staff child', 'Scholarship']
-type GroupRates = Map<string, { groupId: string, item: string, amount: number, reason: string }>
+export type GroupRates = Map<string, { groupId: string, item: string, amount: number, reason: string }>
 
 export async function ensureFeeGroupTables(db: D1Database) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS fee_groups (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, rates_json TEXT NOT NULL DEFAULT '{}', applies_after TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', updated_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`).run()
@@ -731,7 +731,9 @@ export async function saveTermGrid(db: D1Database, options: {
   const takers = await loadOptionalTakers(db, options.tenantId, options.term.id)
   const newOptional = new Set(columns.filter(column => !column.required).map(column => column.name.toLowerCase()))
   const { impact, actions, affected } = await billedChanges(db, options.tenantId, options.term.id, { plan, existing, oldStudents, newStudents, oldMode, newMode, newOptional, takers })
-  if (impact.length && !['adjust_existing', 'future_only'].includes(String(options.changeMode))) {
+  // `redo`: the fees are saved as they are, and the caller then rebuilds the billed students'
+  // charges cleanly (feeRedo.ts) instead of adding corrections to them.
+  if (impact.length && !['adjust_existing', 'future_only', 'redo'].includes(String(options.changeMode))) {
     throw new FinanceError(`${affected} student${affected === 1 ? ' has' : 's have'} already been billed. Choose what should happen to them.`, 409, { needsDecision: true, affectedStudents: affected, changes: impact })
   }
 

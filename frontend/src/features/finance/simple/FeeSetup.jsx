@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { bulkEdit, discardFeeDraft, getFeeSource, getTermGrid, naira, previewChanges, rowTotal, saveOptionalTakers, saveTermGrid, studentTotal } from './simpleFeesApi';
+import { bulkEdit, discardFeeDraft, getFeeSource, getTermGrid, naira, previewChanges, rowTotal, runFeeRedo, saveOptionalTakers, saveTermGrid, studentTotal } from './simpleFeesApi';
+import RedoFees from './RedoFees';
 import { askConfirm } from '../../../shared/components/AppDialog';
 
 // A term's fees as one table: classes down the side, fee items across the top,
@@ -143,6 +144,7 @@ function TakersDialog({ item, termId, register, taken, onClose, onSaved }) {
 }
 
 function DecisionDialog({ decision, busy, onChoose, onCancel }) {
+  const [reason, setReason] = useState('');
   return (
     <div className="fixed inset-0 z-[95] flex items-center justify-center bg-[#191970]/60 p-3" role="dialog" aria-modal="true" aria-label="Students already billed">
       <div className="w-full max-w-lg space-y-3 rounded-3xl bg-white p-5 text-[#191970] shadow-2xl">
@@ -156,6 +158,12 @@ function DecisionDialog({ decision, busy, onChoose, onCancel }) {
         <div className="space-y-2">
           <button type="button" disabled={busy} className={`${PRIMARY} w-full text-left`} onClick={() => onChoose('adjust_existing')}>Apply the difference to affected students<span className="block text-xs font-normal">Each change is recorded on their account with the reason.</span></button>
           <button type="button" disabled={busy} className={`${SECONDARY} w-full text-left`} onClick={() => onChoose('future_only')}>Use the new amounts for future students only<span className="block text-xs font-normal">Students already billed keep what they were charged.</span></button>
+          <div className="space-y-2 rounded-2xl border border-[#c9a96e]/50 p-3">
+            <p className="text-sm font-bold">The old fees were a mistake? Redo their bills cleanly</p>
+            <p className="text-xs">Their fee lines are rebuilt at the new amounts, so parents see one clean invoice. Payments, discounts and scholarships are carried across; the old lines stay in the record.</p>
+            <input aria-label="Why are the fees being redone?" className="w-full rounded-xl border border-[#c9a96e]/45 bg-white px-3 py-2 text-sm text-[#191970]" value={reason} maxLength={300} placeholder="Why? For example: wrong tuition sent to JSS 1" onChange={event => setReason(event.target.value)} />
+            <button type="button" disabled={busy || reason.trim().length < 3} className={`${SECONDARY} w-full text-left`} onClick={() => onChoose('redo', reason.trim())}>Redo their bills</button>
+          </div>
           <button type="button" disabled={busy} className={`${SECONDARY} w-full`} onClick={onCancel}>Cancel</button>
         </div>
       </div>
@@ -557,7 +565,7 @@ export default function FeeSetup({ initialTermId, initialSource, canEdit, onSave
   }, [dirty, autosave.state]);
 
   /** Make the fees official: every current student's account is created or brought up to date. */
-  async function publish(changeMode) {
+  async function publish(changeMode, redoReason) {
     const debts = data.earlierDebts;
     // A term that has not started writes nothing off yet: that happens when it opens.
     if (!changeMode && !data.grid.term.upcoming && debtMode === 'write_off' && debts?.total > 0 && !data.grid.debt?.writtenOffAt
@@ -567,8 +575,18 @@ export default function FeeSetup({ initialTermId, initialSource, canEdit, onSave
       await pendingSave.current;
       const upcomingWhen = data.grid.term.upcoming ? { when: when === 'date' ? whenDate : when } : {};
       if (data.grid.term.upcoming && when === 'now' && !await askConfirm(`Create every student's ${data.grid.term.name} account now? Parents will see next term's fees and can pay ahead. This term's figures do not change.`)) { setBusy(false); return; }
-      const result = await saveTermGrid({ ...payload(), action: 'publish', ...upcomingWhen, ...(changeMode ? { changeMode } : {}) });
+      const result = await saveTermGrid({ ...payload(), action: 'publish', ...upcomingWhen, ...(changeMode ? { changeMode } : {}), ...(redoReason ? { redoReason } : {}) });
       setDecision(null);
+      if (result.redo) {
+        // Redo the billed students' bills, a few at a time, showing how far it has got.
+        const finished = await runFeeRedo(result.redo, data.grid.term.id, redo => setNotice({ text: `Published. Redoing bills… ${redo.done} of ${redo.total} students`, tone: 'ok' }));
+        setDirty(false);
+        setSource(null);
+        setNotice({ text: `Published, and ${finished.total} student account(s) redone at the new fees: each parent sees one clean invoice. The old lines are kept in the record (Redo fees, below).`, tone: 'ok' });
+        load(data.grid.term.id, null);
+        onSaved?.();
+        return;
+      }
       setDirty(false);
       setSource(null);
       const done = result.published || {};
@@ -804,7 +822,8 @@ export default function FeeSetup({ initialTermId, initialSource, canEdit, onSave
           onClose={() => setEditingColumn(null)}
         />
       )}
-      {decision && <DecisionDialog decision={decision} busy={busy} onChoose={mode => publish(mode)} onCancel={() => setDecision(null)} />}
+      {published && editable && !term.upcoming && <RedoFees term={term} classes={(data.grid.rows || []).map(row => ({ id: row.classId, name: row.className }))} onDone={() => { load(term.id, null); onSaved?.(); }} />}
+      {decision && <DecisionDialog decision={decision} busy={busy} onChoose={(mode, reason) => publish(mode, reason)} onCancel={() => setDecision(null)} />}
     </div>
   );
 }

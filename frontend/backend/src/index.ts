@@ -395,6 +395,7 @@ import {
   discardFeeDraft, getFeeDraft, gridFromFeeConfig, listFeeTerms, loadStudentAmounts, lockTerm, saveFeeDraft, resolveClassMove, saveFeeSettings, saveTermGrid, scheduleTerm, studentStatement, studentsWithFees, unbilledStudents, unlockTerm,
   ensureFeeEngineTables, feeGroupBadges, feeSectionOf, listFeeGroups, loadGroupRates, saveFeeGroup, saveOptionalTakers, setFeeGroupMembers,
 } from './feeEngine'
+import { feeRedoDetail, listFeeRedos, startFeeRedo, stepFeeRedo } from './feeRedo'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
   deleteCurriculumTopic, deleteExamSpec, deleteSpecTopic, examGrounding, examOptionsFor, examSpecImportPrompt, extractJsonArray, getCurriculum,
@@ -9425,7 +9426,7 @@ app.get('/api/ami/tenants/term-bills/:billId/payments', authenticate, async (c) 
     running += payment.amountCents
     return { ...payment, receiptText: paymentReceiptText({ ...view, paidCents: running }, { receiptNo: payment.receiptNo || '', amountCents: payment.amountCents, paidOn: payment.paidOn, method: METHOD_LABELS[payment.method] || payment.method, reference: payment.reference }) }
   })
-  return c.json({ success: true, bill: { id: bill.id, amountCents: bill.amountCents, paidCents: bill.paidCents, status: bill.status }, payments, methods: METHOD_LABELS, school: { name: String(tenant?.schoolName || ''), phone: String(tenant?.ownerPhone || tenant?.phone || '') } })
+  return c.json({ success: true, bill: { id: bill.id, amountCents: bill.amountCents, paidCents: bill.paidCents, status: bill.status, lockUntil: bill.graceUntil || bill.dueAt || null }, payments, methods: METHOD_LABELS, school: { name: String(tenant?.schoolName || ''), phone: String(tenant?.ownerPhone || tenant?.phone || '') } })
 })
 
 /** Ami records a payment the school made (all or part): amount in naira, mode, reference, date. Counts at once. */
@@ -40579,9 +40580,71 @@ app.put('/api/school/finance/simple/grid', authenticate, async (c) => {
       const without = await unbilledStudents(context.db, context.tenantId, term.id, enrollments)
       published = { ...published, noFees: without.map(student => student.studentName || student.studentId) }
     }
-    return c.json({ success: true, ...result, published, grid: await getTermGrid(context.db, context.tenantId, term, context.classes) })
+    // "Redo their bills": the billed students of the classes that changed get clean charges at the
+    // new fees (the page then presses on through /redos/:id/step until it is done).
+    let redo = null
+    if (body.changeMode === 'redo' && result.impact.length && !term.upcoming) {
+      const classIds = [...new Set(result.impact.map(change => String(change.classId || '')).filter(Boolean))]
+      const register = enrollments.length ? enrollments : await termEnrollments(context.db, context.tenantId, term.sessionId, context.actor.id)
+      redo = (await startFeeRedo(context.db, { tenantId: context.tenantId, actor: context.actor, term, classIds, reason: String(body.redoReason || 'Fees corrected and redone'), enrollments: register })).redo
+    }
+    return c.json({ success: true, ...result, published, redo, grid: await getTermGrid(context.db, context.tenantId, term, context.classes) })
   } catch (error) {
     return financeFailure(c, error, 'Could not save the fees.')
+  }
+})
+
+// ─── Redo a term's fees (feeRedo.ts) ────────────────────────────────────────
+// Wrong fees went out: each billed student's class-fee charges are rebuilt at the fees as they
+// stand now, so the invoice is clean, while the old charges, payments moved and adjustments
+// kept or dropped stay on record.
+
+app.get('/api/school/finance/simple/redos', authenticate, async (c) => {
+  try {
+    const context = await simpleFeeContext(c, c.req.query('termId'))
+    if (!hasRequiredRole(context.role, FEE_ADMIN_ROLES)) return c.json({ success: false, message: 'forbidden' }, 403)
+    const term = requireTerm(context.term)
+    return c.json({ success: true, redos: await listFeeRedos(context.db, context.tenantId, term.id), canRedo: context.canEditFees })
+  } catch (error) {
+    return financeFailure(c, error, 'Could not load the fee redos.')
+  }
+})
+
+app.post('/api/school/finance/simple/redos', authenticate, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const context = await simpleFeeContext(c, body.termId)
+    if (!context.canEditFees) return c.json({ success: false, message: 'Only those who may change fees can redo them.' }, 403)
+    const term = requireTerm(context.term)
+    if (term.upcoming) return c.json({ success: false, message: `${term.name} has not started, so nobody has been billed. Change its fees and publish again.` }, 400)
+    const classIds = (Array.isArray(body.classIds) ? body.classIds : []).slice(0, 200).map((id: unknown) => String(id || '').slice(0, 200)).filter(Boolean)
+    const enrollments = await termEnrollments(context.db, context.tenantId, term.sessionId, context.actor.id)
+    const started = await startFeeRedo(context.db, { tenantId: context.tenantId, actor: context.actor, term, classIds, reason: body.reason, enrollments })
+    return c.json({ success: true, ...started })
+  } catch (error) {
+    return financeFailure(c, error, 'Could not start the fee redo.')
+  }
+})
+
+app.post('/api/school/finance/simple/redos/:id/step', authenticate, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const context = await simpleFeeContext(c, body.termId)
+    if (!context.canEditFees) return c.json({ success: false, message: 'Only those who may change fees can redo them.' }, 403)
+    const term = requireTerm(context.term)
+    return c.json({ success: true, ...await stepFeeRedo(context.db, { tenantId: context.tenantId, actor: context.actor, term, redoId: c.req.param('id') }) })
+  } catch (error) {
+    return financeFailure(c, error, 'Could not carry on with the fee redo.')
+  }
+})
+
+app.get('/api/school/finance/simple/redos/:id', authenticate, async (c) => {
+  try {
+    const context = await simpleFeeContext(c, c.req.query('termId'))
+    if (!hasRequiredRole(context.role, FEE_ADMIN_ROLES)) return c.json({ success: false, message: 'forbidden' }, 403)
+    return c.json({ success: true, ...await feeRedoDetail(context.db, context.tenantId, c.req.param('id')) })
+  } catch (error) {
+    return financeFailure(c, error, 'Could not load the fee redo.')
   }
 })
 

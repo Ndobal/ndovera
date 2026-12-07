@@ -28,7 +28,8 @@ import { getClasses, getFamilies, getLinkOverview, getPeople, getTermFinanceRepo
 import FamilyTablePanel from '../../features/school/components/FamilyTablePanel';
 import LinkStudentsPanel from '../../features/school/components/LinkStudentsPanel';
 import { ClassesTab } from '../../app/roles/owner/OwnerSettings';
-import { getExcursions, getFeeGroups, getFeeReports, getFeesOverview, getNewStudentFees } from '../../features/finance/simple/simpleFeesApi';
+import { getExcursions, getFeeGroups, getFeeReports, getFeesOverview, getNewStudentFees, listFeeRedos } from '../../features/finance/simple/simpleFeesApi';
+import RedoFees from '../../features/finance/simple/RedoFees';
 import { ExcursionsCard, FeeGroupsCard, NewStudentsCard } from '../../features/finance/simple/ExtraFees';
 import PayrollManagementBoard from '../../features/school/components/PayrollManagementBoard';
 import TeacherPayslip from '../../app/roles/teacher/TeacherPayslip';
@@ -121,7 +122,7 @@ jest.mock('../../features/tenants/components/SchoolAccessPanel', () => () => <di
 jest.mock('../components/AppDialog', () => ({ askConfirm: jest.fn(() => Promise.resolve(true)), askText: jest.fn(() => Promise.resolve('')) }));
 jest.mock('../../features/tenants/services/tenantApi', () => new Proxy({}, { get: (target, key) => { if (!target[key]) target[key] = jest.fn(() => Promise.resolve({})); return target[key]; } }));
 jest.mock('../../features/school/services/schoolApi', () => ({ ...jest.requireActual('../../features/school/services/schoolApi'), getChildNameChange: jest.fn(), changeChildName: jest.fn(), getParentInvite: jest.fn(), getStudentEmailDomain: jest.fn(), getTermFinanceReport: jest.fn(), runFinanceAI: jest.fn(), getClasses: jest.fn(), getPeople: jest.fn(), getLinkOverview: jest.fn(), getFamilies: jest.fn(), getPayroll: jest.fn(), getPayrollHistory: jest.fn(), getPayrollSettings: jest.fn(), getBranding: jest.fn(), getWebsiteSections: jest.fn(), getPayrollNote: jest.fn(), getMyPayslip: jest.fn(), getMyBankDetails: jest.fn(), listLinkCompetitions: jest.fn(), getLinkCompetitionEntries: jest.fn(), getSchoolSetup: jest.fn(), getTermsCalendar: jest.fn(), getGrowthCentre: jest.fn(), getGrowthConversation: jest.fn() }));
-jest.mock('../../features/finance/simple/simpleFeesApi', () => ({ ...jest.requireActual('../../features/finance/simple/simpleFeesApi'), getFeesOverview: jest.fn(), getFeeReports: jest.fn(), getNewStudentFees: jest.fn(), getExcursions: jest.fn(), getFeeGroups: jest.fn() }));
+jest.mock('../../features/finance/simple/simpleFeesApi', () => ({ ...jest.requireActual('../../features/finance/simple/simpleFeesApi'), getFeesOverview: jest.fn(), getFeeReports: jest.fn(), getNewStudentFees: jest.fn(), getExcursions: jest.fn(), getFeeGroups: jest.fn(), listFeeRedos: jest.fn() }));
 
 const month = new Date().toISOString().slice(0, 7);
 const school = (id, name, extra = {}) => ({
@@ -285,7 +286,7 @@ test('invoice payments are readable: the bank account, payments waiting to be co
   mockPath = '/roles/ami';
   tenantApiMock.getPlatformBankAccount.mockResolvedValue({ account: { bankName: 'Zenith Bank', accountName: 'Ndovera Ltd', accountNumber: '1234567890', note: '' } });
   tenantApiMock.getInvoicePaymentClaims.mockResolvedValue({ claims: [{ id: 'c1', tenantId: 't1', amountCents: 3150000, method: 'bank_transfer', paidOn: '2026-12-02', payerName: 'Genesis Int. School', reference: 'TRF-2' }] });
-  tenantApiMock.getInvoicePayments.mockResolvedValue({ bill: { id: 'b1', amountCents: 5150000, paidCents: 2000000, status: 'unpaid' }, payments: [
+  tenantApiMock.getInvoicePayments.mockResolvedValue({ bill: { id: 'b1', amountCents: 5150000, paidCents: 2000000, status: 'unpaid', lockUntil: '2027-01-07T23:59:59.000Z' }, payments: [
     { id: 'p1', amountCents: 2000000, method: 'bank_transfer', paidOn: '2026-11-20', status: 'confirmed', recordedBy: 'Ami', decidedBy: 'Ami', reference: 'TRF-1' },
     { id: 'p2', amountCents: 500000, method: 'cash', paidOn: '2026-11-25', status: 'rejected', rejectReason: 'Not received', recordedBy: 'School' },
   ] });
@@ -294,6 +295,10 @@ test('invoice payments are readable: the bank account, payments waiting to be co
   await waitFor(() => expect(screen.getAllByText(/Genesis International School/).length).toBeGreaterThan(1));
   await waitFor(() => expect(screen.getByText(/Not received/)).toBeInTheDocument());
   await waitFor(() => expect(screen.getByText(/Automatic invoices: on/)).toBeInTheDocument());
+  // Part payments: the lock date is shown and Ami chooses what a part payment does to it.
+  expect(screen.getByText('7 January 2027')).toBeInTheDocument();
+  fireEvent.click(screen.getAllByLabelText('moves to a date I choose')[0]);
+  expect(screen.getByLabelText('New lock date')).toBeInTheDocument();
   expectReadable(container, 'Invoice payments');
 });
 
@@ -393,6 +398,16 @@ test('the family table is readable: parents typed in, a turned-off parent, and a
   expect(screen.getByRole('button', { name: 'Save changes (1)' })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: '+ New student' }));
   expectReadable(container, 'Family table');
+});
+
+test('the Redo fees panel is readable in light and dark mode', async () => {
+  listFeeRedos.mockResolvedValue({ success: true, redos: [
+    { id: 'r1', status: 'running', reason: 'Wrong tuition', total: 40, done: 12, createdBy: 'Owner', createdAt: '2026-12-07T09:00:00.000Z' },
+    { id: 'r2', status: 'done', reason: 'Wrong books fee', total: 30, done: 30, createdBy: 'Owner', createdAt: '2026-12-06T09:00:00.000Z' },
+  ] });
+  const { container } = render(<RedoFees term={{ id: 't1', name: 'First Term' }} classes={[{ id: 'jss1', name: 'JSS 1' }]} />);
+  await screen.findByText(/A redo stopped part-way/);
+  expectReadable(container, 'Redo fees panel');
 });
 
 test('the new-students and excursions fee cards are readable in light and dark mode', async () => {

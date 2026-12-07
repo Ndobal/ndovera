@@ -334,23 +334,9 @@ export async function issueBills(db: D1Database, options: {
   for (const student of options.students) {
     // The earlier system already billed this student for this term: never bill twice.
     if (options.legacyBilledStudentIds.has(student.studentId)) { skippedLegacy.push(student.studentName || student.studentId); continue }
-    const lines: Array<{ id: string | null, name: string, amount: number, frequency: string }> = []
-    for (const item of structure.items) {
-      const own = options.amountFor?.(student.studentId, item.name)
-      if (own !== undefined) {
-        if (own > 0) lines.push({ id: item.id, name: item.name, amount: own, frequency: item.frequency })
-        continue
-      }
-      if (!item.required && !optedIn.has(`${item.id}|${student.studentId}`) && !options.takes?.(student.studentId, item.name)) continue
-      lines.push({ id: item.id, name: item.name, amount: item.amount, frequency: item.frequency })
-    }
-    const named = new Set(structure.items.map(item => item.name.toLowerCase()))
-    for (const extra of options.extraItems?.(student.studentId) || []) {
-      if (extra.amount > 0 && !named.has(extra.name.toLowerCase())) lines.push({ id: null, name: extra.name, amount: extra.amount, frequency: extra.frequency || 'term' })
-    }
+    const lines = billLinesFor(structure, student.studentId, optedIn, options)
     for (const item of lines) {
-      const scope = item.frequency === 'annual' ? `session:${structure.sessionId}` : item.frequency === 'once' ? 'once' : `term:${structure.termId}`
-      const billKey = `${student.studentId}|${scope}|${item.name.toLowerCase()}`
+      const billKey = billKeyFor(structure, student.studentId, item)
       const derived = deriveObligation(item.amount, 0, false, 0, false)
       statements.push(db.prepare(`INSERT OR IGNORE INTO fee_obligations (id, tenant_id, student_id, student_name, class_id, class_name, session_id, session_name, term_id, term_name,
           structure_id, item_id, fee_item, frequency, bill_key, amount, adjustments_total, waived, net_amount, amount_paid, balance, status, created_by, created_at, updated_at)
@@ -368,6 +354,37 @@ export async function issueBills(db: D1Database, options: {
   }
   await auditStatement(db, options.tenantId, { actor: options.actor, action: 'bills_issued', sessionId: structure.sessionId, termId: structure.termId, newValue: { structureId: structure.id, issued: inserted, alreadyBilled: created - inserted, skippedLegacy } }).run()
   return { issued: inserted, alreadyBilled: created - inserted, skippedLegacy }
+}
+
+type BillingHooks = {
+  amountFor?: (studentId: string, itemName: string) => number | undefined
+  extraItems?: (studentId: string) => Array<{ name: string, amount: number, frequency: string }>
+  takes?: (studentId: string, itemName: string) => boolean
+}
+
+/** What one student is billed from a class's fee structure: the same rules for every path that bills. */
+export function billLinesFor(structure: { items: Array<{ id: string, name: string, amount: number, required: boolean, frequency: string }> }, studentId: string, optedIn: Set<string>, hooks: BillingHooks) {
+  const lines: Array<{ id: string | null, name: string, amount: number, frequency: string }> = []
+  for (const item of structure.items) {
+    const own = hooks.amountFor?.(studentId, item.name)
+    if (own !== undefined) {
+      if (own > 0) lines.push({ id: item.id, name: item.name, amount: own, frequency: item.frequency })
+      continue
+    }
+    if (!item.required && !optedIn.has(`${item.id}|${studentId}`) && !hooks.takes?.(studentId, item.name)) continue
+    lines.push({ id: item.id, name: item.name, amount: item.amount, frequency: item.frequency })
+  }
+  const named = new Set(structure.items.map(item => item.name.toLowerCase()))
+  for (const extra of hooks.extraItems?.(studentId) || []) {
+    if (extra.amount > 0 && !named.has(extra.name.toLowerCase())) lines.push({ id: null, name: extra.name, amount: extra.amount, frequency: extra.frequency || 'term' })
+  }
+  return lines
+}
+
+/** A charge's key: one per student, item and period, so nobody is billed for the same thing twice. */
+export function billKeyFor(structure: { sessionId: string, termId: string }, studentId: string, item: { name: string, frequency: string }) {
+  const scope = item.frequency === 'annual' ? `session:${structure.sessionId}` : item.frequency === 'once' ? 'once' : `term:${structure.termId}`
+  return `${studentId}|${scope}|${item.name.toLowerCase()}`
 }
 
 // ─── Copying a previous structure ────────────────────────────────────────────
@@ -696,7 +713,9 @@ export async function reversePayment(db: D1Database, options: { tenantId: string
   if (payment.reversal_of) throw new FinanceError('A reversal entry cannot itself be reversed.', 409)
 
   const [obligationAllocations, legacyAllocations] = await Promise.all([
-    db.prepare(`SELECT a.obligation_id, a.amount, o.amount AS charge, o.adjustments_total, o.waived, o.amount_paid FROM fee_obligation_allocations a JOIN fee_obligations o ON o.id = a.obligation_id WHERE a.tenant_id = ? AND a.payment_id = ? AND a.amount > 0`).bind(options.tenantId, payment.id).all(),
+    // Net per charge: money moved to new charges when a term's fees were redone sits as a minus
+    // line on the old charge, so only the charge that holds it now is reversed.
+    db.prepare(`SELECT a.obligation_id, SUM(a.amount) AS amount, o.amount AS charge, o.adjustments_total, o.waived, o.amount_paid FROM fee_obligation_allocations a JOIN fee_obligations o ON o.id = a.obligation_id WHERE a.tenant_id = ? AND a.payment_id = ? GROUP BY a.obligation_id HAVING SUM(a.amount) > 0`).bind(options.tenantId, payment.id).all(),
     db.prepare(`SELECT a.assessment_id, a.amount, f.net_amount, f.amount_paid FROM fee_payment_allocations a JOIN fee_assessments f ON f.id = a.assessment_id WHERE a.tenant_id = ? AND a.payment_id = ? AND a.amount > 0`).bind(options.tenantId, payment.id).all().catch(() => ({ results: [] })),
   ])
   const now = new Date().toISOString()

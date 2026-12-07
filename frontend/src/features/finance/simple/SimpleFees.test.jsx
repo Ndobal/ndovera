@@ -109,6 +109,26 @@ test('changing fees after billing asks what should happen to students already bi
   expect(await screen.findByText(/426 existing charge\(s\) adjusted/)).toBeTruthy();
 });
 
+test('wrong fees already billed: redo their bills cleanly, with a reason, pressing on until done', async () => {
+  const configured = { ...emptyGrid, grid: { ...lastTerm.grid, term, lock: { locked: false } } };
+  api.getTermGrid.mockResolvedValue(configured);
+  const decision = Object.assign(new Error('40 students have already been billed.'), { status: 409, data: { needsDecision: true, affectedStudents: 40, changes: [{ className: 'Primary 1', item: 'Tuition', from: 150000, to: 100000, students: 40 }] } });
+  api.saveTermGrid.mockReset().mockRejectedValueOnce(decision).mockResolvedValueOnce({ saved: 2, adjusted: 0, redo: { id: 'r1', status: 'running', total: 40, done: 0 } });
+  const step = jest.spyOn(global, 'fetch').mockImplementation(async () => ({ ok: true, json: async () => ({ success: true, redo: { id: 'r1', status: 'done', total: 40, done: 40 }, remaining: 0, results: [] }) }));
+  render(<FeeSetup initialTermId="t2" canEdit />);
+  fireEvent.change(await screen.findByLabelText('Primary 1 Tuition'), { target: { value: '100000' } });
+  fireEvent.click(screen.getByRole('button', { name: /^Publish Second Term fees/ }));
+  const dialog = await screen.findByRole('dialog', { name: 'Students already billed' });
+  const redo = within(dialog).getByRole('button', { name: 'Redo their bills' });
+  expect(redo).toBeDisabled(); // a reason first
+  fireEvent.change(within(dialog).getByLabelText('Why are the fees being redone?'), { target: { value: 'Wrong tuition sent to Primary 1' } });
+  fireEvent.click(redo);
+  await waitFor(() => expect(api.saveTermGrid).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'publish', changeMode: 'redo', redoReason: 'Wrong tuition sent to Primary 1' })));
+  expect(await screen.findByText(/40 student account\(s\) redone at the new fees/)).toBeTruthy();
+  expect(step.mock.calls.some(([url]) => String(url).includes('/redos/r1/step'))).toBe(true);
+  step.mockRestore();
+});
+
 test('published fees stay editable: change, save a draft, publish later', async () => {
   api.getTermGrid.mockResolvedValue({ ...emptyGrid, grid: { ...lastTerm.grid, term, lock: { locked: true } } });
   api.saveTermGrid.mockClear().mockResolvedValue({ draft: { savedAt: '2026-10-14T09:00:00.000Z', savedBy: 'OWN' } });

@@ -242,6 +242,10 @@ export function getInvoicePayments(billId) {
 export function recordInvoicePayment(billId, payload) {
   return requestJson(`/api/ami/tenants/term-bills/${encodeURIComponent(billId)}/payments`, { method: 'POST', body: payload });
 }
+/** Ami sets the date an unpaid invoice locks the school (any day after today). */
+export function setInvoiceLockDate(billId, until) {
+  return requestJson(`/api/ami/tenants/term-bills/${encodeURIComponent(billId)}/lock-date`, { method: 'POST', body: { until } });
+}
 export function getInvoicePaymentClaims() {
   return requestJson('/api/ami/invoice-payments/claims');
 }

@@ -132,3 +132,22 @@ export const saveStandingsSettings = body => request('/api/school/finance/standi
 export function saveOptionalTakers(termId, item, studentIds) {
   return request('/api/school/finance/simple/optional-takers', { method: 'POST', body: { termId, item, studentIds } });
 }
+
+// Redo a term's fees (wrong fees sent out): billed students get clean charges at the fees as they
+// stand now; the old charges, moved payments and kept or dropped adjustments stay on record.
+export const listFeeRedos = termId => request(`/api/school/finance/simple/redos${q({ termId })}`);
+export const getFeeRedo = (redoId, termId) => request(`/api/school/finance/simple/redos/${id(redoId)}${q({ termId })}`);
+export const startFeeRedo = payload => request('/api/school/finance/simple/redos', { method: 'POST', body: payload });
+export const stepFeeRedo = (redoId, termId) => request(`/api/school/finance/simple/redos/${id(redoId)}/step`, { method: 'POST', body: { termId } });
+
+/** Press on with a redo, a few students a call, until it is done. `onProgress(redo)` after each call. */
+export async function runFeeRedo(redo, termId, onProgress) {
+  let current = redo;
+  for (let guard = 0; current.status === 'running' && guard < 2000; guard += 1) {
+    const result = await stepFeeRedo(current.id, termId);
+    current = result.redo;
+    onProgress?.(current);
+    if (!result.remaining) break;
+  }
+  return current;
+}

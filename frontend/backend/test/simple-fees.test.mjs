@@ -925,3 +925,107 @@ test('an optional item (Lessons) set for the whole school is paid only by the st
   assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM fee_obligations WHERE student_id = 'bola' AND fee_item = 'Lessons' AND status != 'cancelled'`).get().n, 1)
   assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: [] })).status, 200, 'the accountant can when fees are open to all')
 })
+
+test('wrong fees sent out: redo them and every invoice is clean, payments and discounts carried, the old charges kept on record', async () => {
+  const { call, db } = await setup()
+  // Wrong Tuition (130,000) published for JSS 1, and paid against, discounted and corrected once.
+  await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', action: 'publish', ...GRID })
+  const paid = (await call('bursar', 'POST', '/api/school/finance/simple/accounts/ada/pay', { amount: 50000, method: 'cash' })).body
+  assert.ok(paid.paymentId)
+  assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/accounts/bola/adjust', { kind: 'discount', percent: 10, reason: 'Sibling' })).status, 200)
+  assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/accounts/bola/adjust', { kind: 'scholarship', amount: 5000, reason: 'Merit' })).status, 200)
+  const corrected = { ...GRID, rows: GRID.rows.map(row => row.classId === 'jss1' ? { ...row, amounts: { ...row.amounts, Tuition: 120000 } } : row) }
+  assert.equal((await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', action: 'publish', ...corrected, changeMode: 'adjust_existing' })).status, 200)
+  let ada = (await call('bursar', 'GET', '/api/school/finance/simple/accounts/ada')).body.statement
+  assert.ok(ada.lines.some(line => /Fee change for/.test(line.description)), 'the messy correction is on the invoice before the redo')
+
+  // The right fee is 100,000: the school redoes the billed students' fees.
+  const right = { ...GRID, rows: GRID.rows.map(row => row.classId === 'jss1' ? { ...row, amounts: { ...row.amounts, Tuition: 100000 } } : row) }
+  const saved = await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', action: 'publish', ...right, changeMode: 'redo', redoReason: 'Wrong tuition sent to JSS 1' })
+  assert.equal(saved.status, 200, JSON.stringify(saved.body))
+  assert.ok(saved.body.redo?.id)
+  assert.equal(saved.body.redo.total, 2)
+  assert.notEqual((await call('mum', 'POST', `/api/school/finance/simple/redos/${saved.body.redo.id}/step`, { termId: 't26-1' })).status, 200, 'only fee editors redo')
+  let step
+  for (let i = 0; i < 5; i += 1) {
+    step = await call('owner', 'POST', `/api/school/finance/simple/redos/${saved.body.redo.id}/step`, { termId: 't26-1' })
+    assert.equal(step.status, 200, JSON.stringify(step.body))
+    if (step.body.remaining === 0) break
+  }
+  assert.equal(step.body.redo.status, 'done')
+
+  // Ada: a clean invoice at the right fee; her 50,000 still counts.
+  ada = (await call('bursar', 'GET', '/api/school/finance/simple/accounts/ada')).body.statement
+  assert.deepEqual(ada.lines.filter(line => line.kind === 'fee').map(line => [line.description, line.charge]).sort(), [['Books', 20000], ['ICT', 10000], ['Tuition', 100000]])
+  assert.ok(!ada.lines.some(line => /Fee change for/.test(line.description)))
+  assert.deepEqual([ada.termFee, ada.paid, ada.balance], [130000, 50000, 80000])
+
+  // Bola: the 10% is worked out again on the right fee (13,000), the scholarship kept.
+  const bola = (await call('bursar', 'GET', '/api/school/finance/simple/accounts/bola')).body.statement
+  assert.ok(!bola.lines.some(line => /Fee change for/.test(line.description)))
+  assert.equal(bola.discounts, 18000)
+  assert.equal(bola.balance, 112000)
+  assert.ok(bola.lines.some(line => /10% of the ₦130,000 term fee/.test(line.description)))
+
+  // Nothing erased: the old charges are kept, marked replaced, and each student's change is audited.
+  const old = db.db.prepare(`SELECT COUNT(*) AS n FROM fee_obligations WHERE student_id = 'ada' AND status = 'cancelled' AND cancel_reason LIKE 'Replaced when the fees were redone%'`).get()
+  assert.equal(old.n, 3)
+  const audit = db.db.prepare(`SELECT new_value FROM finance_audit WHERE action = 'fees_redone' AND student_id = 'ada'`).get()
+  assert.ok(JSON.parse(audit.new_value).dropped.some(item => /Fee change for/.test(item)))
+  const detail = (await call('owner', 'GET', `/api/school/finance/simple/redos/${saved.body.redo.id}?termId=t26-1`)).body
+  assert.deepEqual(detail.students.map(item => [item.studentId, item.newTotal]).sort(), [['ada', 130000], ['bola', 112000]])
+
+  // Reversing Ada's payment after the redo takes it off the new charges only.
+  assert.equal((await call('owner', 'POST', `/api/school/finance/payments/${paid.paymentId}/reverse`, { reason: 'Bounced' })).status, 200)
+  ada = (await call('bursar', 'GET', '/api/school/finance/simple/accounts/ada')).body.statement
+  assert.equal(ada.balance, 130000)
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM fee_obligations WHERE student_id = 'ada' AND status = 'cancelled'`).get().n, 3, 'old charges stay cancelled')
+})
+
+test('a fee redo for chosen classes: needs a reason, leaves other classes alone, and one redo runs at a time', async () => {
+  const { call, db } = await setup()
+  db.db.exec(`INSERT INTO session_enrollments (id, tenant_id, session_id, session_name, student_id, student_name, class_id, class_name, status, created_at, updated_at) VALUES
+    ('e5', 'school-a', 's26', '2026/2027', 'chi', 'CHI', 'jss2', 'JSS 2', 'active', '2026-09-01', '2026-09-01')`)
+  await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', action: 'publish', ...GRID })
+  assert.equal((await call('owner', 'POST', '/api/school/finance/simple/redos', { termId: 't26-1', classIds: ['jss2'] })).status, 400, 'a reason is required')
+  const started = await call('owner', 'POST', '/api/school/finance/simple/redos', { termId: 't26-1', classIds: ['jss2'], reason: 'Wrong books fee for JSS 2' })
+  assert.equal(started.status, 200, JSON.stringify(started.body))
+  assert.equal(started.body.redo.total, 1)
+  const again = await call('owner', 'POST', '/api/school/finance/simple/redos', { termId: 't26-1', classIds: ['jss1'], reason: 'Another' })
+  assert.equal(again.body.resumed, true, 'the running redo is carried on')
+  await call('owner', 'POST', `/api/school/finance/simple/redos/${started.body.redo.id}/step`, { termId: 't26-1' })
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM fee_obligations WHERE student_id = 'ada' AND status = 'cancelled'`).get().n, 0, 'JSS 1 untouched')
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM fee_obligations WHERE student_id = 'chi' AND status = 'cancelled'`).get().n, 3)
+  const list = (await call('owner', 'GET', '/api/school/finance/simple/redos?termId=t26-1')).body
+  assert.equal(list.redos[0].status, 'done')
+})
+
+test('one fee redo step stays inside the free plan\'s 50 queries a request', async () => {
+  const { call, db } = await setup()
+  const now = new Date().toISOString()
+  for (const id of ['d1', 'd2', 'd3']) {
+    db.db.exec(`INSERT INTO session_enrollments (id, tenant_id, session_id, session_name, student_id, student_name, class_id, class_name, status, created_at, updated_at) VALUES ('e-${id}', 'school-a', 's26', '2026/2027', '${id}', '${id.toUpperCase()}', 'jss1', 'JSS 1', 'active', '${now}', '${now}')`)
+  }
+  await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', action: 'publish', ...GRID })
+  for (const id of ['ada', 'bola', 'd1']) await call('bursar', 'POST', `/api/school/finance/simple/accounts/${id}/pay`, { amount: 30000 })
+  const started = (await call('owner', 'POST', '/api/school/finance/simple/redos', { termId: 't26-1', reason: 'Wrong fees' })).body
+  assert.equal(started.redo.total, 5)
+  let queries = 0
+  const prepare = db.prepare.bind(db)
+  const batch = db.batch.bind(db)
+  db.prepare = sql => {
+    const statement = prepare(sql)
+    const count = target => {
+      for (const method of ['run', 'first', 'all', 'raw']) { const original = target[method].bind(target); target[method] = (...args) => { queries += 1; if (globalThis.__log) globalThis.__log.push(sql.replace(/\s+/g, ' ').slice(0, 100)); return original(...args) } }
+      const bind = target.bind.bind(target)
+      target.bind = (...params) => count(bind(...params))
+      return target
+    }
+    return count(statement)
+  }
+  db.batch = statements => { queries += 1; return batch(statements) }
+  globalThis.__log = []
+  const step = await call('owner', 'POST', `/api/school/finance/simple/redos/${started.redo.id}/step`, { termId: 't26-1' })
+  assert.ok(step.body.results.length >= 2, 'at least two students a step')
+  assert.ok(queries <= 40, `a step used ${queries} queries:\n${(globalThis.__log || []).join('\n')}`)
+})
