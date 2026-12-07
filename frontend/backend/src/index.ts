@@ -190,7 +190,7 @@ import {
   saveCustomSubjectGroup,
   deleteCustomSubjectGroup,
   subjectGroupKey as subjectGroupKeyOf,
-  subjectGroupKey, setResultBatchApproval, listApprovedResultClassIds, ResultApprovalError, listBatchPublicationsRaw } from './results'
+  subjectGroupKey, setResultBatchApproval, listApprovedResultClassIds, ResultApprovalError, listBatchPublicationsRaw, moveMisfiledResults } from './results'
 import {
   AcademicError,
   FEE_ADMIN_ROLES,
@@ -1896,6 +1896,24 @@ function sumResultEntryCaComponents(componentScores: Record<string, any> = {}, c
  * that does not exist, is rejected rather than guessed at.
  */
 class ResultPeriodError extends Error {}
+
+/**
+ * Scores typed while the school was between terms went to the old pre-calendar period (see
+ * resolveCurrentResultPeriod). When a class's sheet opens on a calendar term, anything of this
+ * class's students saved there since that term began is moved into it (moveMisfiledResults).
+ * Three small reads when there is nothing to move.
+ */
+async function recoverMisfiledScores(db: D1Database, tenantId: string, classId: string, period: ResultPeriod, students: Array<Record<string, any>>, actorId: string) {
+  if (!period.termId || !classId || !students.length) return null
+  const legacy = await db.prepare(`SELECT session, term FROM school_sessions WHERE tenantId = ? ORDER BY createdAt DESC LIMIT 1`).bind(tenantId).first().catch(() => null) as Record<string, any> | null
+  const from = { sessionName: String(legacy?.session || '').trim(), termName: String(legacy?.term || '').trim() }
+  if (!from.sessionName || !from.termName) return null
+  const term = await db.prepare(`SELECT start_date, activated_at FROM academic_terms WHERE id = ? AND tenant_id = ?`).bind(period.termId, tenantId).first().catch(() => null) as Record<string, any> | null
+  const since = String(term?.activated_at || (term?.start_date ? `${term.start_date}T00:00:00.000Z` : ''))
+  const moved = await moveMisfiledResults(db, { tenantId, classId, from, to: period, since, studentIds: students.map(student => String(student.id || '')), actorId })
+  if (moved.entries || moved.profiles) await addAudit(db, tenantId, { action: 'misfiledScoresMoved', data: { classId, from, to: { sessionName: period.sessionName, termName: period.termName }, ...moved } }).catch(() => {})
+  return moved
+}
 
 async function resolveCurrentResultPeriod(
   db: D1Database,
@@ -30000,6 +30018,7 @@ app.get('/api/results/sheet', authenticate, async (c) => {
     return resultWorkspaceFailure(c, error)
   }
   const { period, practice } = workspace
+  if (!practice) await recoverMisfiledScores(c.env.APP_DB, access.tenantId, String(access.classRow.id || ''), period, workspace.students, String(c.var.user?.id || '')).catch(error => console.error('misfiled scores not moved', error))
   const practiceState = await resolveResultPracticeState(c.env.APP_DB, access.tenantId)
   const tenant = await getTenantById(c.env.APP_DB, access.tenantId)
   const tenantBranding = await getTenantSchoolBranding(c.env.APP_DB, tenant)

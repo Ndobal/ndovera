@@ -496,3 +496,30 @@ test('between terms (the term closed by date, the next not begun) the score shee
   db.db.exec(`UPDATE academic_terms SET status = 'active' WHERE name = 'Second Term'`)
   assert.equal((await call(db, 'maths', 'GET', '/api/results/sheet?classId=jss1')).body.period?.termName, 'Second Term')
 })
+
+test("scores typed between terms (saved to the old period) move back into the term on the next sheet load; last year's results stay", async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  db.db.exec(`CREATE TABLE IF NOT EXISTS school_sessions (id TEXT PRIMARY KEY, tenantId TEXT, session TEXT, term TEXT, startDate TEXT, endDate TEXT, createdAt TEXT);
+    INSERT INTO school_sessions VALUES ('old', 'school-a', '2025/2026', 'Term 3', '', '', '2025-01-01')`)
+  // First Term: Maths typed in term.
+  await call(db, 'maths', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 20, 20, 55]]))
+  // The break: scores typed then went to 2025/2026 Term 3 — English for both, and a newer Maths for Bola.
+  const old = { sessionName: '2025/2026', termName: 'Term 3' }
+  assert.equal((await call(db, 'english', 'POST', '/api/results/entries', { ...scores('e1', [['s-1', 12, 12, 40], ['s-2', 11, 9, 35]]), ...old })).status, 200)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await call(db, 'maths', 'POST', '/api/results/entries', { ...scores('m1', [['s-2', 18, 18, 60]]), ...old })
+  // Last year's real Term 3 result for a student who has moved up: saved before First Term began.
+  db.db.exec(`INSERT INTO result_ca_entries (id, batch_id, tenant_id, class_id, session_name, term_name, student_id, subject_id, subject_name, ca_score, exam_score, updated_at)
+    SELECT 'lastyear', batch_id, tenant_id, class_id, session_name, term_name, 'old-student', 'm1', 'Mathematics', 30, 60, '2025-07-01T00:00:00.000Z' FROM result_ca_entries WHERE term_name = 'Term 3' LIMIT 1`)
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM result_ca_entries WHERE term_name = 'Term 3'`).get().n, 4)
+
+  const sheet = (await call(db, 'english', 'GET', '/api/results/sheet?classId=jss1')).body
+  const first = db.db.prepare(`SELECT student_id, subject_id, ca_score, exam_score FROM result_ca_entries WHERE term_name = 'First Term' ORDER BY subject_id, student_id`).all()
+  assert.deepEqual(first.map(row => [row.student_id, row.subject_id, row.exam_score]), [['s-1', 'e1', 40], ['s-2', 'e1', 35], ['s-1', 'm1', 50], ['s-2', 'm1', 60]], 'moved, and the newer Maths wins')
+  assert.deepEqual(db.db.prepare(`SELECT id FROM result_ca_entries WHERE term_name = 'Term 3'`).all().map(row => row.id), ['lastyear'])
+  assert.equal(sheet.entries.length, 4, 'the sheet shows them at once')
+  // Teachers can keep saving them (the moved scores have the ids the app uses).
+  assert.equal((await call(db, 'english', 'POST', '/api/results/entries', scores('e1', [['s-1', 13, 12, 40]]))).status, 200)
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM result_ca_entries WHERE term_name = 'First Term' AND subject_id = 'e1'`).get().n, 2)
+})

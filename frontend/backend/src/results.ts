@@ -1231,3 +1231,47 @@ export async function saveSubjectGroup(db: D1Database, params: { tenantId: strin
     .bind(id, params.tenantId, params.section, params.subjectKey, params.name.slice(0, 120), JSON.stringify(params.classIds), params.enabled ? 1 : 0, params.actorId, new Date().toISOString()).run()
   return id
 }
+
+/**
+ * Scores saved under the wrong period, moved back: while a school was between terms (Dec 2026),
+ * the score sheet opened the school's old pre-calendar period, and teachers' scores were saved
+ * there. For one class, every entry and report-card detail in `from` saved after `since` for a
+ * student now in the class moves into `to`; where both hold one, the newer wins. Last year's real
+ * results are untouched (saved earlier, and their students have moved up). Runs when a sheet
+ * opens; once moved there is nothing left to move.
+ */
+export async function moveMisfiledResults(db: D1Database, params: {
+  tenantId: string, classId: string, from: { sessionName: string, termName: string },
+  to: { sessionName: string, termName: string, sessionId?: string, termId?: string },
+  since: string, studentIds: string[], actorId: string,
+}) {
+  if (!params.since || !params.studentIds.length) return { entries: 0, profiles: 0 }
+  if (params.from.sessionName === params.to.sessionName && params.from.termName === params.to.termName) return { entries: 0, profiles: 0 }
+  const source = await getResultBatch(db, params.tenantId, params.classId, params.from.sessionName, params.from.termName)
+  if (!source) return { entries: 0, profiles: 0 }
+  const inClass = new Set(params.studentIds.map(String))
+  const pick = async (table: string) => (((await db.prepare(`SELECT * FROM ${table} WHERE batch_id = ? AND updated_at >= ?`).bind(source.id, params.since).all()).results || []) as Record<string, any>[])
+    .filter(row => inClass.has(String(row.student_id)))
+  const entries = await pick('result_ca_entries')
+  const profiles = await pick('result_student_profiles')
+  if (!entries.length && !profiles.length) return { entries: 0, profiles: 0 }
+
+  const targetId = await ensureBatchRow(db, params.tenantId, params.classId, params.to.sessionName, params.to.termName, params.actorId, '', {}, { sessionId: params.to.sessionId, termId: params.to.termId })
+  const statements: D1PreparedStatement[] = []
+  const move = (table: string, row: Record<string, any>, id: string) => {
+    const moved: Record<string, any> = { ...row, id, batch_id: targetId, session_name: params.to.sessionName, term_name: params.to.termName }
+    const columns = Object.keys(moved)
+    const updates = columns.filter(column => !['id', 'batch_id', 'tenant_id', 'class_id', 'session_name', 'term_name', 'student_id', 'subject_id'].includes(column))
+    statements.push(db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})
+      ON CONFLICT(id) DO UPDATE SET ${updates.map(column => `${column} = excluded.${column}`).join(', ')} WHERE excluded.updated_at > ${table}.updated_at`)
+      .bind(...columns.map(column => moved[column] ?? null)))
+    statements.push(db.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(String(row.id)))
+  }
+  for (const row of entries) move('result_ca_entries', row, buildEntryId(targetId, String(row.student_id), String(row.subject_id)))
+  for (const row of profiles) move('result_student_profiles', row, buildProfileId(targetId, String(row.student_id)))
+  for (let index = 0; index < statements.length; index += 60) await db.batch(statements.slice(index, index + 60))
+  for (const batchId of [targetId, source.id]) {
+    await db.prepare(`UPDATE result_batches SET entry_count = (SELECT COUNT(*) FROM result_ca_entries WHERE batch_id = ?) WHERE id = ?`).bind(batchId, batchId).run()
+  }
+  return { entries: entries.length, profiles: profiles.length }
+}
