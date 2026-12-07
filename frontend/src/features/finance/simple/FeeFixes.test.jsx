@@ -10,7 +10,7 @@ test('students without a fee account are explained by reason, each with the butt
   const onSetup = jest.fn();
   const go = jest.fn();
   render(<NoFeesCard overview={{ term: { name: 'First Term' }, canEditFees: true, counts: { noFees: 42 }, noFeesWhy: { noClass: 30, classes: [{ classId: 'c1', className: 'Creche', students: 7 }, { classId: 'c2', className: 'Nursery 2', students: 5 }] } }} go={go} onSetup={onSetup} />);
-  expect(screen.getByText(/42 students have no fee account yet/)).toBeTruthy();
+  expect(screen.getByText(/42 students have no fees set for First Term\. Every student has a fee account/)).toBeTruthy();
   expect(screen.getByText('Creche (7), Nursery 2 (5)')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Set fees for these classes' }));
   expect(onSetup).toHaveBeenCalledWith(null);

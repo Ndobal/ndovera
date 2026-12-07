@@ -1029,3 +1029,52 @@ test('one fee redo step stays inside the free plan\'s 50 queries a request', asy
   assert.ok(step.body.results.length >= 2, 'at least two students a step')
   assert.ok(queries <= 40, `a step used ${queries} queries:\n${(globalThis.__log || []).join('\n')}`)
 })
+
+test('a term set to "bill everyone when it opens": the first Fees visit makes last term\'s fees its own and opens every account', async () => {
+  const { call, db } = await setup()
+  await lastTerm(call)
+  db.db.exec(`INSERT INTO fee_term_settings (tenant_id, term_id, fee_start) VALUES ('school-a', 't26-1', 'bill_all')`)
+  assert.notEqual((await call('bursar', 'GET', '/api/school/finance/simple/overview')).body.autoOpened?.students, undefined, 'a fee manager opening Fees opens the accounts')
+  const overview = (await call('owner', 'GET', '/api/school/finance/simple/overview')).body
+  assert.equal(overview.configured, true)
+  // Everyone on the register has an account; CHI (in no class) owes ₦0 until fees are set for her.
+  assert.equal(overview.counts.students, 3)
+  assert.equal(overview.counts.noFees, 1)
+  const accounts = (await call('bursar', 'GET', '/api/school/finance/simple/accounts')).body.accounts
+  assert.equal(account(accounts, 'ada').termFee, 160000)
+})
+
+test('a term left to "I will set the fees" opens no accounts by itself; the choice is saved with the term', async () => {
+  const { call } = await setup()
+  await lastTerm(call)
+  const plain = (await call('owner', 'GET', '/api/school/finance/simple/overview')).body
+  assert.equal(plain.configured, false)
+  assert.equal(plain.autoOpened, null)
+  const created = await call('owner', 'POST', '/api/school/academic/sessions', { name: '2027/2028', startDate: '2027-09-06', endDate: '2028-07-28', terms: [
+    { sequence: 1, name: 'First Term', startDate: '2027-09-06', endDate: '2027-12-17', feeStart: 'bill_all' },
+    { sequence: 2, name: 'Second Term', startDate: '2028-01-10', endDate: '2028-04-07', feeStart: 'manual' },
+  ] })
+  assert.equal(created.status, 201, JSON.stringify(created.body))
+  const sessionId = created.body.session.id
+  let detail = (await call('owner', 'GET', `/api/school/academic/sessions/${sessionId}`)).body
+  assert.deepEqual(detail.terms.map(term => term.feeStart), ['bill_all', 'manual'])
+  const changed = await call('owner', 'PUT', `/api/school/academic/sessions/${sessionId}/terms`, { terms: detail.terms.map(term => ({ ...term, feeStart: 'manual' })) })
+  assert.equal(changed.status, 200, JSON.stringify(changed.body))
+  detail = (await call('owner', 'GET', `/api/school/academic/sessions/${sessionId}`)).body
+  assert.deepEqual(detail.terms.map(term => term.feeStart), ['manual', 'manual'])
+})
+
+test('a student who leaves: what they owe is written off on request, each charge recorded; or left owing', async () => {
+  const { call, db } = await setup()
+  await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', action: 'publish', ...GRID })
+  await call('bursar', 'POST', '/api/school/finance/simple/accounts/ada/pay', { amount: 60000 })
+  assert.equal((await call('mum', 'POST', '/api/school/finance/simple/accounts/ada/write-off', {})).status, 403)
+  const done = await call('owner', 'POST', '/api/school/finance/simple/accounts/ada/write-off', { reason: 'Left in December' })
+  assert.equal(done.status, 200, JSON.stringify(done.body))
+  assert.equal(done.body.amount, 100000)
+  const ada = (await call('bursar', 'GET', '/api/school/finance/simple/accounts/ada')).body.statement
+  assert.deepEqual([ada.paid, ada.balance], [60000, 0])
+  assert.ok(db.db.prepare(`SELECT 1 FROM finance_audit WHERE action = 'student_debts_written_off' AND student_id = 'ada'`).get())
+  const bola = (await call('bursar', 'GET', '/api/school/finance/simple/accounts/bola')).body.statement
+  assert.equal(bola.balance, 160000, 'others untouched')
+})

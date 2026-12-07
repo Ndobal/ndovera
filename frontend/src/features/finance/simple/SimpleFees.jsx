@@ -54,7 +54,7 @@ export function NoFeesCard({ overview, go, onSetup }) {
   const inClasses = why.classes.reduce((sum, item) => sum + item.students, 0);
   return (
     <section className="space-y-3 rounded-3xl border-2 border-amber-300 bg-amber-50 p-4 text-amber-950" aria-label="Students without a fee account">
-      <p className="font-bold">{overview.counts.noFees} student{overview.counts.noFees === 1 ? ' has' : 's have'} no fee account yet. Accounts open by themselves the moment a student is in a class that has fees.</p>
+      <p className="font-bold">{overview.counts.noFees} student{overview.counts.noFees === 1 ? ' has' : 's have'} no fees set for {overview.term?.name || 'this term'}. Every student has a fee account: theirs show ₦0 until their fees are set, and earlier balances still show.</p>
       {inClasses > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-white/70 p-3">
           <p className="flex-1 text-sm"><b>{inClasses}</b> {inClasses === 1 ? 'is' : 'are'} in {why.classes.length === 1 ? 'a class' : 'classes'} with no fees for {overview.term?.name}: <b>{why.classes.map(item => `${item.className} (${item.students})`).join(', ')}</b>.</p>
@@ -152,6 +152,9 @@ function Dashboard({ overview, go, onSetup, onPay, onChanged }) {
           <button type="button" className={`${PRIMARY} mt-2`} onClick={() => onSetup(null)}>Review & publish</button>
         </section>
       )}
+      {overview.autoOpened && (
+        <p role="status" className="rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-[#1a5c38]">{overview.term.name} was set to bill every student when it opened: {overview.autoOpened.from}&apos;s fees are now this term&apos;s, and {overview.autoOpened.students} student account{overview.autoOpened.students === 1 ? ' was' : 's were'} created. Change any fee with Set Up / Edit Fees.</p>
+      )}
       {overview.counts.autoBilled > 0 && (
         <p role="status" className="rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-[#1a5c38]">{overview.counts.autoBilled} new student{overview.counts.autoBilled === 1 ? '' : 's'} joined since the fees were published; their fee account{overview.counts.autoBilled === 1 ? ' was' : 's were'} created automatically at their fees.</p>
       )}
@@ -160,7 +163,7 @@ function Dashboard({ overview, go, onSetup, onPay, onChanged }) {
       )}
       {overview.counts.unbilled > 0 && (
         <section className="flex flex-wrap items-center gap-3 rounded-3xl border-2 border-sky-300 bg-sky-50 p-4 text-sky-950">
-          <p className="flex-1 font-bold">{overview.counts.unbilled} student(s) joined after the fees were published and have no fee account yet.</p>
+          <p className="flex-1 font-bold">{overview.counts.unbilled} student(s) joined after the fees were published: their fees are not on their accounts yet.</p>
           <button type="button" className={PRIMARY} onClick={async () => { const result = await billNewStudents([]); onChanged(`${result.students} account(s) created at their class fees.${result.noFees?.length ? ` No fees set for: ${result.noFees.join(', ')}.` : ''}`); }}>Create their accounts</button>
           <button type="button" className={SECONDARY} onClick={() => go('students', { status: 'not_billed' })}>Review first</button>
         </section>

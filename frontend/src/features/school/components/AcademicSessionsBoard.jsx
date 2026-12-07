@@ -68,13 +68,30 @@ function formatDate(value) {
   return parsed.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
+/**
+ * How a term's fees start: 'bill_all' — when the term opens, last term's fees become its fees and
+ * every student's fee account is created (the school changes any fee afterwards) — or 'manual'.
+ */
+export function FeeStartChoice({ value, onChange, disabled = false, name }) {
+  const current = value || 'manual';
+  return (
+    <fieldset className="mt-2 text-xs text-[#191970] dark:text-slate-300">
+      <legend className="font-bold text-[#800020] dark:text-[#c9a96e]">Fees when this term opens</legend>
+      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+        <label className="flex items-center gap-1"><input type="radio" name={name} disabled={disabled} checked={current === 'bill_all'} onChange={() => onChange('bill_all')} /> Bill every student (last term&apos;s fees; change any fee later)</label>
+        <label className="flex items-center gap-1"><input type="radio" name={name} disabled={disabled} checked={current === 'manual'} onChange={() => onChange('manual')} /> I will set the fees myself</label>
+      </div>
+    </fieldset>
+  );
+}
+
 const EMPTY_SESSION = {
   name: '', startDate: '', endDate: '', resumptionDate: '', autoActivate: false, notes: '',
 };
 
 function blankTerms() {
   return ['First Term', 'Second Term', 'Third Term'].map((name, index) => ({
-    sequence: index + 1, name, startDate: '', endDate: '', resumptionDate: '', autoActivate: false,
+    sequence: index + 1, name, startDate: '', endDate: '', resumptionDate: '', autoActivate: false, feeStart: 'bill_all',
   }));
 }
 
@@ -281,7 +298,7 @@ export default function AcademicSessionsBoard() {
     if (original.length !== termDrafts.length) return true;
     return termDrafts.some((draft, index) => {
       const source = original[index] || {};
-      return ['name', 'startDate', 'endDate', 'resumptionDate'].some(key => (draft[key] || '') !== (source[key] || ''))
+      return ['name', 'startDate', 'endDate', 'resumptionDate', 'feeStart'].some(key => (draft[key] || '') !== (source[key] || ''))
         || Boolean(draft.autoActivate) !== Boolean(source.autoActivate);
     });
   }, [detail, termDrafts]);
@@ -371,6 +388,7 @@ export default function AcademicSessionsBoard() {
                           <input type="date" min={term.endDate || undefined} value={term.resumptionDate} onChange={e => setFormTerms(list => list.map((t, i) => i === index ? { ...t, resumptionDate: e.target.value } : t))} className={`${INPUT} mt-0.5 w-full`} />
                         </label>
                       </div>
+                      <FeeStartChoice name={`new-term-${term.sequence}-fees`} value={term.feeStart} onChange={feeStart => setFormTerms(list => list.map((t, i) => i === index ? { ...t, feeStart } : t))} />
                       {problem ? <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-300">{problem}</p> : null}
                     </div>
                   );
@@ -516,6 +534,7 @@ export default function AcademicSessionsBoard() {
                   <input type="checkbox" disabled={!canEditTerms} checked={Boolean(term.autoActivate)} onChange={e => setTermDrafts(list => list.map((t, i) => i === index ? { ...t, autoActivate: e.target.checked } : t))} />
                   Automatically open this term on its start date
                 </label>
+                <FeeStartChoice name={`term-${term.id || term.sequence}-fees`} disabled={!canEditTerms} value={term.feeStart} onChange={feeStart => setTermDrafts(list => list.map((t, i) => i === index ? { ...t, feeStart } : t))} />
                 {termDraftProblems[index] ? <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-300">{termDraftProblems[index]}</p> : null}
               </div>
             ))}
@@ -524,7 +543,7 @@ export default function AcademicSessionsBoard() {
 
           {canEditTerms ? (
             <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" onClick={() => setTermDrafts(list => [...list, { sequence: list.length + 1, name: `Term ${list.length + 1}`, startDate: '', endDate: '', resumptionDate: '', autoActivate: false }])} className={BTN_GHOST}>+ Add term</button>
+              <button type="button" onClick={() => setTermDrafts(list => [...list, { sequence: list.length + 1, name: `Term ${list.length + 1}`, startDate: '', endDate: '', resumptionDate: '', autoActivate: false, feeStart: 'bill_all' }])} className={BTN_GHOST}>+ Add term</button>
               <button type="button" disabled={!termsChanged || hasTermDraftProblems || busy === 'terms'} onClick={run('terms', () => saveAcademicTerms(detail.session.id, termDrafts), 'Term dates saved.')} className={BTN}>
                 {busy === 'terms' ? 'Saving…' : 'Save term dates'}
               </button>

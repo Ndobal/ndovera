@@ -10,7 +10,8 @@ import {
 import StudentProfilePage from '../../../features/students/components/StudentProfilePage';
 import LinkStudentsPanel from '../../../features/school/components/LinkStudentsPanel';
 import FamilyTablePanel from '../../../features/school/components/FamilyTablePanel';
-import { askConfirm } from '../../../shared/components/AppDialog';
+import { askChoice, askConfirm } from '../../../shared/components/AppDialog';
+import { getAccount, naira, writeOffStudentFees } from '../../../features/finance/simple/simpleFeesApi';
 import { parseCsv } from './peopleCsv';
 import SignatureCard from '../../../features/school/components/SignatureCard';
 
@@ -1384,7 +1385,16 @@ export default function OwnerPeople() {
 
   async function handleDeactivate(person) {
     const isStudent = String(person.primaryRole || person.role || '').toLowerCase() === 'student';
-    if (!await askConfirm(`Deactivate ${person.name}?${isStudent ? ' They will move to Past Students, where you can restore them.' : ''}`)) return;
+    // A student who still owes fees: the school decides now whether it is written off or left owing.
+    const owed = isStudent ? await getAccount(person.id).then(result => Number(result?.statement?.balance || 0)).catch(() => 0) : 0;
+    if (owed > 0) {
+      const choice = await askChoice(`${person.name} still owes ${naira(owed)}. They will move to Past Students, where you can restore them. What should happen to what they owe?`, [
+        { value: 'keep', label: 'Leave it owing', hint: 'It stays on their account and in the owing list (marked "left"), and can still be paid.' },
+        { value: 'write_off', label: 'Write it off', hint: 'Cleared from their account. Each charge is recorded as written off, and their payments stay on record.' },
+      ], { title: `Turn off ${person.name}`, okLabel: 'Turn off' });
+      if (!choice) return;
+      if (choice === 'write_off') await writeOffStudentFees(person.id, `${person.name} left the school: outstanding fees written off`);
+    } else if (!await askConfirm(`Deactivate ${person.name}?${isStudent ? ' They will move to Past Students, where you can restore them.' : ''}`)) return;
     await deactivatePerson(person.id);
     load(page, searchTerm, filter);
   }

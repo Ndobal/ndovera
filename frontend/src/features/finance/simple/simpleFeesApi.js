@@ -39,6 +39,8 @@ export const listAccounts = params => request(`/api/school/finance/simple/accoun
 export const getAccount = studentId => request(`/api/school/finance/simple/accounts/${id(studentId)}`);
 export const recordSimplePayment = (studentId, payload) => request(`/api/school/finance/simple/accounts/${id(studentId)}/pay`, { method: 'POST', body: payload });
 export const addCharge = (studentId, payload) => request(`/api/school/finance/simple/accounts/${id(studentId)}/charge`, { method: 'POST', body: payload });
+/** A student leaving: write off everything they still owe (each charge recorded). */
+export const writeOffStudentFees = (studentId, reason) => request(`/api/school/finance/simple/accounts/${id(studentId)}/write-off`, { method: 'POST', body: { reason } });
 export const adjustAccount = (studentId, payload) => request(`/api/school/finance/simple/accounts/${id(studentId)}/adjust`, { method: 'POST', body: payload });
 /** Family discount: { familyId, studentIds, mode: 'percent' | 'amount', value, note }. */
 export const applyFamilyDiscount = payload => request('/api/school/finance/simple/family-discount', { method: 'POST', body: payload });

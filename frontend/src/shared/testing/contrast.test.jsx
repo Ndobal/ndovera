@@ -30,6 +30,7 @@ import LinkStudentsPanel from '../../features/school/components/LinkStudentsPane
 import { ClassesTab } from '../../app/roles/owner/OwnerSettings';
 import { getExcursions, getFeeGroups, getFeeReports, getFeesOverview, getNewStudentFees, listFeeRedos } from '../../features/finance/simple/simpleFeesApi';
 import RedoFees from '../../features/finance/simple/RedoFees';
+import { FeeStartChoice } from '../../features/school/components/AcademicSessionsBoard';
 import { ExcursionsCard, FeeGroupsCard, NewStudentsCard } from '../../features/finance/simple/ExtraFees';
 import PayrollManagementBoard from '../../features/school/components/PayrollManagementBoard';
 import TeacherPayslip from '../../app/roles/teacher/TeacherPayslip';
@@ -398,6 +399,16 @@ test('the family table is readable: parents typed in, a turned-off parent, and a
   expect(screen.getByRole('button', { name: 'Save changes (1)' })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: '+ New student' }));
   expectReadable(container, 'Family table');
+});
+
+test('the "fees when this term opens" choice is readable on the term card in light and dark mode', () => {
+  const { container } = render(
+    <div className="rounded-2xl border border-[#c9a96e]/30 bg-white/60 p-3 dark:bg-slate-900/40">
+      <FeeStartChoice name="t1-fees" value="bill_all" onChange={() => {}} />
+    </div>,
+  );
+  expect(screen.getByRole('radio', { name: /Bill every student/ }).checked).toBe(true);
+  expectReadable(container, 'Fee start choice');
 });
 
 test('the Redo fees panel is readable in light and dark mode', async () => {

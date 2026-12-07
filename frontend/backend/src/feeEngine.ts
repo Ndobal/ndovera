@@ -52,7 +52,34 @@ export async function ensureFeeEngineTables(db: D1Database) {
     `CREATE TABLE IF NOT EXISTS fee_term_drafts (tenant_id TEXT NOT NULL, term_id TEXT NOT NULL, payload_json TEXT NOT NULL, saved_by TEXT, saved_at TEXT NOT NULL, PRIMARY KEY (tenant_id, term_id))`,
   ]) await db.prepare(statement).run()
   await db.prepare(`ALTER TABLE fee_term_settings ADD COLUMN fee_mode TEXT NOT NULL DEFAULT 'class'`).run().catch(() => null)
+  // How a term's fees start, chosen when the term is set up: 'bill_all' (when it opens, last
+  // term's fees become its fees and every student's account is created) or 'manual'.
+  await db.prepare(`ALTER TABLE fee_term_settings ADD COLUMN fee_start TEXT`).run().catch(() => null)
   _ready = true
+}
+
+export const FEE_STARTS = ['bill_all', 'manual'] as const
+
+/** Remember, per term, how its fees start (Academic Sessions → terms). */
+export async function saveTermFeeStarts(db: D1Database, tenantId: string, entries: Array<{ termId: string, feeStart: unknown }>, actorName = '') {
+  await ensureFeeEngineTables(db)
+  const now = new Date().toISOString()
+  const statements = entries
+    .filter(entry => entry.termId && (FEE_STARTS as readonly string[]).includes(String(entry.feeStart)))
+    .map(entry => db.prepare(`INSERT INTO fee_term_settings (tenant_id, term_id, fee_start, decided_by, decided_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(tenant_id, term_id) DO UPDATE SET fee_start = excluded.fee_start`).bind(tenantId, entry.termId, String(entry.feeStart), actorName || null, now))
+  if (statements.length) await db.batch(statements)
+  return statements.length
+}
+
+/** Each term's fee start (term id → 'bill_all' | 'manual'); a term never chosen is left out. */
+export async function loadTermFeeStarts(db: D1Database, tenantId: string, termIds: string[]) {
+  const out = new Map<string, string>()
+  if (!termIds.length) return out
+  await ensureFeeEngineTables(db)
+  const rows = await db.prepare(`SELECT term_id, fee_start FROM fee_term_settings WHERE tenant_id = ? AND term_id IN (${termIds.map(() => '?').join(',')})`).bind(tenantId, ...termIds.slice(0, 90)).all()
+  for (const row of (rows.results || []) as Record<string, any>[]) if (row.fee_start) out.set(String(row.term_id), String(row.fee_start))
+  return out
 }
 
 /**
@@ -419,6 +446,30 @@ export async function writeOffEarlierDebts(db: D1Database, options: { tenantId: 
     auditStatement(db, options.tenantId, { actor: options.actor, action: 'debts_written_off', sessionId: options.term.sessionId, termId: options.term.id, newValue: { students: students.size, amount }, reason }),
   ])
   return { students: students.size, amount }
+}
+
+/**
+ * A student who has left: everything they still owe, in every term, is written off (each charge
+ * waived with the reason, recorded). Their account and payments stay on record.
+ */
+export async function writeOffStudent(db: D1Database, options: { tenantId: string, actor: Actor, studentId: string, reason: unknown }) {
+  const reason = String(options.reason || '').replace(/\s+/g, ' ').trim().slice(0, 300) || 'Left the school: outstanding fees written off'
+  const ledger = await loadLedger(db, options.tenantId, [options.studentId])
+  const now = new Date().toISOString()
+  let amount = 0
+  let charges = 0
+  for (const charge of ledger.charges) {
+    if (['cancelled', 'waived'].includes(charge.status) || !(charge.balance > 0)) continue
+    if (charge.source === 'obligation') {
+      await addAdjustment(db, { tenantId: options.tenantId, obligationId: charge.id, kind: 'waiver', amount: 0, reason, actor: options.actor })
+    } else {
+      await db.prepare(`UPDATE fee_assessments SET status = 'waived', notes = TRIM(COALESCE(notes, '') || ' ' || ?), updated_at = ? WHERE tenant_id = ? AND id = ?`).bind(reason, now, options.tenantId, (charge as any).legacyAssessmentId).run()
+    }
+    amount = money(amount + charge.balance)
+    charges += 1
+  }
+  await auditStatement(db, options.tenantId, { actor: options.actor, action: 'student_debts_written_off', studentId: options.studentId, newValue: { amount, charges }, reason }).run()
+  return { amount, charges }
 }
 
 export async function getFeeSettings(db: D1Database, tenantId: string) {
