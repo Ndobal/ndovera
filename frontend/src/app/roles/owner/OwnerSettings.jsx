@@ -633,6 +633,12 @@ export function SubjectsTab() {
     catch (err) { setError(err.message); } finally { setUpdatingSubjectId(''); }
   }
 
+  async function changeSubjectOnResult(subjectId, onResult) {
+    setUpdatingSubjectId(subjectId); setError('');
+    try { await updateSubject(subjectId, { onResult }); await reload(); }
+    catch (err) { setError(err.message); } finally { setUpdatingSubjectId(''); }
+  }
+
   async function changeSubjectClass(subjectId, classId) {
     setUpdatingSubjectId(subjectId); setError('');
     try { await updateSubject(subjectId, { classId }); await reload(); }
@@ -699,6 +705,10 @@ export function SubjectsTab() {
                       <option value="">— No teacher —</option>
                       {teachers.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                     </select>
+                    <label className="flex items-center gap-1 text-xs font-semibold text-[#191970] dark:text-slate-100" title="Off: the subject stays on the score sheet but is not printed on results and counts towards no total, average or position.">
+                      <input type="checkbox" checked={Number(s.on_result ?? 1) !== 0} disabled={updatingSubjectId === s.id} onChange={e => changeSubjectOnResult(s.id, e.target.checked)} />
+                      Print on results
+                    </label>
                     <button type="button" onClick={() => handleDelete(s.id, s.name)} className="rounded-xl border border-red-300 text-red-600 text-xs px-2 py-1 font-semibold hover:bg-red-50 dark:hover:bg-red-500/10">Remove</button>
                   </div>
                 ))}

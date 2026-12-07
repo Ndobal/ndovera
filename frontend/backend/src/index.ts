@@ -2046,10 +2046,11 @@ async function resolveResultClassAccess(db: D1Database, user: Record<string, any
  * Every student × subject still without a score row. A student removed from a
  * subject (subject_exclusions) does not need one.
  */
-function findMissingScores(students: Array<Record<string, any>>, subjectRows: Array<Record<string, any>>, entries: Array<Record<string, any>>, exclusions: Record<string, string[]>) {
+function findMissingScores(students: Array<Record<string, any>>, subjectRows: Array<Record<string, any>>, entries: Array<Record<string, any>>, exclusions: Record<string, string[]>, offResult: Set<string> = new Set()) {
   const have = new Set(entries.map(entry => `${entry.studentId}::${entry.subjectId}`))
   const missing: Array<{ studentId: string, studentName: string, subjectId: string, subjectName: string }> = []
   for (const subject of subjectRows) {
+    if (offResult.has(String(subject.id))) continue
     const excluded = new Set(exclusions[String(subject.id)] || [])
     for (const student of students) {
       if (excluded.has(String(student.id)) || have.has(`${student.id}::${subject.id}`)) continue
@@ -2243,9 +2244,12 @@ async function autoReportDetails(db: D1Database, tenantId: string, classId: stri
 /** The result payloads, with the 1st- and 2nd-term totals and the report-card details loaded when the term's template needs them. */
 async function buildResultPayloadsWithHistory(db: D1Database, tenantId: string, params: Parameters<typeof buildPublishedResultPayloads>[0]) {
   // A subject a student does not take is left off their result (any score entered is kept).
-  const excluded = await listClassSubjectExclusions(db, tenantId, String(params.batch?.classId || ''))
-  if (Object.keys(excluded).length) {
-    params = { ...params, entries: params.entries.filter(entry => !(excluded[String(entry.subjectId || '')] || []).includes(String(entry.studentId || ''))) }
+  const [excluded, offResult] = await Promise.all([
+    listClassSubjectExclusions(db, tenantId, String(params.batch?.classId || '')),
+    offResultSubjectIds(db, tenantId, String(params.batch?.classId || '')),
+  ])
+  if (Object.keys(excluded).length || offResult.size) {
+    params = { ...params, entries: params.entries.filter(entry => !offResult.has(String(entry.subjectId || '')) && !(excluded[String(entry.subjectId || '')] || []).includes(String(entry.studentId || ''))) }
   }
   const template = progressTemplate(templateForTerm(params.settings, params.batch?.termName))
   const studentIds = params.students.map(student => String(student.id || ''))
@@ -29501,6 +29505,7 @@ app.get('/api/school/subjects', authenticate, async (c) => {
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   try {
     await ensureSubjectsTable(c.env.APP_DB)
+    await ensureSubjectOnResultColumn(c.env.APP_DB)
     const rows = await c.env.APP_DB.prepare(`SELECT * FROM subjects WHERE tenantId = ? ORDER BY name COLLATE NOCASE`).bind(tenantId).all()
     return c.json({ success: true, subjects: rows.results || [] })
   } catch {
@@ -29590,7 +29595,7 @@ app.put('/api/school/subjects/:subjectId', authenticate, async (c) => {
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   const subjectId = c.req.param('subjectId')
   const body = await c.req.json()
-  const { name, classId, teacherId } = body
+  const { name, classId, teacherId, onResult } = body
   try {
     const existingSubject = await c.env.APP_DB.prepare(`SELECT * FROM subjects WHERE id = ? AND tenantId = ?`).bind(subjectId, tenantId).first() as Record<string, any> | null
     if (!existingSubject) return c.json({ error: 'Subject not found.' }, 404)
@@ -29623,6 +29628,10 @@ app.put('/api/school/subjects/:subjectId', authenticate, async (c) => {
       return c.json({ error: 'Assign the subject to a class before assigning a teacher.' }, 400)
     }
     if (classId !== undefined) { sets.push('classId = ?'); vals.push(normalizedClassId) }
+    if (onResult !== undefined) {
+      await ensureSubjectOnResultColumn(c.env.APP_DB)
+      sets.push('on_result = ?'); vals.push(onResult === false || onResult === 0 ? 0 : 1)
+    }
     if (teacherId !== undefined) {
       await ensureSubjectFromClassColumn(c.env.APP_DB)
       // A teacher chosen for the subject is its own; it no longer follows the class teacher.
@@ -30063,6 +30072,24 @@ async function resolveResultPracticeState(db: D1Database, tenantId: string) {
   return { currentPeriod, examPeriod, practiceAvailable, practiceReason }
 }
 
+// A subject the school teaches but does not print on results (subjects.on_result = 0): it stays
+// on the score sheet, is never demanded at hand-in, and counts towards no total, average or position.
+const subjectOnResultDbs = new WeakSet<object>()
+async function ensureSubjectOnResultColumn(db: D1Database) {
+  if (subjectOnResultDbs.has(db as object)) return
+  await db.prepare(`ALTER TABLE subjects ADD COLUMN on_result INTEGER NOT NULL DEFAULT 1`).run().catch(() => null)
+  subjectOnResultDbs.add(db as object)
+}
+
+/** The ids of a class's subjects that are left off results. */
+async function offResultSubjectIds(db: D1Database, tenantId: string, classId: string) {
+  if (!tenantId || !classId) return new Set<string>()
+  await ensureSubjectOnResultColumn(db)
+  const rows = await db.prepare(`SELECT id FROM subjects WHERE tenantId = ? AND classId = ? AND on_result = 0 LIMIT 60`).bind(tenantId, classId).all()
+    .then(result => (result.results || []) as Record<string, any>[]).catch(() => [] as Record<string, any>[])
+  return new Set(rows.map(row => String(row.id)))
+}
+
 async function listClassSubjectExclusions(db: D1Database, tenantId: string, classId: string) {
   const rows = await db.prepare(`SELECT subjectId, studentId FROM subject_exclusions WHERE tenantId = ? AND classId = ?`)
     .bind(tenantId, classId).all().then(result => (result.results || []) as Record<string, any>[]).catch(() => [] as Record<string, any>[])
@@ -30158,8 +30185,9 @@ app.get('/api/results/sheet', authenticate, async (c) => {
     listClassSubjectExclusions(c.env.APP_DB, access.tenantId, classId),
     listCaSubmissions(c.env.APP_DB, batch.id),
   ])
+  const offResult = await offResultSubjectIds(c.env.APP_DB, access.tenantId, classId)
   const canSubmit = access.canHandIn
-  const missingScores = findMissingScores(workspace.students, workspace.subjectRows, entries, exclusions)
+  const missingScores = findMissingScores(workspace.students, workspace.subjectRows, entries, exclusions, offResult)
   // Report-card details from the school's records, shown on the sheet (a typed value replaces them).
   const sheetTemplate = progressTemplate(templateForTerm(settings, workspace.displayPeriod?.termName))
   const reportDetails = sheetTemplate && !practice
@@ -30217,6 +30245,7 @@ app.get('/api/results/sheet', authenticate, async (c) => {
       name: String(subject.name || ''),
       teacherId: String(subject.teacherId || ''),
       ownSubject: !String(subject.teacherId || '').trim() || matchesComparableIdentifier(subject.teacherId, access.teacherIdentifiers),
+      onResult: !offResult.has(String(subject.id || '')),
     })),
     exclusions,
     students: workspace.students,
@@ -30475,8 +30504,8 @@ app.post('/api/results/batch-status', authenticate, async (c) => {
   }
   if (status === 'submitted') {
     const current = await getResultBatch(c.env.APP_DB, access.tenantId, classId, period.sessionName, period.termName)
-    const [entries, exclusions] = await Promise.all([listResultEntries(c.env.APP_DB, current.id), listClassSubjectExclusions(c.env.APP_DB, access.tenantId, classId)])
-    const missing = findMissingScores(workspace.students, workspace.subjectRows, entries, exclusions)
+    const [entries, exclusions, offResult] = await Promise.all([listResultEntries(c.env.APP_DB, current.id), listClassSubjectExclusions(c.env.APP_DB, access.tenantId, classId), offResultSubjectIds(c.env.APP_DB, access.tenantId, classId)])
+    const missing = findMissingScores(workspace.students, workspace.subjectRows, entries, exclusions, offResult)
     // The HoS or Owner may hand in with scores missing when they choose to.
     if (missing.length && !(body.force && RESULT_APPROVER_ROLES.includes(access.normalizedRole))) {
       return c.json({ error: `Enter every student's scores before handing in. ${describeMissingScores(missing)}`, missing: missing.slice(0, 200) }, 400)
@@ -30554,7 +30583,7 @@ async function runDueScheduledHandIns(db: D1Database) {
         listResultEntries(db, String(row.id)),
         listClassSubjectExclusions(db, tenantId, classId),
       ])
-      const missing = findMissingScores(students, subjectRows, entries, exclusions)
+      const missing = findMissingScores(students, subjectRows, entries, exclusions, await offResultSubjectIds(db, tenantId, classId))
       if (missing.length) {
         await setHandInNote(db, String(row.id), `The scheduled hand-in did not go through. ${describeMissingScores(missing)} Enter them, then hand in.`)
         continue
@@ -30907,8 +30936,8 @@ app.post('/api/results/group-submit', authenticate, async (c) => {
     if (submissions.some(item => item.subjectId === subjectId && item.componentKey === 'all' && item.status !== 'returned')) {
       report.push({ className: member.className, status: 'skipped', message: 'Already submitted to the class teacher.' }); continue
     }
-    const [entries, exclusions] = await Promise.all([listResultEntries(db, batch.id), listClassSubjectExclusions(db, actor.tenantId, classId)])
-    const missing = findMissingScores(studentsByClass.get(classId) || [], [member.subject], entries, exclusions)
+    const [entries, exclusions, offResult] = await Promise.all([listResultEntries(db, batch.id), listClassSubjectExclusions(db, actor.tenantId, classId), offResultSubjectIds(db, actor.tenantId, classId)])
+    const missing = findMissingScores(studentsByClass.get(classId) || [], [member.subject], entries, exclusions, offResult)
     if (missing.length) { report.push({ className: member.className, status: 'missing', message: `Missing: ${missing.slice(0, 6).map(item => item.studentName).join(', ')}${missing.length > 6 ? '…' : ''}` }); continue }
     ready.push({ member, batchId: batch.id })
   }

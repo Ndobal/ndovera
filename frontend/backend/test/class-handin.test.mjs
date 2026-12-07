@@ -523,3 +523,28 @@ test("scores typed between terms (saved to the old period) move back into the te
   assert.equal((await call(db, 'english', 'POST', '/api/results/entries', scores('e1', [['s-1', 13, 12, 40]]))).status, 200)
   assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM result_ca_entries WHERE term_name = 'First Term' AND subject_id = 'e1'`).get().n, 2)
 })
+
+test('a subject switched off "Print on results" stays on the score sheet, is not demanded at hand-in, and leaves every result', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  assert.equal((await call(db, 'maths', 'PUT', '/api/school/subjects/e1', { onResult: false })).status, 403, 'a teacher cannot')
+  assert.equal((await call(db, 'ict', 'PUT', '/api/school/subjects/e1', { onResult: false })).status, 200)
+  const listed = (await call(db, 'hos', 'GET', '/api/school/subjects')).body.subjects
+  assert.equal(listed.find(row => row.id === 'e1').on_result, 0)
+  assert.equal(listed.find(row => row.id === 'm1').on_result, 1)
+
+  // English has no scores, yet the class hands in.
+  await call(db, 'maths', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 12, 10, 40]]))
+  const sheet = (await call(db, 'classTeacher', 'GET', '/api/results/sheet?classId=jss1')).body
+  assert.deepEqual(sheet.subjects.map(row => [row.id, row.onResult]), [['e1', false], ['m1', true]])
+  assert.equal(sheet.missingCount ?? sheet.missingScores.length, 0)
+  // A score typed for English anyway is kept but not printed.
+  await call(db, 'english', 'POST', '/api/results/entries', scores('e1', [['s-1', 20, 20, 60]]))
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+  const preview = (await call(db, 'hos', 'GET', '/api/results/preview?classId=jss1&studentId=s-1')).body
+  assert.deepEqual(preview.publications[0].payload.subjects.map(row => row.subjectName), ['Mathematics'])
+
+  // Switched back on, it is printed (and demanded) again.
+  assert.equal((await call(db, 'owner', 'PUT', '/api/school/subjects/e1', { onResult: true })).status, 200)
+  assert.equal((await call(db, 'hos', 'GET', '/api/school/subjects')).body.subjects.find(row => row.id === 'e1').on_result, 1)
+})

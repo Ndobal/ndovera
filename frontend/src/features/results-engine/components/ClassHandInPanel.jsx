@@ -85,7 +85,7 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
               <div className="min-w-0">
                 <p className={`text-sm font-black ${RESULT_HEADING}`}>{subject.name}</p>
                 <p className={`text-xs ${RESULT_BODY}`}>
-                  {subjectMissing.length ? `${subjectMissing.length} student${subjectMissing.length === 1 ? '' : 's'} without a score` : 'Every student has a score'}
+                  {subject.onResult === false ? 'Not printed on results (scores optional)' : subjectMissing.length ? `${subjectMissing.length} student${subjectMissing.length === 1 ? '' : 's'} without a score` : 'Every student has a score'}
                   {submission?.teacherName ? ` · ${submission.teacherName}` : ''}
                   {submission?.submittedAt ? ` · ${fmt(submission.submittedAt)}` : ''}
                 </p>
