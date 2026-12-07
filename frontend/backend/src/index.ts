@@ -2242,7 +2242,7 @@ async function autoReportDetails(db: D1Database, tenantId: string, classId: stri
 }
 
 /** The result payloads, with the 1st- and 2nd-term totals and the report-card details loaded when the term's template needs them. */
-async function buildResultPayloadsWithHistory(db: D1Database, tenantId: string, params: Parameters<typeof buildPublishedResultPayloads>[0]) {
+async function buildResultPayloadsWithHistory(db: D1Database, tenantId: string, params: Parameters<typeof buildPublishedResultPayloads>[0], options: { publisherId?: string } = {}) {
   // A subject a student does not take is left off their result (any score entered is kept).
   const [excluded, offResult] = await Promise.all([
     listClassSubjectExclusions(db, tenantId, String(params.batch?.classId || '')),
@@ -2258,7 +2258,9 @@ async function buildResultPayloadsWithHistory(db: D1Database, tenantId: string, 
     template ? autoReportDetails(db, tenantId, String(params.batch?.classId || ''), String(params.batch?.sessionName || ''), String(params.batch?.termName || ''), params.students).catch(() => undefined) : Promise.resolve(undefined),
   ])
   // The class teacher's and the head's signatures, as they are at publishing.
-  const signatures = await resultSignatures(db, tenantId, String(params.batch?.classId || '')).catch(() => null)
+  // The head who signs is whoever approved the class (or the HoS/Owner publishing it directly).
+  const headUserId = (params.batch?.approvedAt && params.batch?.approvedById) ? String(params.batch.approvedById) : String(options.publisherId || '')
+  const signatures = await resultSignatures(db, tenantId, String(params.batch?.classId || ''), headUserId).catch(() => null)
   return buildPublishedResultPayloads({ ...params, earlierTotals, autoDetails, signatures })
 }
 
@@ -31221,7 +31223,7 @@ app.post('/api/results/publish', authenticate, async (c) => {
     batch: { ...batch, sessionName: period.sessionName, termName: period.termName },
     className: `${access.classRow.name}${access.classRow.arm ? ` ${access.classRow.arm}` : ''}`,
     actorName: access.actorName,
-  })
+  }, { publisherId: String(c.var.user?.id || '') })
   if (publications.length === 0) return c.json({ error: 'No publishable student results were generated from the CA score sheet.' }, 400)
 
   const publishedBatch = await saveResultPublications(c.env.APP_DB, {
@@ -31354,7 +31356,7 @@ app.post('/api/results/approve', authenticate, async (c) => {
   const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, String(body.sessionName || body.session || ''), String(body.termName || body.term || ''))
   try {
     const approve = body.approve !== false
-    const batch = await setResultBatchApproval(c.env.APP_DB, { tenantId, classId, sessionName: period.sessionName, termName: period.termName, actorId: String(c.var.user?.name || c.var.user?.id || ''), approve })
+    const batch = await setResultBatchApproval(c.env.APP_DB, { tenantId, classId, sessionName: period.sessionName, termName: period.termName, actorId: String(c.var.user?.name || c.var.user?.id || ''), approverUserId: String(c.var.user?.id || ''), approve })
     await addAudit(c.env.APP_DB, tenantId, { action: approve ? 'classResultsApproved' : 'classResultsApprovalWithdrawn', data: { classId, className: `${classRow.name}${classRow.arm ? ` ${classRow.arm}` : ''}`, by: c.var.user?.name || '', session: period.sessionName, term: period.termName } }).catch(() => null)
     return c.json({ success: true, batch })
   } catch (error) {

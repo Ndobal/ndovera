@@ -256,6 +256,8 @@ export async function ensureResultsTables(db: D1Database) {
   try { await db.exec('ALTER TABLE result_batches ADD COLUMN scheduled_handin_by TEXT') } catch {}
   try { await db.exec('ALTER TABLE result_batches ADD COLUMN scheduled_handin_name TEXT') } catch {}
   try { await db.exec('ALTER TABLE result_batches ADD COLUMN handin_note TEXT') } catch {}
+  // The account of whoever approved (approved_by keeps their name): their name and signature go on the result.
+  try { await db.exec('ALTER TABLE result_batches ADD COLUMN approved_by_id TEXT') } catch {}
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_result_batches_scheduled ON result_batches(scheduled_handin_at) WHERE scheduled_handin_at IS NOT NULL').run()
   await db.prepare(RESULT_ENTRIES_DDL).run()
   try { await db.exec('ALTER TABLE result_ca_entries ADD COLUMN ca_components_json TEXT') } catch {}
@@ -368,6 +370,7 @@ export async function getResultBatch(db: D1Database, tenantId: string, classId: 
     submittedBy: row.submitted_by,
     submittedAt: row.submitted_at,
     approvedBy: row.approved_by,
+    approvedById: String(row.approved_by_id || ''),
     approvedAt: row.approved_at,
     publishedAt: row.published_at,
     scheduledHandInAt: row.scheduled_handin_at || null,
@@ -768,7 +771,7 @@ export class ResultApprovalError extends Error {
  * approval). Approved classes are what "Publish all approved" sends out. Handing in again or
  * reopening the batch clears the approval (updateResultBatchStatus sets it only on publish).
  */
-export async function setResultBatchApproval(db: D1Database, params: { tenantId: string, classId: string, sessionName: string, termName: string, actorId: string, approve: boolean }) {
+export async function setResultBatchApproval(db: D1Database, params: { tenantId: string, classId: string, sessionName: string, termName: string, actorId: string, approverUserId?: string, approve: boolean }) {
   await ensureResultsTables(db)
   const row = await db.prepare('SELECT status FROM result_batches WHERE tenant_id = ? AND class_id = ? AND session_name = ? AND term_name = ?')
     .bind(params.tenantId, params.classId, params.sessionName, params.termName).first() as Record<string, any> | null
@@ -776,8 +779,8 @@ export async function setResultBatchApproval(db: D1Database, params: { tenantId:
   if (status === 'published') throw new ResultApprovalError('These results are already published.')
   if (status !== 'submitted') throw new ResultApprovalError('The class teacher has not handed in these results yet.')
   const now = new Date().toISOString()
-  await db.prepare('UPDATE result_batches SET approved_by = ?, approved_at = ?, updated_at = ? WHERE tenant_id = ? AND class_id = ? AND session_name = ? AND term_name = ?')
-    .bind(params.approve ? params.actorId : null, params.approve ? now : null, now, params.tenantId, params.classId, params.sessionName, params.termName).run()
+  await db.prepare('UPDATE result_batches SET approved_by = ?, approved_by_id = ?, approved_at = ?, updated_at = ? WHERE tenant_id = ? AND class_id = ? AND session_name = ? AND term_name = ?')
+    .bind(params.approve ? params.actorId : null, params.approve ? (params.approverUserId || null) : null, params.approve ? now : null, now, params.tenantId, params.classId, params.sessionName, params.termName).run()
   return getResultBatch(db, params.tenantId, params.classId, params.sessionName, params.termName)
 }
 

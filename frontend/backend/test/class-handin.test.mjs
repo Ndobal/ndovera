@@ -548,3 +548,24 @@ test('a subject switched off "Print on results" stays on the score sheet, is not
   assert.equal((await call(db, 'owner', 'PUT', '/api/school/subjects/e1', { onResult: true })).status, 200)
   assert.equal((await call(db, 'hos', 'GET', '/api/school/subjects')).body.subjects.find(row => row.id === 'e1').on_result, 1)
 })
+
+test('the head who approves is the head on the result (name, title and signature), beside the class teacher', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 12, 10, 40]]))
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('e1', [['s-1', 12, 12, 40], ['s-2', 11, 9, 35]]))
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+  const signatures = async () => (await call(db, 'hos', 'GET', '/api/results/preview?classId=jss1&studentId=s-1')).body.publications[0].payload.signatures
+
+  // Not approved yet: the Head of School, as before.
+  assert.equal((await signatures()).head.name, 'Head of School')
+  // The Owner approves: the Owner signs, as Proprietor; the class teacher is unchanged.
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/approve', { classId: 'jss1' })).status, 200)
+  const byOwner = await signatures()
+  assert.deepEqual([byOwner.head.name, byOwner.head.title, byOwner.classTeacher.name], ['The Owner', 'Proprietor', 'Sarah James'])
+  // Withdrawn and approved by the HoS: the HoS signs.
+  await call(db, 'owner', 'POST', '/api/results/approve', { classId: 'jss1', approve: false })
+  await call(db, 'hos', 'POST', '/api/results/approve', { classId: 'jss1' })
+  const byHos = await signatures()
+  assert.deepEqual([byHos.head.name, byHos.head.title], ['Head of School', 'Head of School'])
+})

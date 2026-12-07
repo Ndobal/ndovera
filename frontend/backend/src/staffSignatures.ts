@@ -57,10 +57,18 @@ export async function removeSignature(db: D1Database, tenantId: string, userId: 
  * The signatures a class's results carry: its class teacher's, and the head's (the Head of School,
  * else the Owner). Names come with them; a missing image leaves the line for a pen.
  */
-export async function resultSignatures(db: D1Database, tenantId: string, classId: string) {
+/**
+ * The class teacher's and the head's signatures for a class's results. The head is whoever approved
+ * (or published) the results when that is the Head of School or the Owner; otherwise the school's
+ * Head of School, or the Owner when there is none.
+ */
+export async function resultSignatures(db: D1Database, tenantId: string, classId: string, headUserId = '') {
   await ensureSignatureTable(db)
   const classRow = classId ? await db.prepare(`SELECT c.classTeacherId AS id, (SELECT name FROM users u WHERE u.id = c.classTeacherId) AS name FROM classes c WHERE c.id = ? AND c.tenantId = ?`).bind(classId, tenantId).first().catch(() => null) as Record<string, any> | null : null
-  const head = await db.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND lower(coalesce(role, '')) IN ('hos', 'owner') AND (status IS NULL OR lower(status) = 'active')
+  const approver = headUserId
+    ? await db.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND (id = ? OR email = ?) AND lower(coalesce(role, '')) IN ('hos', 'owner') LIMIT 1`).bind(tenantId, headUserId, headUserId).first().catch(() => null) as Record<string, any> | null
+    : null
+  const head = approver || await db.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND lower(coalesce(role, '')) IN ('hos', 'owner') AND (status IS NULL OR lower(status) = 'active')
     ORDER BY CASE WHEN lower(role) = 'hos' THEN 0 ELSE 1 END LIMIT 1`).bind(tenantId).first().catch(() => null) as Record<string, any> | null
   const urls = await getSignatures(db, tenantId, [String(classRow?.id || ''), String(head?.id || '')])
   return {
