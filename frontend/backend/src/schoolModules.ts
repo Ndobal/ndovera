@@ -30,7 +30,7 @@ export const MODULES: ModuleDef[] = [
   { key: 'meetings', group: 'People and communication', label: 'Parent–teacher meetings', description: 'Booking and recording meetings.', paths: ['meetings'], api: ['/api/meetings'] },
   { key: 'helpdesk', group: 'People and communication', label: 'Help and complaints', description: 'Tickets for complaints, requests and support.', paths: ['helpdesk'], api: ['/api/tickets'] },
   { key: 'documents', group: 'People and communication', label: 'Official documents', description: 'Certificates and letters anyone can check online.', paths: ['documents'], api: ['/api/documents'] },
-  { key: 'admissions', group: 'People and communication', label: 'Admissions', description: 'Enquiries, applications, offers and enrolment.', paths: ['admissions', 'admission-pipeline'], api: ['/api/admissions-crm'] },
+  { key: 'admissions', group: 'People and communication', label: 'Admissions', description: 'Enquiries, applications, offers and enrolment.', paths: ['admissions', 'admission-pipeline', 'admission-office'], api: ['/api/admissions-crm'] },
   { key: 'frontoffice', group: 'People and communication', label: 'Front office and visitors', description: 'Visitor sign-in, passes and enquiries.', paths: ['visits', 'visitors', 'front-office'], api: ['/api/front-office'] },
   { key: 'alumni', group: 'People and communication', label: 'Alumni', description: 'Past students and their records.', paths: ['alumni'], api: ['/api/alumni'] },
   { key: 'evaluations', group: 'People and communication', label: 'Staff evaluations', description: 'Staff appraisals and colleague reviews.', paths: ['staff-evaluation', 'evaluate-colleagues'], api: ['/api/staff-evaluations'] },

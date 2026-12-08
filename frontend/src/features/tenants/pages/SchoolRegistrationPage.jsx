@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { getTenantPricing, registerSchoolAndPay, verifyPublicTenantPayment } from '../services/tenantApi';
+import { getPublicBanks } from '../../schoolpay/schoolPayApi';
 
 const initialFormState = {
   schoolName: '',
@@ -12,6 +13,8 @@ const initialFormState = {
   confirmPassword: '',
   planKey: 'growth',
   discountCode: '',
+  payBankCode: '',
+  payAccountNumber: '',
 };
 
 const currencyFormatter = new Intl.NumberFormat('en-NG', {
@@ -57,6 +60,9 @@ export default function SchoolRegistrationPage() {
   const referralCode = useMemo(() => (new URLSearchParams(location.search).get('ref') || '').trim(), [location.search]);
   const partnerDiscountCode = useMemo(() => (new URLSearchParams(location.search).get('discount') || '').trim().toUpperCase(), [location.search]);
   const [formState, setFormState] = useState(initialFormState);
+  // Banks for the optional account parents' online payments go to (made once the school is active).
+  const [payBanks, setPayBanks] = useState([]);
+  useEffect(() => { getPublicBanks().then(data => setPayBanks(data.banks || [])).catch(() => setPayBanks([])); }, []);
   const [pricing, setPricing] = useState({ plans: [], quote: null, pricingConfig: null });
   const [pricingError, setPricingError] = useState('');
   const [currentStep, setCurrentStep] = useState(1);
@@ -165,6 +171,11 @@ export default function SchoolRegistrationPage() {
       return 'Password confirmation does not match.';
     }
 
+    const payAccountNumber = formState.payAccountNumber.replace(/\D/g, '');
+    if ((formState.payBankCode || payAccountNumber) && !(formState.payBankCode && payAccountNumber.length === 10)) {
+      return 'For online payments, choose the school’s bank and type its 10-digit account number (or leave both empty).';
+    }
+
     return '';
   };
 
@@ -242,6 +253,8 @@ export default function SchoolRegistrationPage() {
         planKey: formState.planKey,
         discountCode: formState.discountCode.trim(),
         referralCode,
+        payBankCode: formState.payBankCode,
+        payAccountNumber: formState.payAccountNumber.replace(/\D/g, ''),
       });
 
       window.location.href = result.checkoutUrl;
@@ -386,6 +399,24 @@ export default function SchoolRegistrationPage() {
                   <span className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">Owner Phone</span>
                   <input name="ownerPhone" value={formState.ownerPhone} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-emerald-500 focus:ring-4 focus:ring-emerald-100" placeholder="08012345678" />
                 </label>
+
+                {payBanks.length ? (
+                  <fieldset className="md:col-span-2 grid gap-4 rounded-2xl border border-slate-200 p-4 md:grid-cols-2 dark:border-white/15">
+                    <legend className="px-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-600 dark:text-slate-300">School bank account for online payments (optional)</legend>
+                    <p className="md:col-span-2 text-sm text-slate-600 dark:text-slate-300">Parents can pay fees, admission fees and more online straight into this account once the school is active. Parents pay the small charge; Ndovera takes nothing. You can add it later.</p>
+                    <label className="block space-y-2">
+                      <span className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-600 dark:text-slate-300">Bank</span>
+                      <select name="payBankCode" value={formState.payBankCode} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-emerald-500 focus:ring-4 focus:ring-emerald-100">
+                        <option value="">Choose the bank</option>
+                        {payBanks.map(bank => <option key={bank.code} value={bank.code}>{bank.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="block space-y-2">
+                      <span className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-600 dark:text-slate-300">Account number</span>
+                      <input name="payAccountNumber" inputMode="numeric" maxLength={10} value={formState.payAccountNumber} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-emerald-500 focus:ring-4 focus:ring-emerald-100" placeholder="0123456789" />
+                    </label>
+                  </fieldset>
+                ) : null}
 
                 <PasswordField
                   label="Password"

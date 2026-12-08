@@ -139,6 +139,24 @@ export async function discardFeeDraft(db: D1Database, tenantId: string, termId: 
 /** Per student: item (lower-case) → their own amount for this term. */
 export type StudentAmounts = Map<string, { studentName: string, amounts: Map<string, { name: string, amount: number }> }>
 
+/**
+ * One student's own amounts for a term (an admission offer's fees): billing then uses exactly
+ * these for the class's items and adds any other line as an extra. A class item left out is set
+ * to 0 so it is not billed.
+ */
+export async function setOwnAmounts(db: D1Database, options: { tenantId: string, termId: string, studentId: string, studentName: string, lines: Array<{ name: string, amount: number }>, classItems?: string[], by: string }) {
+  await ensureFeeEngineTables(db)
+  const now = new Date().toISOString()
+  const given = new Map(options.lines.map(line => [line.name.toLowerCase(), line]))
+  const rows = [...options.lines.map(line => ({ name: line.name, amount: money(line.amount) })),
+    ...(options.classItems || []).filter(name => !given.has(name.toLowerCase())).map(name => ({ name, amount: 0 }))]
+  if (!rows.length) return 0
+  await db.batch(rows.map(row => db.prepare(`INSERT INTO fee_student_amounts (tenant_id, term_id, student_id, student_name, item, amount, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tenant_id, term_id, student_id, item) DO UPDATE SET amount = excluded.amount, student_name = excluded.student_name, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+    .bind(options.tenantId, options.termId, options.studentId, options.studentName, row.name, row.amount, options.by, now)))
+  return rows.length
+}
+
 export async function loadStudentAmounts(db: D1Database, tenantId: string, termId: string): Promise<StudentAmounts> {
   await ensureFeeEngineTables(db)
   const rows = await db.prepare(`SELECT * FROM fee_student_amounts WHERE tenant_id = ? AND term_id = ?`).bind(tenantId, termId).all()

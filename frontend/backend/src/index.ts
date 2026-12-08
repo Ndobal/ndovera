@@ -364,7 +364,7 @@ import {
 } from './aiTutor'
 import {
   FinanceError, addAdjustment, cancelObligation, ensureFinanceTables, financeDashboard, money, getObligationHistory, getStructure, getStudentAccount,
-  issueBills, listFinanceAudit, listStructures, mapClaim, previewCopy, recordPayment, reversePayment, reviewClaim,
+  issueBills, listFinanceAudit, listStructures, listStudentCharges, mapClaim, previewCopy, recordPayment, reversePayment, reviewClaim,
   saveStructure, searchArchives, setOptIns, setStructureStatus, submitClaim, type Actor,
 } from './finance'
 import {
@@ -392,7 +392,7 @@ import type { SchoolClass } from './classMatch'
 import { CLASS_CHANGE_ROLES, classHistory, isStudentPayload, monitorClassPins } from './classPins'
 import { PhoneTakenError, ensureLoginPhonesTable, looksLikePhone, normalizePhone as normalizeLoginPhone, registerLoginPhone, settingsKeyForPhone } from './phoneLogin'
 import {
-  Enrollment, TermRef, accountSummaries, addStudentCharge, adjustStudent, applyFamilyDiscount, billStudents, canEditFees, getFeeSettings, getTermGrid, getTermLock,
+  Enrollment, TermRef, accountSummaries, addStudentCharge, setOwnAmounts as setStudentOwnAmounts, adjustStudent, applyFamilyDiscount, billStudents, canEditFees, getFeeSettings, getTermGrid, getTermLock,
   discardFeeDraft, getFeeDraft, gridFromFeeConfig, listFeeTerms, loadStudentAmounts, lockTerm, saveFeeDraft, resolveClassMove, saveFeeSettings, saveTermGrid, scheduleTerm, studentStatement, studentsWithFees, unbilledStudents, unlockTerm,
   ensureFeeEngineTables, feeGroupBadges, feeSectionOf, listFeeGroups, loadGroupRates, saveFeeGroup, saveOptionalTakers, setFeeGroupMembers, loadTermFeeStarts, saveTermFeeStarts, writeOffStudent,
 } from './feeEngine'
@@ -405,6 +405,31 @@ import type { ProcActor } from './procurement'
 import { HOSTEL_LEADERS, HostelError, allocateBed as allocateHostelBed, childBoarding as hostelChildBoarding, currentBoarders as currentHostelBoarders, endAllocation as endHostelAllocation, finishRepair as finishHostelRepair, listExeats as listHostelExeats, listHostels as listHostelsFor, listRepairs as listHostelRepairs, listVisits as listHostelVisits, moveExeat as moveHostelExeat, recordVisit as recordHostelVisit, reportRepair as reportHostelRepair, requestExeat as requestHostelExeat, rollsFor as hostelRollsFor, runs as runsHostel, saveHostel as saveHostelRecord, saveRoom as saveHostelRoom, takeRoll as takeHostelRoll, visitLeft as hostelVisitLeft } from './hostel'
 import type { HostelActor } from './hostel'
 import { tidyStudentNamesTick } from './nameTidy'
+import {
+  ADMISSION_MANAGERS, ADMISSION_VIEWERS, AdmissionError, applicationById as deskApplicationById, applicationByToken as deskApplicationByToken,
+  claimBankPayment as claimDeskBankPayment, createApplication as createDeskApplication, decidePayment as decideDeskPayment,
+  deskSettings as deskSettingsFor, listApplications as listDeskApplications, markEnrolled as markDeskEnrolled, markPaidOnline as markAdmissionPaidOnline,
+  newFormCode as newDeskFormCode, parentView as deskParentView, saveDeskSettings as saveDeskSettingsFor,
+  setApplicationStatus as setDeskApplicationStatus, settingsByCode as deskByCode,
+  EXAM_SCORERS, addDocument as addAdmissionDocument, checkDocument as checkAdmissionDocument, DOC_TYPES as ADMISSION_DOC_TYPES,
+  handInExam as handInEntranceExam, openExam as openEntranceExam, setExamScore as setEntranceExamScore,
+  acceptFreeOffer as acceptDeskFreeOffer, applicationsByEmail as deskApplicationsByEmail, claimAcceptancePaid as claimDeskAcceptancePaid,
+  decideAcceptance as decideDeskAcceptance, makeOffer as makeDeskOffer, markAcceptancePaidOnline as markDeskAcceptancePaidOnline,
+  noteOfferFees as noteDeskOfferFees,
+} from './admissionsDesk'
+import {
+  PAY_ACCOUNT_OWNERS, PAY_ITEM_EDITORS, PAY_VIEWERS, SchoolPayError, flutterwaveCheckout as flutterwaveSchoolCheckout, itemById as schoolPayItemById,
+  koboFrom as koboFromNaira, listItems as listSchoolPayItems, markApplied as markSchoolApplied, markNotApplied as markSchoolNotApplied, markPaid as markSchoolPaid,
+  allPayAccounts as listSchoolPayAccounts, clearPending as clearPendingPayAccount, pendingAccount as pendingPayAccount, pendingFailed as pendingPayAccountFailed,
+  savePendingAccount as savePendingPayAccount, payAccount as schoolPayAccount, payerPayments as payerSchoolPayments, paymentById as schoolPaymentById, savePayAccount as saveSchoolPayAccount,
+  saveItem as saveSchoolPayItem, schoolPayments as schoolPaymentsFor, startPayment as startSchoolPayment,
+} from './schoolPay'
+import type { PayAccount, SchoolPayment } from './schoolPay'
+import {
+  WALLET_COUNTER, WALLET_MANAGERS, WalletError, claimTopUp as walletClaimTopUp, credit as walletCredit, decideClaim as walletDecideClaim, history as walletHistory,
+  koboOf as walletKobo, pendingClaims as walletPendingClaims, refundSpend as walletRefundSpend, schoolWallets as schoolWalletsFor, setControls as walletSetControls,
+  spend as walletSpend, spendForRef as walletSpendForRef, walletOf,
+} from './wallet'
 import { DOCUMENT_ISSUERS, DOCUMENT_KINDS, DocumentError, getDocument as getSchoolDocument, issueDocument as issueSchoolDocument, listDocuments as listSchoolDocuments, reissueDocument as reissueSchoolDocument, renderDocumentVerificationHtml, revokeDocument as revokeSchoolDocument, verifyDocument as verifySchoolDocument } from './schoolDocuments'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
@@ -6254,7 +6279,7 @@ async function ensureWebsiteEnquiriesTable(db: D1Database) {
 
 function normalizeAdmissionStatus(value: unknown, fallback = 'pending') {
   const normalized = String(value || '').trim().toLowerCase()
-  if (['pending', 'reviewing', 'approved', 'rejected', 'waitlisted'].includes(normalized)) return normalized
+  if (['pending', 'reviewing', 'approved', 'rejected', 'waitlisted', 'enrolled'].includes(normalized)) return normalized
   return fallback
 }
 
@@ -6987,11 +7012,19 @@ app.get('/api/tenants/pricing', async (c) => {
   })
 })
 
+/** The bank account given at registration (optional), for parents' online payments once the school is active. */
+async function keepRegistrationPayAccount(c: any, tenant: Record<string, any>, payload: Record<string, any>) {
+  if (!payload?.payBankCode || !tenant?.id) return
+  await savePendingPayAccount(c.env.APP_DB, String(tenant.id), { bankCode: payload.payBankCode, accountNumber: payload.payAccountNumber, phone: payload.ownerPhone })
+    .catch(error => console.error('Registration pay account not kept', error))
+}
+
 app.post('/api/tenants/register', async (c) => {
   try {
     const registrationPayload = await c.req.json()
     const { tenant, quote } = await createPendingTenantRegistration(c, registrationPayload)
     await attachGrowthPartnerReferral(c.env, registrationPayload?.referralCode || registrationPayload?.discountCode, tenant)
+    await keepRegistrationPayAccount(c, tenant, registrationPayload)
 
     return c.json({
       success: true,
@@ -7009,6 +7042,7 @@ app.post('/api/tenants/register-and-pay', async (c) => {
     const payload = await c.req.json()
     const { tenant, quote } = await createPendingTenantRegistration(c, payload)
     await attachGrowthPartnerReferral(c.env, payload?.referralCode || payload?.discountCode, tenant)
+    await keepRegistrationPayAccount(c, tenant, payload)
     const checkout = await initiateTenantCheckout(c, {
       tenant,
       quote,
@@ -12259,6 +12293,998 @@ app.get('/api/hostel/fee-takers', authenticate, async (c) => {
   } catch (error) { return hostelFailure(c, error, 'Could not list the boarders.') }
 })
 
+// ─── Admission office (admissionsDesk.ts) ────────────────────────────────────
+// A shareable form link, the admission fee (bank with "I have paid", or online to the school's own
+// Flutterwave subaccount), the queue, payment checks and enrolment. Owner and Head of School run it.
+
+function deskFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof AdmissionError) return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+function deskActor(c: any) {
+  const user = c.var.user || {}
+  const role = normalizeRole(getActiveRole(user))
+  const tenantId = String(user.tenantId || '')
+  if (!tenantId || !ADMISSION_VIEWERS.includes(role)) throw new AdmissionError('Only the Owner or Head of School run admissions.', 403)
+  return { tenantId, role, manager: ADMISSION_MANAGERS.includes(role), id: String(user.id || ''), name: String(user.name || role) }
+}
+function deskManager(c: any) {
+  const actor = deskActor(c)
+  if (!actor.manager) throw new AdmissionError('Only the Owner or Head of School can do this.', 403)
+  return actor
+}
+
+const admissionLink = (c: any, code: string) => `${String(c.env.FLUTTERWAVE_REDIRECT_BASE_URL || 'https://ndovera.com').replace(/\/$/, '')}/apply/${encodeURIComponent(code)}`
+const admissionTrackUrl = (c: any, token: string) => `${String(c.env.FLUTTERWAVE_REDIRECT_BASE_URL || 'https://ndovera.com').replace(/\/$/, '')}/admission/${encodeURIComponent(token)}`
+
+async function admissionLeaderNotice(db: D1Database, tenantId: string, title: string, body: string) {
+  const leaders = ((await db.prepare(`SELECT id, role FROM users WHERE tenantId = ? AND lower(role) IN ('owner', 'hos') LIMIT 10`).bind(tenantId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  if (!leaders.length) return
+  await ensureEngineTables(db)
+  const at = new Date().toISOString()
+  await db.batch(leaders.map(row => db.prepare(`INSERT INTO comm_inbox (id, tenant_id, user_id, event_id, title, body, link, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(`cib_${crypto.randomUUID()}`, tenantId, String(row.id), `admission:${Date.now()}`, title.slice(0, 200), body.slice(0, 2000), `/roles/${normalizeRole(String(row.role)) === 'hos' ? 'hos' : 'owner'}/admission-office`, at)))
+}
+
+async function deskClassNames(db: D1Database, tenantId: string) {
+  const rows = ((await db.prepare(`SELECT id, name, arm FROM classes WHERE tenantId = ? ORDER BY name LIMIT 200`).bind(tenantId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  return rows.map(row => ({ id: String(row.id), label: [row.name, row.arm].filter(Boolean).join(' ') }))
+}
+
+// Public: the form behind the shared link.
+app.get('/api/public/admission-form/:code', async (c) => {
+  try {
+    const found = await deskByCode(c.env.APP_DB, c.req.param('code'))
+    if (!found || !(await isModuleOn(c.env.APP_DB, found.tenantId, 'admissions'))) return c.json({ success: false, message: 'This admission link is not valid. Ask the school for its current link.' }, 404)
+    const tenant = await getTenantById(c.env.APP_DB, found.tenantId)
+    const branding = await getTenantSchoolBranding(c.env.APP_DB, tenant)
+    const { settings } = found
+    return c.json({ success: true, school: { name: String(tenant?.schoolName || 'School'), logoUrl: String(branding?.logoUrl || '') }, open: settings.open, intro: settings.intro, feeNaira: settings.feeNaira,
+      payBank: settings.payBank, payOnline: settings.payOnline && settings.onlineReady, classes: settings.open ? (await deskClassNames(c.env.APP_DB, found.tenantId)).map(k => k.label) : [] })
+  } catch (error) { return deskFailure(c, error, 'Could not open the admission form.') }
+})
+
+app.post('/api/public/admission-form/:code', async (c) => {
+  try {
+    const found = await deskByCode(c.env.APP_DB, c.req.param('code'))
+    if (!found || !(await isModuleOn(c.env.APP_DB, found.tenantId, 'admissions'))) return c.json({ success: false, message: 'This admission link is not valid. Ask the school for its current link.' }, 404)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    if (String(body.website || '').trim()) return c.json({ success: true, token: '' }) // a robot filled the hidden field
+    const created = await createDeskApplication(c.env.APP_DB, found.tenantId, found.settings, body)
+    // With a fee the school hears of it when it is paid (or the parent says they paid by transfer).
+    if (created.submitted) await admissionLeaderNotice(c.env.APP_DB, found.tenantId, `New admission application: ${created.studentName}`, `${created.parentName} applied for ${created.studentName} (${created.desiredClass}).`).catch(() => null)
+    await addAudit(c.env.APP_DB, found.tenantId, { action: 'admissionApplicationSubmitted', data: { applicationId: created.id, studentName: created.studentName, desiredClass: created.desiredClass, from: 'admission link' } }).catch(() => null)
+    const tenant = await getTenantById(c.env.APP_DB, found.tenantId)
+    const emailed = await emailApplicant(c, { parentEmail: String(body.parentEmail || '').trim().toLowerCase(), studentName: created.studentName }, String(tenant?.schoolName || 'the school'), created.token, 'Admission application', [
+      created.submitted ? `Your application for ${created.studentName} (${created.desiredClass}) has been sent.` : `Your application for ${created.studentName} (${created.desiredClass}) is saved. Pay the admission fee to send it to the school.`,
+      'The school will post its decision there, and you will get an email when it does.',
+    ])
+    return c.json({ success: true, token: created.token, submitted: created.submitted, emailed, trackUrl: admissionTrackUrl(c, created.token) }, 201)
+  } catch (error) { return deskFailure(c, error, 'Could not send the application.') }
+})
+
+// Public: the parent's own tracking page (by its private token).
+async function deskTracked(c: any) {
+  const found = await deskApplicationByToken(c.env.APP_DB, c.req.param('token'))
+  if (!found) throw new AdmissionError('Application not found. Use the link you were given after applying.', 404)
+  const { settings, subaccountId } = await deskSettingsFor(c.env.APP_DB, found.tenantId)
+  const tenant = await getTenantById(c.env.APP_DB, found.tenantId)
+  return { ...found, settings, subaccountId, tenant }
+}
+
+app.get('/api/public/admission/:token', async (c) => {
+  try { const t = await deskTracked(c); return c.json({ success: true, application: deskParentView(t.application, t.settings, String(t.tenant?.schoolName || 'School')) }) }
+  catch (error) { return deskFailure(c, error, 'Could not load the application.') }
+})
+
+app.post('/api/public/admission/:token/paid', async (c) => {
+  try {
+    const t = await deskTracked(c)
+    if (!t.settings.payBank) throw new AdmissionError('The school does not take bank transfers for this fee.')
+    const application = await claimDeskBankPayment(c.env.APP_DB, c.req.param('token'), await c.req.json().catch(() => ({})))
+    await admissionLeaderNotice(c.env.APP_DB, t.tenantId, `Check an admission fee: ${application.studentName}`, `${application.payment.payerName} says they paid ₦${Number(application.payment.amount).toLocaleString('en-NG')} on ${application.payment.paidOn}${application.payment.reference ? ` (ref ${application.payment.reference})` : ''}. Confirm it in the Admission Office.`).catch(() => null)
+    return c.json({ success: true, application: deskParentView(application, t.settings, String(t.tenant?.schoolName || 'School')) })
+  } catch (error) { return deskFailure(c, error, 'Could not record the payment.') }
+})
+
+app.post('/api/public/admission/:token/checkout', async (c) => {
+  try {
+    const t = await deskTracked(c)
+    const { application, settings } = t
+    if (!(settings.payOnline && t.subaccountId)) throw new AdmissionError('The school does not take online payments for this fee.')
+    if (!['unpaid', 'rejected'].includes(application.paymentStatus)) throw new AdmissionError(application.paymentStatus === 'paid' ? 'This fee is already paid.' : 'There is nothing to pay now.')
+    const payment = await startSchoolPayment(c.env.APP_DB, {
+      tenantId: t.tenantId, purpose: 'admission', amountKobo: Math.round(application.feeNaira * 100), studentName: application.studentName, targetId: application.id,
+      label: 'Admission fee', payer: { id: `adm:${application.id}`, name: application.parentName, email: application.parentEmail },
+    }, c.env)
+    const link = await schoolCheckoutLink(c, t.tenantId, payment, { email: application.parentEmail, name: application.parentName || application.studentName, phone: application.parentPhone || undefined },
+      `${admissionTrackUrl(c, c.req.param('token'))}?payment_ref=${encodeURIComponent(payment.id)}`)
+    return c.json({ success: true, link, txRef: payment.id, payment })
+  } catch (error) { return payFailure(c, error, 'Could not start the payment.') }
+})
+
+app.post('/api/public/admission/:token/confirm', async (c) => {
+  try {
+    const t = await deskTracked(c)
+    const txRef = String(((await c.req.json().catch(() => ({}))) as Record<string, any>).txRef || '')
+    const payment = await schoolPaymentById(c.env.APP_DB, txRef)
+    if (!payment || !['admission', 'acceptance'].includes(payment.purpose) || payment.targetId !== t.application.id) throw new AdmissionError('That payment is not for this application.')
+    const result = await settleSchoolPayment(c, txRef)
+    const fresh = await deskApplicationByToken(c.env.APP_DB, c.req.param('token'))
+    return c.json({ success: true, paid: result.paid, application: deskParentView(fresh!.application, t.settings, String(t.tenant?.schoolName || 'School')) })
+  } catch (error) { return deskFailure(c, error, 'We could not confirm the payment yet. If you were charged, it will be confirmed automatically.') }
+})
+
+// Public: a document sent later from the tracking page (kept private: only the school opens it).
+app.post('/api/public/admission/:token/documents', async (c) => {
+  let savedKey = ''
+  try {
+    const t = await deskTracked(c)
+    const form = await c.req.formData()
+    const upload = form.get('file') as unknown as File | null
+    if (!upload || typeof upload !== 'object' || !upload.size) throw new AdmissionError('Choose the file to send.')
+    checkAdmissionDocument({ type: upload.type, size: upload.size })
+    savedKey = `${PRIVATE_PREFIX}admission/${t.tenantId}/${crypto.randomUUID()}.${ADMISSION_DOC_TYPES[upload.type]}`
+    await c.env.UPLOADS.put(savedKey, upload.stream(), { httpMetadata: { contentType: upload.type } })
+    const { application } = await addAdmissionDocument(c.env.APP_DB, c.req.param('token'), { label: String(form.get('label') || ''), key: savedKey, fileName: upload.name, type: upload.type, size: upload.size })
+    savedKey = ''
+    return c.json({ success: true, application: deskParentView(application, t.settings, String(t.tenant?.schoolName || 'School')) }, 201)
+  } catch (error) {
+    if (savedKey) await c.env.UPLOADS.delete(savedKey).catch(() => null)
+    return deskFailure(c, error, 'Could not send the document.')
+  }
+})
+
+// Public: the entrance exam, written at the school with the code the school gives the child.
+app.post('/api/public/entrance-exam/open', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const exam = await openEntranceExam(c.env.APP_DB, String(body.code || ''))
+    const tenant = await getTenantById(c.env.APP_DB, exam.tenantId)
+    const { tenantId: _tenant, ...rest } = exam
+    return c.json({ success: true, schoolName: String(tenant?.schoolName || 'School'), ...rest })
+  } catch (error) { return deskFailure(c, error, 'Could not open the exam.') }
+})
+
+app.post('/api/public/entrance-exam/hand-in', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const done = await handInEntranceExam(c.env.APP_DB, String(body.code || ''), body.answers || {})
+    await addAudit(c.env.APP_DB, done.tenantId, { action: 'entranceExamHandedIn', data: { applicationId: done.applicationId, studentName: done.studentName, right: done.right, of: done.questionCount, late: done.late } }).catch(() => null)
+    // The child is not told the mark here: the school shares results.
+    return c.json({ success: true, message: 'Your exam has been handed in. Thank you, and good luck!' })
+  } catch (error) { return deskFailure(c, error, 'Could not hand in the exam. Tell the teacher.') }
+})
+
+// The office.
+app.post('/api/admissions-crm/applications/:id/exam-score', authenticate, async (c) => {
+  try {
+    const actor = deskActor(c)
+    if (!EXAM_SCORERS.includes(actor.role)) throw new AdmissionError('Only the Owner, Head of School or ICT enter exam scores.', 403)
+    const application = await setEntranceExamScore(c.env.APP_DB, actor.tenantId, c.req.param('id'), await c.req.json().catch(() => ({})), actor.name)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'entranceExamScoreTyped', data: { by: actor.name, applicationId: application.id, score: application.exam.score, max: application.exam.max } }).catch(() => null)
+    return c.json({ success: true, application })
+  } catch (error) { return deskFailure(c, error, 'Could not save the score.') }
+})
+
+app.get('/api/admissions-crm/applications/:id/documents/:docId', authenticate, async (c) => {
+  try {
+    const actor = deskActor(c)
+    const application = await deskApplicationById(c.env.APP_DB, actor.tenantId, c.req.param('id'))
+    const doc = application.documents.find(item => item.id === c.req.param('docId'))
+    const object = doc ? await c.env.UPLOADS.get(String(doc.key)) : null
+    if (!doc || !object) throw new AdmissionError('Document not found.', 404)
+    return new Response(object.body, { headers: { 'Content-Type': String(doc.type || 'application/octet-stream'), 'Content-Disposition': `inline; filename="${String(doc.fileName || 'document').replace(/["\\\r\n]/g, '')}"`, 'Cache-Control': 'private, no-store' } })
+  } catch (error) { return deskFailure(c, error, 'Could not open the document.') }
+})
+
+app.get('/api/admissions-crm/context', authenticate, async (c) => {
+  try {
+    const actor = deskActor(c)
+    const db = c.env.APP_DB
+    const [{ settings }, applications, classes, feeBank] = await Promise.all([
+      deskSettingsFor(db, actor.tenantId), listDeskApplications(db, actor.tenantId, String(c.req.query('status') || '')), deskClassNames(db, actor.tenantId),
+      getFeesPaymentDetails(db, actor.tenantId).catch(() => null),
+    ])
+    const tenant = await getTenantById(db, actor.tenantId)
+    return c.json({ success: true, schoolName: String(tenant?.schoolName || 'School'), canManage: actor.manager, canScore: EXAM_SCORERS.includes(actor.role), examLink: `${siteBase(c)}/entrance-exam`, settings, link: admissionLink(c, settings.formCode), applications, classes,
+      feeBank: feeBank ? { bankName: String(feeBank.bankName || ''), accountName: String(feeBank.accountName || ''), accountNumber: String(feeBank.accountNumber || '') } : null })
+  } catch (error) { return deskFailure(c, error, 'Could not load admissions.') }
+})
+
+app.put('/api/admissions-crm/settings', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const settings = await saveDeskSettingsFor(c.env.APP_DB, actor.tenantId, await c.req.json().catch(() => ({})), actor.name)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: 'admissionSettingsSaved', data: { by: actor.name, open: settings.open, feeNaira: settings.feeNaira } }).catch(() => null)
+    return c.json({ success: true, settings, link: admissionLink(c, settings.formCode) })
+  } catch (error) { return deskFailure(c, error, 'Could not save the settings.') }
+})
+
+app.post('/api/admissions-crm/settings/new-link', authenticate, async (c) => {
+  try { const actor = deskManager(c); const settings = await newDeskFormCode(c.env.APP_DB, actor.tenantId, actor.name); return c.json({ success: true, settings, link: admissionLink(c, settings.formCode) }) }
+  catch (error) { return deskFailure(c, error, 'Could not make a new link.') }
+})
+
+app.post('/api/admissions-crm/applications/:id/status', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const application = await setDeskApplicationStatus(c.env.APP_DB, actor.tenantId, c.req.param('id'), String(body.status || ''), body.note, actor.name)
+    // The parent hears of a decision; the school's own notes stay private.
+    if (['waitlisted', 'rejected'].includes(application.status)) {
+      const row = await c.env.APP_DB.prepare(`SELECT access_token FROM admission_applications WHERE id = ?`).bind(application.id).first() as Record<string, any> | null
+      const tenant = await getTenantById(c.env.APP_DB, actor.tenantId)
+      if (row?.access_token) await emailApplicant(c, application, String(tenant?.schoolName || 'the school'), String(row.access_token), 'Admission update', [
+        application.status === 'waitlisted' ? `${application.studentName} is on the school’s waiting list. The school will write again if a place opens.` : `The school is not able to offer ${application.studentName} a place this time.`,
+      ]).catch(() => null)
+    }
+    return c.json({ success: true, application })
+  } catch (error) { return deskFailure(c, error, 'Could not update the application.') }
+})
+
+app.post('/api/admissions-crm/applications/:id/payment', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const application = await decideDeskPayment(c.env.APP_DB, actor.tenantId, c.req.param('id'), body.confirm === true, body.note, actor.name)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: body.confirm === true ? 'admissionFeeConfirmed' : 'admissionFeeNotFound', data: { by: actor.name, applicationId: application.id, amount: application.payment.amount } }).catch(() => null)
+    return c.json({ success: true, application })
+  } catch (error) { return deskFailure(c, error, 'Could not record the decision.') }
+})
+
+/**
+ * Enrol: the child becomes a student of the class with the school's student address
+ * (first.surname@ending) and is linked to the parent's account (made, or found by email/phone).
+ * Accounts exist only from here. Safe to call again: an enrolled application is left as it is.
+ */
+async function enrolApplicant(c: any, tenantId: string, applicationId: string, classId: string, actor: { id: string, name: string }) {
+  const db = c.env.APP_DB as D1Database
+  const application = await deskApplicationById(db, tenantId, applicationId)
+  if (application.status === 'enrolled') return { application, studentEmail: '', parentEmail: '', parentIsNew: false, emailed: false, created: [] as string[], already: true }
+  if (!classId) throw new AdmissionError('Choose the class.')
+  const tenant = await getTenantById(db, tenantId)
+  const studentEmail = await freeStudentEmail(db, application.studentName, await studentEmailDomain(db, tenant))
+  const parent = { name: application.parentName, email: /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(application.parentEmail) ? application.parentEmail : '', phone: application.parentPhone }
+  const [result] = await saveFamilyRows(db, tenantId, [{ key: application.id, student: { name: application.studentName, classId, email: studentEmail }, parents: parent.name || parent.email || parent.phone ? [parent] : [] }], actor.id, actor.name)
+  if (!result?.ok || !result.studentId) throw new AdmissionError(result?.error || 'Could not create the student.')
+  // What the parent told the school on the form goes on the child's record.
+  const user = await db.prepare(`SELECT email FROM users WHERE id = ?`).bind(result.studentId).first() as Record<string, any> | null
+  const settings = user?.email ? await getSettings(db, String(user.email)).catch(() => null) as Record<string, any> | null : null
+  if (settings) {
+    const extra = Object.fromEntries(Object.entries({
+      dateOfBirth: application.student.dateOfBirth, gender: application.student.gender, address: application.parent.address,
+      previousSchool: application.academic.previousSchool, allergies: application.medical.allergies, conditions: application.medical.conditions,
+    }).filter(([, value]) => value))
+    if (Object.keys(extra).length) await upsertSettings(db, String(user!.email), { ...settings, ...extra, profile: { ...(settings.profile || {}), ...extra } })
+  }
+  const enrolled = await markDeskEnrolled(db, tenantId, application.id, result.studentId, actor.name)
+  await addAudit(db, tenantId, { action: 'admissionEnrolled', data: { by: actor.name, applicationId: application.id, studentId: result.studentId, classId } }).catch(() => null)
+  const created = result.created || []
+  const parentIsNew = created.includes(parent.name)
+  const studentSignIn = String(user?.email || studentEmail)
+  let emailed = false
+  if (parent.email) {
+    const schoolName = String(tenant?.schoolName || 'the school')
+    const lines = [
+      `${application.studentName} is now enrolled at ${schoolName}${application.offer.className ? ` in ${application.offer.className}` : ''}. Congratulations!`,
+      `Sign in at ${siteBase(c)} with ${parentIsNew ? `your email (${parent.email}) and the password abcABC@123. You will be asked to choose your own password.` : `your usual Ndovera account (${parent.email}); ${application.studentName} is now linked to it.`}`,
+      `${application.studentName}’s own sign-in is ${studentSignIn}${created.includes(application.studentName) ? ' with the password abcABC@123 (to be changed at first sign-in)' : ''}.`,
+    ]
+    emailed = Boolean((await sendZohoEmail(c.env, { to: [parent.email], subject: `Enrolled: ${application.studentName} — ${schoolName}`, html: ndoveraEmailHtml('Enrolment confirmed', lines) }).catch(() => ({ sent: [] as string[] }))).sent?.length)
+  }
+  return { application: enrolled, studentEmail: studentSignIn, parentEmail: parent.email, parentIsNew, emailed, created, already: false }
+}
+
+/**
+ * The offered fees become the new student's fees, exactly as offered: they are set as the child's
+ * own amounts for the offer's term and billed (a class with no fee set-up gets each line as a
+ * charge). Then the acceptance fee is recorded against them. Without an offer the class's fees are
+ * billed as usual. Each step happens once; what could not be done yet is noted for the office.
+ */
+async function recordAcceptanceOnFees(c: any, tenantId: string, applicationId: string) {
+  const db = c.env.APP_DB as D1Database
+  let application = await deskApplicationById(db, tenantId, applicationId)
+  const { acceptance, offer } = application
+  if (!application.studentId) return { recorded: false, note: '' }
+  const amount = Number(acceptance.amount || 0)
+  const lines = (Array.isArray(offer.feeLines) ? offer.feeLines : []) as Array<{ name: string, amount: number }>
+  try {
+    const context = await feeContextFor(db, { tenantId, role: 'owner', actor: { id: 'admission-office', name: 'Admission office' }, email: '' } as any, offer.termId || undefined)
+    const term = requireTerm(context.term)
+    const klass = context.classes.find(item => item.id === offer.classId)
+    const student = { studentId: application.studentId, studentName: application.studentName, classId: String(offer.classId || ''), className: klass?.name || offer.className || '' }
+    if (!acceptance.billed && (lines.length || amount > 0)) {
+      const already = (await listStudentCharges(db, tenantId, application.studentId)).some(charge => charge.termId === term.id && charge.status !== 'cancelled')
+      if (!already) {
+        if (lines.length) {
+          const structures = (await listStructures(db, tenantId, { termId: term.id, classId: student.classId })).filter(Boolean) as Array<Record<string, any>>
+          const classItems = structures.flatMap(structure => (structure.items || []).map((item: Record<string, any>) => String(item.name)))
+          await setStudentOwnAmounts(db, { tenantId, termId: term.id, studentId: student.studentId, studentName: student.studentName, lines, classItems, by: 'Admission offer' })
+          if (structures.some(structure => (structure.items || []).length)) await billStudents(db, { tenantId, actor: context.actor, term, students: [student] })
+          else for (const line of lines) await addStudentCharge(db, { tenantId, actor: context.actor, term, student, description: line.name, amount: line.amount, reason: 'Fees offered at admission' })
+        } else {
+          await billStudents(db, { tenantId, actor: context.actor, term, students: [student] })
+        }
+      }
+      await noteDeskOfferFees(db, tenantId, application.id, { billed: true, recordedOnFees: Boolean(acceptance.recordedOnFees) })
+      application = await deskApplicationById(db, tenantId, applicationId)
+    }
+    if (!(amount > 0) || acceptance.status !== 'paid' || acceptance.recordedOnFees) return { recorded: Boolean(acceptance.recordedOnFees) || !(amount > 0), note: '' }
+    const result = await recordPayment(db, {
+      tenantId, actor: context.actor, studentId: application.studentId, studentName: application.studentName, amount, method: acceptance.method === 'online' ? 'online' : 'bank_transfer',
+      reference: String(acceptance.reference || application.id), payerName: String(acceptance.payerName || application.parentName), paidOn: String(acceptance.paidOn || new Date().toISOString().slice(0, 10)),
+      note: 'Acceptance fee (admission)', idempotencyKey: `acceptance:${application.id}`, payOldestFirst: true, period: { sessionName: term.sessionName, termName: term.name },
+    })
+    if (!result.duplicate) await mirrorPaymentToLegacyLedger(db, { tenantId, studentId: application.studentId, studentName: application.studentName, amount }).catch(() => null)
+    await noteDeskOfferFees(db, tenantId, application.id, { billed: true, recordedOnFees: true })
+    return { recorded: true, note: '' }
+  } catch (error) {
+    const note = error instanceof Error ? error.message : 'Could not record it on the fees yet.'
+    await noteDeskOfferFees(db, tenantId, application.id, { billed: Boolean((await deskApplicationById(db, tenantId, applicationId)).acceptance.billed), recordedOnFees: false, feeNote: note })
+    return { recorded: false, note }
+  }
+}
+
+/** The acceptance fee is in (or there is none): enrolment is confirmed and the accounts are opened. */
+async function confirmEnrolment(c: any, tenantId: string, applicationId: string, by: { id: string, name: string }) {
+  const db = c.env.APP_DB as D1Database
+  const application = await deskApplicationById(db, tenantId, applicationId)
+  const enrolled = await enrolApplicant(c, tenantId, application.id, String(application.offer.classId || ''), by)
+  const fees = await recordAcceptanceOnFees(c, tenantId, application.id)
+  if (!enrolled.already) await admissionLeaderNotice(db, tenantId, `Enrolled: ${application.studentName}`, `${application.studentName} accepted the offer${application.offer.className ? ` for ${application.offer.className}` : ''}${Number(application.acceptance.amount) > 0 ? ` and paid the acceptance fee of ₦${Number(application.acceptance.amount).toLocaleString('en-NG')}` : ''}. Accounts are open${fees.recorded || !(Number(application.acceptance.amount) > 0) ? '.' : `; the fee is not on their fees yet (${fees.note}) — record it from the Admission Office.`}`).catch(() => null)
+  return { ...enrolled, fees }
+}
+
+/** Ask a parent by email to check their application page. */
+async function emailApplicant(c: any, application: { parentEmail: string, studentName: string }, schoolName: string, token: string, heading: string, lines: string[]) {
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(application.parentEmail)) return false
+  const link = admissionTrackUrl(c, token)
+  const sent = await sendZohoEmail(c.env, { to: [application.parentEmail], subject: `${heading}: ${application.studentName} — ${schoolName}`, html: ndoveraEmailHtml(heading, [...lines, `See it, pay and send documents on your application page: ${link}`, 'Keep this email: the link is private to you.']) }).catch(() => ({ sent: [] as string[] }))
+  return Boolean(sent.sent?.length)
+}
+
+/** Enrol directly (the school's choice: no acceptance fee asked, or confirmed by other means). */
+app.post('/api/admissions-crm/applications/:id/enrol', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const db = c.env.APP_DB
+    const application = await deskApplicationById(db, actor.tenantId, c.req.param('id'))
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    if (application.status === 'enrolled') throw new AdmissionError('Already enrolled.')
+    if (['unpaid', 'claimed', 'rejected'].includes(application.paymentStatus) && body.withoutFee !== true) {
+      throw new AdmissionError('The admission fee is not confirmed yet. Confirm it first, or enrol without it.', 409)
+    }
+    const classId = String(body.classId || application.offer.classId || '').trim()
+    const result = await enrolApplicant(c, actor.tenantId, application.id, classId, actor)
+    const fees = await recordAcceptanceOnFees(c, actor.tenantId, application.id)
+    return c.json({ success: true, ...result, fees })
+  } catch (error) { return deskFailure(c, error, 'Could not enrol the child.') }
+})
+
+/** What the acceptance fee would be for a class: the school's % of that class's fees this term. */
+app.get('/api/admissions-crm/offer-quote', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const db = c.env.APP_DB
+    const classId = String(c.req.query('classId') || '')
+    const { settings } = await deskSettingsFor(db, actor.tenantId)
+    const context = await feeContextFor(db, { tenantId: actor.tenantId, role: 'owner', actor: { id: actor.id, name: actor.name }, email: '' } as any)
+    const structures = context.term ? (await listStructures(db, actor.tenantId, { termId: context.term.id, classId })).filter(Boolean) as Record<string, any>[] : []
+    // The class's fee table for the term: required items are offered, optional ones can be ticked.
+    const items = structures.flatMap(structure => (structure.items || []) as Array<Record<string, any>>).filter(item => Number(item.amount) > 0)
+      .map(item => ({ name: String(item.name), amount: Number(item.amount), required: Boolean(item.required) }))
+    const termFeeNaira = Math.round(items.filter(item => item.required).reduce((sum, item) => sum + item.amount, 0) * 100) / 100
+    const amountNaira = Math.ceil(termFeeNaira * settings.acceptancePercent / 100)
+    return c.json({ success: true, termId: context.term?.id || '', termName: context.term ? `${context.term.name} ${context.term.sessionName}` : '', items, termFeeNaira, percent: settings.acceptancePercent, amountNaira })
+  } catch (error) { return deskFailure(c, error, 'Could not work out the fee.') }
+})
+
+app.post('/api/admissions-crm/applications/:id/offer', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const db = c.env.APP_DB
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const classes = await deskClassNames(db, actor.tenantId)
+    const klass = classes.find(item => item.id === String(body.classId || ''))
+    if (!klass) throw new AdmissionError('Choose the class you are offering.')
+    const application = await makeDeskOffer(db, actor.tenantId, c.req.param('id'), { ...body, className: klass.label }, actor.name)
+    await addAudit(db, actor.tenantId, { action: 'admissionOffered', data: { by: actor.name, applicationId: application.id, classId: klass.id, acceptanceFee: application.offer.amountNaira } }).catch(() => null)
+    const row = await db.prepare(`SELECT access_token FROM admission_applications WHERE id = ?`).bind(application.id).first() as Record<string, any> | null
+    const tenant = await getTenantById(db, actor.tenantId)
+    const emailed = row?.access_token ? await emailApplicant(c, application, String(tenant?.schoolName || 'the school'), String(row.access_token), 'Offer of admission', [
+      `${String(tenant?.schoolName || 'The school')} offers ${application.studentName} a place in ${klass.label}.`,
+      application.offer.amountNaira > 0 ? `To accept, pay the acceptance fee of ₦${Number(application.offer.amountNaira).toLocaleString('en-NG')}${application.offer.respondBy ? ` by ${application.offer.respondBy}` : ''}. It counts towards the term’s school fees. Your child’s account opens as soon as it is paid.` : `Accept the offer${application.offer.respondBy ? ` by ${application.offer.respondBy}` : ''} and your child’s account opens.`,
+      ...(application.offer.message ? [application.offer.message] : []),
+    ]) : false
+    return c.json({ success: true, application, emailed })
+  } catch (error) { return deskFailure(c, error, 'Could not make the offer.') }
+})
+
+app.post('/api/admissions-crm/applications/:id/acceptance', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const confirm = body.confirm === true
+    let application = await decideDeskAcceptance(c.env.APP_DB, actor.tenantId, c.req.param('id'), confirm, body.note, actor.name)
+    await addAudit(c.env.APP_DB, actor.tenantId, { action: confirm ? 'acceptanceFeeConfirmed' : 'acceptanceFeeNotFound', data: { by: actor.name, applicationId: application.id, amount: application.acceptance.amount } }).catch(() => null)
+    if (!confirm) return c.json({ success: true, application })
+    const result = await confirmEnrolment(c, actor.tenantId, application.id, actor)
+    application = result.application
+    return c.json({ success: true, ...result, application: await deskApplicationById(c.env.APP_DB, actor.tenantId, application.id) })
+  } catch (error) { return deskFailure(c, error, 'Could not record the decision.') }
+})
+
+app.post('/api/admissions-crm/applications/:id/record-fees', authenticate, async (c) => {
+  try {
+    const actor = deskManager(c)
+    const fees = await recordAcceptanceOnFees(c, actor.tenantId, c.req.param('id'))
+    const after = await deskApplicationById(c.env.APP_DB, actor.tenantId, c.req.param('id'))
+    if (!fees.recorded || (after.offer.feeLines?.length && !after.acceptance.billed)) throw new AdmissionError(fees.note || after.acceptance.feeNote || 'Could not put the fees on the account yet.', 409)
+    return c.json({ success: true, application: await deskApplicationById(c.env.APP_DB, actor.tenantId, c.req.param('id')) })
+  } catch (error) { return deskFailure(c, error, 'Could not record the fee.') }
+})
+
+// Public: the parent answers the offer from their application page.
+app.post('/api/public/admission/:token/acceptance/paid', async (c) => {
+  try {
+    const t = await deskTracked(c)
+    if (!(t.settings.payBank && t.settings.bank.accountNumber)) throw new AdmissionError('The school does not take bank transfers for this fee.')
+    const { application } = await claimDeskAcceptancePaid(c.env.APP_DB, c.req.param('token'), await c.req.json().catch(() => ({})))
+    await admissionLeaderNotice(c.env.APP_DB, t.tenantId, `Check an acceptance fee: ${application.studentName}`, `${application.acceptance.payerName} says they paid ₦${Number(application.acceptance.amount).toLocaleString('en-NG')} on ${application.acceptance.paidOn}${application.acceptance.reference ? ` (ref ${application.acceptance.reference})` : ''}. Confirm it in the Admission Office to enrol ${application.studentName}.`).catch(() => null)
+    return c.json({ success: true, application: deskParentView(application, t.settings, String(t.tenant?.schoolName || 'School')) })
+  } catch (error) { return deskFailure(c, error, 'Could not record the payment.') }
+})
+
+app.post('/api/public/admission/:token/acceptance/accept', async (c) => {
+  try {
+    const t = await deskTracked(c)
+    const accepted = await acceptDeskFreeOffer(c.env.APP_DB, c.req.param('token'))
+    if (accepted.fresh) await confirmEnrolment(c, accepted.tenantId, accepted.applicationId, { id: 'parent', name: `${t.application.parentName || 'Parent'} (accepted the offer)` })
+    const fresh = await deskApplicationByToken(c.env.APP_DB, c.req.param('token'))
+    return c.json({ success: true, application: deskParentView(fresh!.application, t.settings, String(t.tenant?.schoolName || 'School')) })
+  } catch (error) { return deskFailure(c, error, 'Could not accept the offer.') }
+})
+
+app.post('/api/public/admission/:token/acceptance/checkout', async (c) => {
+  try {
+    const t = await deskTracked(c)
+    const { application, settings } = t
+    if (!(settings.payOnline && t.subaccountId)) throw new AdmissionError('The school does not take online payments for this fee.')
+    if (application.status !== 'offered' || !['unpaid', 'rejected'].includes(String(application.acceptance.status))) throw new AdmissionError('There is nothing to pay now.')
+    if (application.offer.respondBy && new Date().toISOString().slice(0, 10) > application.offer.respondBy) throw new AdmissionError(`The offer was open until ${application.offer.respondBy}. Please contact the school.`)
+    const payment = await startSchoolPayment(c.env.APP_DB, {
+      tenantId: t.tenantId, purpose: 'acceptance', amountKobo: Math.round(Number(application.offer.amountNaira) * 100), studentName: application.studentName, targetId: application.id,
+      label: `Acceptance fee — ${application.offer.className}`, payer: { id: `adm:${application.id}`, name: application.parentName, email: application.parentEmail },
+    }, c.env)
+    const link = await schoolCheckoutLink(c, t.tenantId, payment, { email: application.parentEmail, name: application.parentName || application.studentName, phone: application.parentPhone || undefined },
+      `${admissionTrackUrl(c, c.req.param('token'))}?payment_ref=${encodeURIComponent(payment.id)}`)
+    return c.json({ success: true, link, txRef: payment.id, payment })
+  } catch (error) { return payFailure(c, error, 'Could not start the payment.') }
+})
+
+// Public: a parent who lost their page's link gets it again by email (never shown here).
+app.post('/api/public/admission-form/:code/find', async (c) => {
+  try {
+    const found = await deskByCode(c.env.APP_DB, c.req.param('code'))
+    if (!found) return c.json({ success: false, message: 'This admission link is not valid.' }, 404)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const email = String(body.email || '').trim().toLowerCase()
+    const rows = await deskApplicationsByEmail(c.env.APP_DB, found.tenantId, email)
+    if (rows.length) {
+      const tenant = await getTenantById(c.env.APP_DB, found.tenantId)
+      const lines = rows.map(row => `${row.studentName}: ${admissionTrackUrl(c, row.token)}`)
+      await sendZohoEmail(c.env, { to: [email], subject: `Your admission application — ${String(tenant?.schoolName || 'School')}`, html: ndoveraEmailHtml('Your application page', ['Here is the link to each application you sent:', ...lines, 'Keep this email: each link is private to you.']) }).catch(() => null)
+    }
+    return c.json({ success: true, message: 'If that email is on an application, the link is on its way. Check your inbox (and spam folder).' })
+  } catch (error) { return deskFailure(c, error, 'Could not send the link.') }
+})
+
+// ─── Paying the school online (schoolPay.ts) and student wallets (wallet.ts) ─
+// The school's own Flutterwave subaccount receives the money; the parent pays Flutterwave's charge
+// on top. One checkout serves fees, the admission fee, wallet top-ups and the school's price list.
+
+function payFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof SchoolPayError || error instanceof WalletError || error instanceof AdmissionError || error instanceof CanteenError || error instanceof FinanceError) {
+    return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  }
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+const siteBase = (c: any) => String(c.env.FLUTTERWAVE_REDIRECT_BASE_URL || 'https://ndovera.com').replace(/\/$/, '')
+
+async function flutterwaveCall(c: any, path: string, body?: Record<string, any>) {
+  if (!c.env.FLUTTERWAVE_SECRET_KEY) throw new SchoolPayError('Online payments are not available right now.', 503)
+  const response = await fetch(`${FLUTTERWAVE_BASE_URL}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${c.env.FLUTTERWAVE_SECRET_KEY}`, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await response.json().catch(() => null) as Record<string, any> | null
+  return { ok: response.ok && data?.status === 'success', data: data || {} }
+}
+
+/** Send the payer to Flutterwave: they pay amount + charge; the school's subaccount receives the amount. */
+async function schoolCheckoutLink(c: any, tenantId: string, payment: SchoolPayment, payer: { email: string, name: string, phone?: string }, redirectUrl: string) {
+  const { subaccountId } = await schoolPayAccount(c.env.APP_DB, tenantId)
+  if (!subaccountId) throw new SchoolPayError('This school does not take online payments yet.', 409)
+  const tenant = await getTenantById(c.env.APP_DB, tenantId)
+  const { ok, data } = await flutterwaveCall(c, '/payments', flutterwaveSchoolCheckout(payment, {
+    subaccountId, redirectUrl, schoolName: String(tenant?.schoolName || 'School'), email: payer.email || schoolContactEmail(tenant), name: payer.name, phone: payer.phone,
+  }))
+  if (!ok || !data?.data?.link) throw new SchoolPayError('Online payment could not be started. Please try again shortly.', 502)
+  return String(data.data.link)
+}
+
+async function schoolLeaderNotice(db: D1Database, tenantId: string, title: string, body: string, page: string) {
+  const leaders = ((await db.prepare(`SELECT id, role FROM users WHERE tenantId = ? AND lower(role) IN ('owner', 'hos') LIMIT 10`).bind(tenantId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  if (!leaders.length) return
+  await ensureEngineTables(db)
+  const at = new Date().toISOString()
+  await db.batch(leaders.map(row => db.prepare(`INSERT INTO comm_inbox (id, tenant_id, user_id, event_id, title, body, link, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(`cib_${crypto.randomUUID()}`, tenantId, String(row.id), `schoolpay:${Date.now()}`, title.slice(0, 200), body.slice(0, 2000), `/roles/${normalizeRole(String(row.role)) === 'hos' ? 'hos' : 'owner'}/${page}`, at)))
+}
+
+const nairaText = (kobo: number) => `₦${(kobo / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
+
+/** Record what a paid payment was for. Each step is safe to repeat (fees by idempotency key, wallet by entry id). */
+async function applySchoolPayment(c: any, payment: SchoolPayment) {
+  const db = c.env.APP_DB as D1Database
+  const tenantId = payment.tenantId
+  if (payment.purpose === 'fees') {
+    const context = await feeContextFor(db, { tenantId, role: 'owner', actor: { id: 'flutterwave', name: 'Online payment (Flutterwave)' }, email: '' })
+    const { term, enrollment } = await simpleStudent(context, payment.studentId)
+    const amount = payment.amountKobo / 100
+    const before = await studentStatement(db, tenantId, enrollment.studentId, { termId: term.id, termStart: term.startDate }).catch(() => null)
+    const result = await recordPayment(db, {
+      tenantId, actor: context.actor, studentId: enrollment.studentId, studentName: enrollment.studentName, amount, method: 'online',
+      reference: payment.id, payerName: payment.payerName, paidOn: new Date().toISOString().slice(0, 10), note: 'Paid online through Flutterwave',
+      idempotencyKey: payment.id, payOldestFirst: true, period: { sessionName: context.period.sessionName, termName: context.period.termName },
+    })
+    if (!result.duplicate) {
+      await mirrorPaymentToLegacyLedger(db, { tenantId, studentId: enrollment.studentId, studentName: enrollment.studentName, amount }).catch(() => null)
+      const issued = (result as any).receipt
+      if (issued) {
+        issued.snapshot = { ...(issued.snapshot || {}), className: enrollment.className || '', termName: term.name, sessionName: term.sessionName,
+          studentDisplayId: await studentDisplayIdFor(db, enrollment.studentId).catch(() => ''), ...(before ? { totalPayable: before.totalPayable, paidToDate: money(before.paid + amount) } : {}) }
+        await db.prepare(`UPDATE finance_receipts SET snapshot_json = ? WHERE tenant_id = ? AND id = ?`).bind(JSON.stringify(issued.snapshot), tenantId, issued.id).run().catch(() => null)
+      }
+    }
+    return `Recorded on ${enrollment.studentName}’s fees`
+  }
+  if (payment.purpose === 'wallet') {
+    await walletCredit(db, tenantId, { id: payment.studentId, name: payment.studentName }, { id: payment.id, amountKobo: payment.amountKobo, method: 'online', reference: payment.id, payerName: payment.payerName, note: 'Paid online through Flutterwave', by: 'Flutterwave' })
+    return `Added to ${payment.studentName}’s wallet`
+  }
+  if (payment.purpose === 'acceptance') {
+    await markDeskAcceptancePaidOnline(db, payment.targetId, { txRef: payment.id, amount: payment.amountKobo / 100, charge: payment.chargeKobo / 100, payerName: payment.payerName })
+    const result = await confirmEnrolment(c, tenantId, payment.targetId, { id: 'flutterwave', name: 'Online payment (Flutterwave)' })
+    return result.fees.recorded ? 'Enrolled; on the student’s fees' : `Enrolled; not on the fees yet (${result.fees.note})`
+  }
+  if (payment.purpose === 'admission') {
+    const changed = await markAdmissionPaidOnline(db, payment.targetId, { txRef: payment.id, flwId: '', amount: payment.amountKobo / 100, charge: payment.chargeKobo / 100, payerName: payment.payerName })
+    if (changed) await admissionLeaderNotice(db, tenantId, `New admission application (fee paid): ${payment.studentName}`, `${nairaText(payment.amountKobo)} confirmed by Flutterwave (${payment.id}). The form is now sent and has its entrance-exam code.`).catch(() => null)
+    return 'Admission fee confirmed'
+  }
+  await schoolLeaderNotice(db, tenantId, `Paid online: ${payment.label}`, `${payment.payerName || 'A parent'} paid ${nairaText(payment.amountKobo)} for ${payment.label}${payment.studentName ? ` (${payment.studentName})` : ''}.`, 'school-pay').catch(() => null)
+  return 'Paid'
+}
+
+/** Flutterwave: is this payment real and complete? Then record what it was for (once). */
+async function settleSchoolPayment(c: any, txRef: string) {
+  const db = c.env.APP_DB as D1Database
+  const payment = await schoolPaymentById(db, txRef)
+  if (!payment) return { ignored: true, paid: false }
+  if (payment.status !== 'paid') {
+    const data = (await verifyFlutterwavePayment(c, txRef))?.data || {}
+    const { paid } = await markSchoolPaid(db, payment, data)
+    if (!paid) return { paid: false }
+  }
+  if (payment.applied) return { paid: true }
+  try {
+    const note = await applySchoolPayment(c, payment)
+    await markSchoolApplied(db, payment.id, note)
+    await addAudit(db, payment.tenantId, { action: 'schoolPaymentOnline', data: { paymentId: payment.id, purpose: payment.purpose, amount: payment.amountKobo / 100, studentId: payment.studentId, label: payment.label } }).catch(() => null)
+  } catch (error) {
+    // The money is in; recording it failed (a student moved, a term closed). The school sees it and tries again.
+    console.error('School payment could not be applied', payment.id, error)
+    await markSchoolNotApplied(db, payment.id, error instanceof Error ? error.message : 'Could not record it automatically.')
+  }
+  return { paid: true }
+}
+
+/** Who may pay for which children: a parent for their linked children, a student for themself. */
+async function payerFor(c: any) {
+  const ctx = await resolveFinanceActor(c)
+  if (!ctx.tenantId) throw new SchoolPayError('No school.', 400)
+  const role = normalizeRole(String(ctx.role || ''))
+  const ids = role === 'student' ? [ctx.actor.id] : ((await financeStudentsFor(c.env.APP_DB, ctx)) || [])
+  if (!['student', 'parent', 'student_parent'].includes(role) && !ids.length) throw new SchoolPayError('Paying the school is for parents and students.', 403)
+  const students = [] as Array<{ id: string, name: string }>
+  for (const id of ids.slice(0, 10)) students.push({ id, name: await financeStudentName(c.env.APP_DB, id) })
+  return { ...ctx, role, students }
+}
+
+const feeSettingsFor = (c: any) => ({ percent: Number(c.env.SCHOOL_PAY_FEE_PERCENT || 1.505), capNaira: Number(c.env.SCHOOL_PAY_FEE_CAP_NAIRA || 2150), ndoveraPercent: Number(c.env.NDOVERA_PAY_PERCENT ?? 0.5) })
+
+async function bankDetailsFor(db: D1Database, tenantId: string) {
+  const bank = await getFeesPaymentDetails(db, tenantId).catch(() => null) as Record<string, any> | null
+  return bank && bank.accountNumber ? { bankName: String(bank.bankName || ''), accountName: String(bank.accountName || ''), accountNumber: String(bank.accountNumber || '') } : null
+}
+
+/** Parent / student: what they can pay for, with each child's fees owed and wallet. */
+app.get('/api/school-pay/options', authenticate, async (c) => {
+  try {
+    const payer = await payerFor(c)
+    const db = c.env.APP_DB
+    const [{ account }, items, walletOn, period, bank] = await Promise.all([
+      schoolPayAccount(db, payer.tenantId), listSchoolPayItems(db, payer.tenantId), isModuleOn(db, payer.tenantId, 'wallet'), financePeriod(db, payer.tenantId), bankDetailsFor(db, payer.tenantId),
+    ])
+    const students = []
+    for (const student of payer.students) {
+      const feeAccount = await getStudentAccount(db, { tenantId: payer.tenantId, studentId: student.id, current: period }).catch(() => null) as Record<string, any> | null
+      students.push({ ...student, feesOwedKobo: Math.round(Number(feeAccount?.totals?.totalOutstanding || 0) * 100), wallet: walletOn ? await walletOf(db, payer.tenantId, student.id) : null })
+    }
+    const tenant = await getTenantById(db, payer.tenantId)
+    return c.json({ success: true, schoolName: String(tenant?.schoolName || 'School'), online: account.ready, fee: feeSettingsFor(c), items, walletOn, students, bank, payments: await payerSchoolPayments(db, payer.actor.id) })
+  } catch (error) { return payFailure(c, error, 'Could not load payments.') }
+})
+
+app.post('/api/school-pay/checkout', authenticate, async (c) => {
+  try {
+    const payer = await payerFor(c)
+    const db = c.env.APP_DB
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const purpose = String(body.purpose || '')
+    const student = payer.students.find(row => row.id === String(body.studentId || ''))
+    if (!student) throw new SchoolPayError('Choose your child.')
+    if (!(await schoolPayAccount(db, payer.tenantId)).subaccountId) throw new SchoolPayError('This school does not take online payments yet. Pay into its bank account instead.', 409)
+    let amountKobo = koboFromNaira(body.amount)
+    let label = ''
+    let targetId = ''
+    if (purpose === 'fees') label = 'School fees'
+    else if (purpose === 'wallet') {
+      if (!(await isModuleOn(db, payer.tenantId, 'wallet'))) throw new SchoolPayError('The school does not use wallets.', 409)
+      label = 'Wallet top-up'
+    } else if (purpose === 'item') {
+      const item = await schoolPayItemById(db, payer.tenantId, String(body.itemId || ''))
+      if (!item || !item.active) throw new SchoolPayError('That item is not on the school’s price list.', 404)
+      const quantity = Math.max(1, Math.min(20, Math.floor(Number(body.quantity) || 1)))
+      amountKobo = item.amountKobo * quantity
+      label = quantity > 1 ? `${item.name} × ${quantity}` : item.name
+      targetId = item.id
+    } else throw new SchoolPayError('Choose what you are paying for.')
+    if (!amountKobo) throw new SchoolPayError('Enter the amount in naira.')
+    const payment = await startSchoolPayment(db, { tenantId: payer.tenantId, purpose: purpose as any, amountKobo, studentId: student.id, studentName: student.name, targetId, label,
+      payer: { id: payer.actor.id, name: payer.actor.name, email: payer.email } }, c.env)
+    const role = payer.role === 'student' ? 'student' : 'parent'
+    const link = await schoolCheckoutLink(c, payer.tenantId, payment, { email: payer.email, name: payer.actor.name }, `${siteBase(c)}/roles/${role}/pay-school?payment_ref=${encodeURIComponent(payment.id)}`)
+    return c.json({ success: true, link, payment })
+  } catch (error) { return payFailure(c, error, 'Could not start the payment.') }
+})
+
+app.post('/api/school-pay/confirm', authenticate, async (c) => {
+  try {
+    const payer = await payerFor(c)
+    const txRef = String(((await c.req.json().catch(() => ({}))) as Record<string, any>).txRef || '')
+    const payment = await schoolPaymentById(c.env.APP_DB, txRef)
+    if (!payment || payment.payerId !== payer.actor.id) throw new SchoolPayError('Payment not found.', 404)
+    const result = await settleSchoolPayment(c, txRef)
+    return c.json({ success: true, paid: result.paid, payment: await schoolPaymentById(c.env.APP_DB, txRef) })
+  } catch (error) { return payFailure(c, error, 'We could not confirm the payment yet. If you were charged, it will be confirmed automatically.') }
+})
+
+// The school's side: its payment account, price list and the payments received.
+async function payStaff(c: any, roles = PAY_VIEWERS) {
+  const ctx = await resolveFinanceActor(c)
+  const role = normalizeRole(String(ctx.role || ''))
+  const effective = ctx.role === 'accountant' ? 'accountant' : role
+  if (!ctx.tenantId || !roles.includes(effective)) throw new SchoolPayError(roles === PAY_ACCOUNT_OWNERS ? 'Only the school’s Owner can do this.' : 'Only the Owner, Head of School or bursar can do this.', 403)
+  return { ...ctx, role: effective }
+}
+
+app.get('/api/school-pay/admin', authenticate, async (c) => {
+  try {
+    const staff = await payStaff(c)
+    const db = c.env.APP_DB
+    // The Owner's reminder only needs to know whether the account is set.
+    if (c.req.query('light') === '1') {
+      let { account } = await schoolPayAccount(db, staff.tenantId)
+      let pending = null as null | { bankName: string, last4: string, error: string }
+      if (!account.ready && PAY_ACCOUNT_OWNERS.includes(staff.role)) {
+        const kept = await pendingPayAccount(db, staff.tenantId)
+        const tenant = kept && !kept.error ? await getTenantById(db, staff.tenantId) : null
+        if (kept && !kept.error && String(tenant?.status || '') === 'active') {
+          try { account = (await createSchoolSubaccount(c, staff.tenantId, { ...kept, email: staff.email }, `${staff.actor.name} (at registration)`)).account }
+          catch (error) { await pendingPayAccountFailed(db, staff.tenantId, error instanceof Error ? error.message : 'Flutterwave could not set up that account.'); kept.error = error instanceof Error ? error.message : 'Flutterwave could not set up that account.' }
+        }
+        if (kept && !account.ready) pending = { bankName: flutterwaveBanks?.banks.find(bank => bank.code === kept.bankCode)?.name || '', last4: kept.accountNumber.slice(-4), error: kept.error }
+      }
+      return c.json({ success: true, account, pending, canChangeAccount: PAY_ACCOUNT_OWNERS.includes(staff.role) })
+    }
+    const [{ account }, items, payments] = await Promise.all([schoolPayAccount(db, staff.tenantId), listSchoolPayItems(db, staff.tenantId, true), schoolPaymentsFor(db, staff.tenantId, String(c.req.query('purpose') || ''))])
+    return c.json({ success: true, account, items, payments, fee: feeSettingsFor(c), canChangeAccount: PAY_ACCOUNT_OWNERS.includes(staff.role), canEditItems: PAY_ITEM_EDITORS.includes(staff.role) })
+  } catch (error) { return payFailure(c, error, 'Could not load online payments.') }
+})
+
+let flutterwaveBanks: { at: number, banks: Array<{ code: string, name: string }> } | null = null
+async function loadFlutterwaveBanks(c: any) {
+  if (!flutterwaveBanks || Date.now() - flutterwaveBanks.at > 86400_000) {
+    const { ok, data } = await flutterwaveCall(c, '/banks/NG')
+    if (!ok || !Array.isArray(data?.data)) throw new SchoolPayError('Could not load the list of banks. Try again shortly.', 502)
+    flutterwaveBanks = { at: Date.now(), banks: data.data.map((bank: any) => ({ code: String(bank.code), name: String(bank.name) })).sort((a: any, b: any) => a.name.localeCompare(b.name)) }
+  }
+  return flutterwaveBanks.banks
+}
+
+app.get('/api/school-pay/banks', authenticate, async (c) => {
+  try {
+    await payStaff(c, PAY_ACCOUNT_OWNERS)
+    return c.json({ success: true, banks: await loadFlutterwaveBanks(c) })
+  } catch (error) { return payFailure(c, error, 'Could not load the banks.') }
+})
+
+/** For the registration form: the banks only (kept a day in memory; nothing about any account). */
+app.get('/api/public/school-pay/banks', async (c) => {
+  try { return c.json({ success: true, banks: await loadFlutterwaveBanks(c) }) }
+  catch (error) { return payFailure(c, error, 'Could not load the banks.') }
+})
+
+function bankInput(body: Record<string, any>) {
+  const bankCode = String(body.bankCode || '').trim().slice(0, 10)
+  const accountNumber = String(body.accountNumber || '').replace(/\D/g, '')
+  if (!bankCode || accountNumber.length !== 10) throw new SchoolPayError('Choose the bank and type the 10-digit account number.')
+  return { bankCode, accountNumber }
+}
+
+/** The account's name as the bank holds it, so the Owner sees whose account it is before saving. */
+app.post('/api/school-pay/resolve', authenticate, async (c) => {
+  try {
+    await payStaff(c, PAY_ACCOUNT_OWNERS)
+    const { bankCode, accountNumber } = bankInput(await c.req.json().catch(() => ({})))
+    const { ok, data } = await flutterwaveCall(c, '/accounts/resolve', { account_number: accountNumber, account_bank: bankCode })
+    if (!ok || !data?.data?.account_name) throw new SchoolPayError('The bank could not find that account. Check the bank and number.', 400)
+    return c.json({ success: true, accountName: String(data.data.account_name) })
+  } catch (error) { return payFailure(c, error, 'Could not check the account.') }
+})
+
+/** Flutterwave checks the bank account and makes the school's subaccount (Ndovera takes no share). */
+async function createSchoolSubaccount(c: any, tenantId: string, input: { bankCode: string, accountNumber: string, phone?: string, email?: string }, by: string) {
+  const db = c.env.APP_DB
+  const tenant = await getTenantById(db, tenantId)
+  const { ok, data } = await flutterwaveCall(c, '/subaccounts', {
+    account_bank: input.bankCode, account_number: input.accountNumber, business_name: String(tenant?.schoolName || 'School').slice(0, 100),
+    business_email: schoolContactEmail(tenant) || input.email || 'payments@ndovera.com', business_mobile: String(input.phone || tenant?.phone || '').replace(/[^\d+]/g, '').slice(0, 20) || '08000000000',
+    country: 'NG', split_type: 'percentage', split_value: 0,
+  })
+  if (!ok || !data?.data?.subaccount_id) throw new SchoolPayError(String(data?.message || 'Flutterwave could not set up that account. Check the bank and number.'), 400)
+  const bankName = String(data.data.bank_name || flutterwaveBanks?.banks.find(bank => bank.code === input.bankCode)?.name || 'Bank')
+  const saved = await saveSchoolPayAccount(db, tenantId, { subaccountId: String(data.data.subaccount_id), bankName, accountName: String(data.data.full_name || data.data.account_name || ''), last4: input.accountNumber.slice(-4), source: 'created' }, by)
+  await clearPendingPayAccount(db, tenantId).catch(() => null)
+  await announcePayAccountChange(c, tenantId, saved, by)
+  return saved
+}
+
+/** Owner only, with their password. */
+app.post('/api/school-pay/account', authenticate, async (c) => {
+  try {
+    const staff = await payStaff(c, PAY_ACCOUNT_OWNERS)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const settings = staff.email ? await getSettings(c.env.APP_DB, staff.email).catch(() => null) : null
+    if (!body.password || !(await verifyPasswordCandidate(String(body.password), settings))) throw new SchoolPayError('That password is not right. Changing where the school is paid needs the Owner’s password.', 403)
+    const saved = await createSchoolSubaccount(c, staff.tenantId, { ...bankInput(body), phone: body.phone, email: staff.email }, staff.actor.name)
+    return c.json({ success: true, account: saved.account })
+  } catch (error) { return payFailure(c, error, 'Could not set up online payments.') }
+})
+
+/** Tell the school (by email, inbox and audit) whenever the account it is paid into changes. */
+async function announcePayAccountChange(c: any, tenantId: string, saved: { previous: PayAccount | null, account: PayAccount }, by: string) {
+  const db = c.env.APP_DB
+  const account = `${saved.account.bankName} ••••${saved.account.last4}${saved.account.accountName ? ` (${saved.account.accountName})` : ''}`
+  await addAudit(db, tenantId, { action: 'schoolPayAccountSet', data: { by, account, previous: saved.previous ? `${saved.previous.bankName} ••••${saved.previous.last4}` : '' } }).catch(() => null)
+  await schoolLeaderNotice(db, tenantId, 'Online payments: the school’s account was set', `${by} set the account parents’ online payments go to: ${account}.`, 'school-pay').catch(() => null)
+  const tenant = await getTenantById(db, tenantId)
+  const to = schoolContactEmail(tenant)
+  if (!to) return
+  await sendZohoEmail(c.env, { to: [to], subject: `${tenant?.schoolName || 'Your school'}: the account for online payments was ${saved.previous ? 'changed' : 'set'}`, html: ndoveraEmailHtml('Online payments account', [
+    `${by} ${saved.previous ? 'changed' : 'set'} the bank account that parents’ online payments to ${tenant?.schoolName || 'your school'} go to.`,
+    `Now: ${account}.${saved.previous ? ` Before: ${saved.previous.bankName} ••••${saved.previous.last4}.` : ''}`,
+    'If you did not expect this, sign in to Ndovera at once, change it back and tell Ndovera.',
+  ]) }).catch(error => console.error('Pay account email failed', error))
+}
+
+app.post('/api/school-pay/items', authenticate, async (c) => {
+  try {
+    const staff = await payStaff(c, PAY_ITEM_EDITORS)
+    const item = await saveSchoolPayItem(c.env.APP_DB, staff.tenantId, await c.req.json().catch(() => ({})))
+    return c.json({ success: true, item, items: await listSchoolPayItems(c.env.APP_DB, staff.tenantId, true) })
+  } catch (error) { return payFailure(c, error, 'Could not save the item.') }
+})
+
+/** A paid payment that could not be recorded by itself: try again (after fixing the cause). */
+app.post('/api/school-pay/payments/:id/retry', authenticate, async (c) => {
+  try {
+    const staff = await payStaff(c, PAY_ITEM_EDITORS)
+    const payment = await schoolPaymentById(c.env.APP_DB, c.req.param('id'))
+    if (!payment || payment.tenantId !== staff.tenantId) throw new SchoolPayError('Payment not found.', 404)
+    await settleSchoolPayment(c, payment.id)
+    return c.json({ success: true, payment: await schoolPaymentById(c.env.APP_DB, payment.id) })
+  } catch (error) { return payFailure(c, error, 'Could not record the payment.') }
+})
+
+// Ami: a subaccount made in the Flutterwave dashboard, pasted in for a school.
+app.get('/api/ami/school-pay', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ success: false, message: 'forbidden' }, 403)
+  const db = c.env.APP_DB as D1Database
+  const tenants = ((await db.prepare(`SELECT id, school_name FROM tenants WHERE COALESCE(status, '') NOT IN ('closed', 'deleted') ORDER BY school_name LIMIT 500`).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  const accounts = new Map(((await listSchoolPayAccounts(db)) || []).map(row => [row.tenantId, row.account]))
+  return c.json({ success: true, schools: tenants.map(row => ({ id: String(row.id), name: String(row.school_name || row.id), account: accounts.get(String(row.id)) || null })) })
+})
+
+app.put('/api/ami/school-pay/:tenantId', authenticate, async (c) => {
+  try {
+    if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ success: false, message: 'forbidden' }, 403)
+    const tenant = await getTenantById(c.env.APP_DB, c.req.param('tenantId'))
+    if (!tenant) throw new SchoolPayError('School not found.', 404)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const subaccountId = String(body.subaccountId || '').trim()
+    let details = { bankName: String(body.bankName || ''), accountName: String(body.accountName || ''), last4: String(body.last4 || '').replace(/\D/g, '').slice(-4) }
+    // Flutterwave knows the subaccount: its bank and name come from there when it answers.
+    if (c.env.FLUTTERWAVE_SECRET_KEY && /^RS_/.test(subaccountId)) {
+      const found = await flutterwaveCall(c, `/subaccounts?search=${encodeURIComponent(subaccountId)}`).catch(() => null)
+      const list = Array.isArray(found?.data?.data) ? found!.data.data as any[] : null
+      const match = list?.find(row => String(row.subaccount_id) === subaccountId)
+      if (found?.ok && list && !match) throw new SchoolPayError('Flutterwave has no subaccount with that ID on Ndovera’s account.', 404)
+      if (match) details = { bankName: String(match.bank_name || details.bankName), accountName: String(match.full_name || match.account_name || details.accountName), last4: String(match.account_number || '').slice(-4) || details.last4 }
+    }
+    const by = `Ndovera (${String(c.var.user.name || 'Ami')})`
+    const saved = await saveSchoolPayAccount(c.env.APP_DB, String(tenant.id), { subaccountId, ...details, source: 'pasted' }, by)
+    await announcePayAccountChange(c, String(tenant.id), saved, by)
+    return c.json({ success: true, account: saved.account })
+  } catch (error) { return payFailure(c, error, 'Could not save the account.') }
+})
+
+// Wallets: the parent's and student's side.
+async function walletChild(c: any, studentId: string) {
+  const payer = await payerFor(c)
+  if (!(await isModuleOn(c.env.APP_DB, payer.tenantId, 'wallet'))) throw new WalletError('The school does not use wallets.', 409)
+  const student = payer.students.find(row => row.id === studentId)
+  if (!student) throw new WalletError('Choose your child.', 403)
+  return { payer, student }
+}
+
+app.get('/api/wallet/mine', authenticate, async (c) => {
+  try {
+    const payer = await payerFor(c)
+    const db = c.env.APP_DB
+    const [{ account }, bank] = await Promise.all([schoolPayAccount(db, payer.tenantId), bankDetailsFor(db, payer.tenantId)])
+    const children = []
+    for (const student of payer.students) children.push({ ...student, wallet: await walletOf(db, payer.tenantId, student.id), history: await walletHistory(db, payer.tenantId, student.id) })
+    return c.json({ success: true, online: account.ready, fee: feeSettingsFor(c), canControl: payer.role !== 'student', canClaim: payer.role !== 'student', children, bank })
+  } catch (error) { return payFailure(c, error, 'Could not load the wallet.') }
+})
+
+app.post('/api/wallet/:studentId/claim', authenticate, async (c) => {
+  try {
+    const { payer, student } = await walletChild(c, c.req.param('studentId'))
+    if (payer.role === 'student') throw new WalletError('A parent tells the school about a transfer.', 403)
+    const claim = await walletClaimTopUp(c.env.APP_DB, payer.tenantId, student, await c.req.json().catch(() => ({})), payer.actor.name)
+    await schoolLeaderNotice(c.env.APP_DB, payer.tenantId, `Check a wallet top-up: ${student.name}`, `${claim.payerName} says they paid ${nairaText(claim.amountKobo)} on ${claim.paidOn}${claim.reference ? ` (ref ${claim.reference})` : ''}. Confirm it in Wallets.`, 'wallet').catch(() => null)
+    return c.json({ success: true, claim, history: await walletHistory(c.env.APP_DB, payer.tenantId, student.id) })
+  } catch (error) { return payFailure(c, error, 'Could not send it.') }
+})
+
+// The school's side: wallets, bank top-ups to check, cash top-ups, charges and refunds.
+async function walletStaff(c: any, roles = WALLET_COUNTER) {
+  const user = c.var.user || {}
+  const role = normalizeRole(getActiveRole(user))
+  const tenantId = String(user.tenantId || '')
+  const finance = role === 'admin' ? await resolveFinanceActor(c).catch(() => null) : null
+  const effective = finance?.role === 'accountant' ? 'accountant' : role
+  if (!tenantId || !roles.includes(effective)) throw new WalletError(roles === WALLET_MANAGERS ? 'Only the Owner, Head of School or bursar can do this.' : 'Only the bursary and the canteen use wallets here.', 403)
+  if (!(await isModuleOn(c.env.APP_DB, tenantId, 'wallet'))) throw new WalletError('The school has wallets turned off (Settings → Features).', 409)
+  return { tenantId, role: effective, manager: WALLET_MANAGERS.includes(effective), name: String(user.name || role) }
+}
+
+async function walletStudent(c: any, tenantId: string, studentId: string) {
+  const row = await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE id = ? AND tenantId = ?`).bind(studentId, tenantId).first() as Record<string, any> | null
+  if (!row || String(row.role || '').toLowerCase() !== 'student') throw new WalletError('Student not found.', 404)
+  return { id: String(row.id), name: String(row.name || '') }
+}
+
+app.get('/api/wallet/school', authenticate, async (c) => {
+  try {
+    const staff = await walletStaff(c)
+    const db = c.env.APP_DB
+    const [list, claims] = await Promise.all([schoolWalletsFor(db, staff.tenantId), staff.manager ? walletPendingClaims(db, staff.tenantId) : Promise.resolve([])])
+    return c.json({ success: true, manager: staff.manager, ...list, claims })
+  } catch (error) { return payFailure(c, error, 'Could not load wallets.') }
+})
+
+app.get('/api/wallet/students', authenticate, async (c) => {
+  try {
+    const staff = await walletStaff(c)
+    const q = String(c.req.query('q') || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (q.length < 2) return c.json({ success: true, students: [] })
+    const rows = ((await c.env.APP_DB.prepare(`SELECT id, name FROM users WHERE tenantId = ? AND lower(role) = 'student' AND name LIKE ? AND (status IS NULL OR lower(status) = 'active') ORDER BY name LIMIT 20`).bind(staff.tenantId, `%${q}%`).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+    return c.json({ success: true, students: rows.map(row => ({ id: String(row.id), name: String(row.name || '') })) })
+  } catch (error) { return payFailure(c, error, 'Could not search.') }
+})
+
+app.get('/api/wallet/student/:studentId', authenticate, async (c) => {
+  try {
+    const staff = await walletStaff(c)
+    const student = await walletStudent(c, staff.tenantId, c.req.param('studentId'))
+    return c.json({ success: true, student, wallet: await walletOf(c.env.APP_DB, staff.tenantId, student.id), history: await walletHistory(c.env.APP_DB, staff.tenantId, student.id) })
+  } catch (error) { return payFailure(c, error, 'Could not load the wallet.') }
+})
+
+app.post('/api/wallet/:studentId/topup', authenticate, async (c) => {
+  try {
+    const staff = await walletStaff(c, WALLET_MANAGERS)
+    const student = await walletStudent(c, staff.tenantId, c.req.param('studentId'))
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const amountKobo = walletKobo(body.amount)
+    if (!amountKobo) throw new WalletError('Enter the amount received.')
+    const method = ['cash', 'pos', 'transfer'].includes(String(body.method)) ? String(body.method) : 'cash'
+    const wallet = await walletCredit(c.env.APP_DB, staff.tenantId, student, { amountKobo, method, reference: body.reference, payerName: body.payerName, note: body.note, by: staff.name })
+    await addAudit(c.env.APP_DB, staff.tenantId, { action: 'walletTopUp', data: { by: staff.name, studentId: student.id, amount: amountKobo / 100, method } }).catch(() => null)
+    return c.json({ success: true, wallet, history: await walletHistory(c.env.APP_DB, staff.tenantId, student.id) })
+  } catch (error) { return payFailure(c, error, 'Could not add the money.') }
+})
+
+app.post('/api/wallet/:studentId/charge', authenticate, async (c) => {
+  try {
+    const staff = await walletStaff(c)
+    const student = await walletStudent(c, staff.tenantId, c.req.param('studentId'))
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const amountKobo = walletKobo(body.amount)
+    if (!amountKobo) throw new WalletError('Enter the amount to charge.')
+    const note = String(body.note || '').trim().slice(0, 200)
+    if (note.length < 2) throw new WalletError('Say what it is for.')
+    const { wallet } = await walletSpend(c.env.APP_DB, staff.tenantId, student, { amountKobo, note, by: staff.name })
+    return c.json({ success: true, wallet, history: await walletHistory(c.env.APP_DB, staff.tenantId, student.id) })
+  } catch (error) { return payFailure(c, error, 'Could not charge the wallet.') }
+})
+
+app.post('/api/wallet/:studentId/controls', authenticate, async (c) => {
+  try {
+    const studentId = c.req.param('studentId')
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const role = normalizeRole(getActiveRole(c.var.user || {}))
+    if (['parent', 'student_parent'].includes(role)) {
+      const { payer, student } = await walletChild(c, studentId)
+      return c.json({ success: true, wallet: await walletSetControls(c.env.APP_DB, payer.tenantId, student, body, `${payer.actor.name} (parent)`) })
+    }
+    const staff = await walletStaff(c, WALLET_MANAGERS)
+    const student = await walletStudent(c, staff.tenantId, studentId)
+    return c.json({ success: true, wallet: await walletSetControls(c.env.APP_DB, staff.tenantId, student, body, staff.name) })
+  } catch (error) { return payFailure(c, error, 'Could not save.') }
+})
+
+app.post('/api/wallet/claims/:id', authenticate, async (c) => {
+  try {
+    const staff = await walletStaff(c, WALLET_MANAGERS)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const result = await walletDecideClaim(c.env.APP_DB, staff.tenantId, c.req.param('id'), body.confirm === true, body.note, staff.name)
+    await addAudit(c.env.APP_DB, staff.tenantId, { action: body.confirm === true ? 'walletTopUpConfirmed' : 'walletTopUpNotFound', data: { by: staff.name, claimId: result.claim.id, amount: result.claim.amountKobo / 100 } }).catch(() => null)
+    return c.json({ success: true, ...result, claims: await walletPendingClaims(c.env.APP_DB, staff.tenantId) })
+  } catch (error) { return payFailure(c, error, 'Could not record the decision.') }
+})
+
+app.post('/api/wallet/entries/:id/refund', authenticate, async (c) => {
+  try {
+    const staff = await walletStaff(c, WALLET_MANAGERS)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const wallet = await walletRefundSpend(c.env.APP_DB, staff.tenantId, c.req.param('id'), body.reason, staff.name)
+    await addAudit(c.env.APP_DB, staff.tenantId, { action: 'walletRefund', data: { by: staff.name, entryId: c.req.param('id'), studentId: wallet.studentId } }).catch(() => null)
+    return c.json({ success: true, wallet, history: await walletHistory(c.env.APP_DB, staff.tenantId, wallet.studentId) })
+  } catch (error) { return payFailure(c, error, 'Could not refund.') }
+})
+
 // ─── Parent–teacher meetings (meetings.ts) ───────────────────────────────────
 // Parents book their children's teachers; teachers offer times, answer and record the outcome;
 // the Owner and Head of School see the whole school. Notices go to the in-app inbox.
@@ -12784,7 +13810,17 @@ app.post('/api/canteen/sales', authenticate, async (c) => {
       if (!person) throw new CanteenError('Choose a student or member of staff of this school.')
       buyer = { id: String(person.id), name: String(person.name || ''), role: String(person.role || '').toLowerCase() }
     }
-    const sale = await recordSale(db, actor.tenantId, { lines: Array.isArray(body.lines) ? body.lines : [], method: String(body.method || ''), buyer }, actor.actorName)
+    const method = String(body.method || '')
+    if (method === 'wallet' && !(await isModuleOn(db, actor.tenantId, 'wallet'))) throw new CanteenError('The school has wallets turned off (Settings → Features).', 409)
+    const sale = await recordSale(db, actor.tenantId, {
+      lines: Array.isArray(body.lines) ? body.lines : [], method, buyer,
+      // A wallet sale takes the money first; a wallet the child cannot pay from stops the sale.
+      charge: async (totalKobo, saleId) => {
+        try { return (await walletSpend(db, actor.tenantId, { id: buyer!.id, name: buyer!.name }, { amountKobo: totalKobo, note: 'Canteen', refId: saleId, by: actor.actorName })).entryId }
+        catch (error) { if (error instanceof WalletError) throw new CanteenError(error.message, error.status); throw error }
+      },
+      refund: entryId => walletRefundSpend(db, actor.tenantId, entryId, 'Canteen sale not completed', actor.actorName),
+    }, actor.actorName)
     return c.json({ success: true, sale }, 201)
   } catch (error) { return canteenFailure(c, error, 'Could not record the sale.') }
 })
@@ -12795,6 +13831,10 @@ app.post('/api/canteen/sales/:id/void', authenticate, async (c) => {
     requireCanteenManager(actor)
     const body = await c.req.json().catch(() => ({})) as Record<string, any>
     const sale = await voidSale(c.env.APP_DB, actor.tenantId, c.req.param('id'), body.reason)
+    if (sale.method === 'wallet') {
+      const entryId = await walletSpendForRef(c.env.APP_DB, actor.tenantId, sale.id)
+      if (entryId) await walletRefundSpend(c.env.APP_DB, actor.tenantId, entryId, `Canteen sale undone: ${sale.voidReason}`, actor.actorName)
+    }
     await addAudit(c.env.APP_DB, actor.tenantId, { action: 'canteenSaleUndone', data: { saleId: sale.id, total: sale.totalKobo / 100, reason: sale.voidReason, by: actor.actorName } }).catch(() => null)
     return c.json({ success: true, sale })
   } catch (error) { return canteenFailure(c, error, 'Could not undo the sale.') }
@@ -23428,7 +24468,7 @@ app.get('/api/school/admissions', authenticate, async (c) => {
 
     await ensureAdmissionApplicationsTable(c.env.APP_DB)
     const rows = await c.env.APP_DB.prepare(
-      'SELECT * FROM admission_applications WHERE tenant_id = ? ORDER BY created_at DESC'
+      'SELECT * FROM admission_applications WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 300'
     ).bind(tenantId).all()
 
     const effectiveChannel = ['transport', 'hostel', 'clinic'].includes(role) ? role : requestedChannel
@@ -25520,14 +26560,17 @@ app.post('/api/school/families/save', authenticate, async (c) => {
   const body = await c.req.json().catch(() => ({})) as Record<string, any>
   const rows = (Array.isArray(body.rows) ? body.rows : []).slice(0, 100) as Record<string, any>[]
   if (!rows.length) return c.json({ error: 'Nothing to save.' }, 400)
-  const db = c.env.APP_DB
+  const results = await saveFamilyRows(c.env.APP_DB, String(tenantId), rows, String(c.var.user?.id || ''), String(c.var.user?.name || ''))
+  return c.json({ success: true, saved: results.filter(item => item.ok).length, failed: results.filter(item => !item.ok).length, results })
+})
+
+/** Family Table rows (and admissions enrolment): a student, new or existing, and up to two parents. */
+async function saveFamilyRows(db: D1Database, tenantId: string, rows: Record<string, any>[], actorId: string, actorName: string) {
   await ensureUsersTable(db)
   await ensureParentStudentLinksTable(db)
   await ensureClassesTable(db)
   await ensureLoginPhonesTable(db)
   const activeSession = await getActiveSession(db, tenantId).catch(() => null)
-  const actorId = String(c.var.user?.id || '')
-  const actorName = String(c.var.user?.name || '')
 
   const results: Array<{ key: string, ok: boolean, error?: string, studentId?: string, created?: string[] }> = []
   for (const row of rows) {
@@ -25546,7 +26589,8 @@ app.post('/api/school/families/save', authenticate, async (c) => {
         if (!classId) throw new FamilyRowError(`Choose a class for ${name}.`)
         const klass = await db.prepare(`SELECT id, name, arm FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first() as Record<string, any> | null
         if (!klass) throw new FamilyRowError('That class was not found in this school.')
-        const account = await createFamilyAccount(db, { tenantId, name, email: placeholderEmail('student'), role: 'student', klass })
+        const ownEmail = String(row.student?.email || '').trim().toLowerCase()
+        const account = await createFamilyAccount(db, { tenantId, name, email: looksLikeEmail(ownEmail) ? ownEmail : placeholderEmail('student'), role: 'student', klass })
         studentId = account.id
         created.push(name)
         if (activeSession) {
@@ -25636,8 +26680,8 @@ app.post('/api/school/families/save', authenticate, async (c) => {
   }
   // Parents who now have a child again come back on if Ndovera had turned them off.
   await syncParentAccounts(db, tenantId).catch(() => null)
-  return c.json({ success: true, saved: results.filter(item => item.ok).length, failed: results.filter(item => !item.ok).length, results })
-})
+  return results
+}
 
 // Turn off parents marked on the linking screen. A parent with no child at the school just
 // goes; one who still has a child linked is turned off only with a reason, which is kept on
@@ -43393,6 +44437,7 @@ async function settleByTxRef(c: any, txRef: string): Promise<Record<string, any>
   if (txRef.startsWith('prac_')) return { granted: (await settlePracticePayment(c, txRef)).granted }
   if (txRef.startsWith('nbill_')) return { paid: (await settleInvoicePayment(c, txRef)).paid }
   if (txRef.startsWith('comm_')) return { credited: (await verifyCommPurchase(c, c.env, txRef)).credited }
+  if (txRef.startsWith('spay_')) return await settleSchoolPayment(c, txRef)
   return { ignored: true }
 }
 

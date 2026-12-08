@@ -68,6 +68,17 @@ import HostelPage from '../../features/hostel/HostelPage';
 import { BelowBand } from '../../features/results-engine/components/ResultSettingsPanel';
 import ParentEmailPrompt from '../../features/family/ParentEmailPrompt';
 import BirthdayPrompt from '../../features/family/BirthdayPrompt';
+import SchoolClassResults from '../../features/results-engine/components/SchoolClassResults';
+import { getResultOverview } from '../../features/school/services/schoolApi';
+import PaySchoolPage from '../../features/schoolpay/PaySchoolPage';
+import SchoolPayAdminPage from '../../features/schoolpay/SchoolPayAdminPage';
+import WalletPage from '../../features/schoolpay/WalletPage';
+import AdmissionOfficePage from '../../features/schoolpay/AdmissionOfficePage';
+import { AdmissionFormPage, AdmissionTrackPage } from '../../features/schoolpay/AdmissionPublicPages';
+import AmiSchoolPayments from '../../features/schoolpay/AmiSchoolPayments';
+import PayAccountReminder from '../../features/schoolpay/PayAccountReminder';
+import EntranceExamPage from '../../features/schoolpay/EntranceExamPage';
+import * as payMock from '../../features/schoolpay/schoolPayApi';
 import * as hostelMock from '../../features/hostel/hostelApi';
 import * as procurementMock from '../../features/procurement/procurementApi';
 import SchoolFeaturesPanel from '../../features/school/components/SchoolFeaturesPanel';
@@ -110,12 +121,13 @@ import { getBranding, getMyBankDetails, getMyPayslip, getPayroll, getPayrollHist
 // Any new page in the command centre should be added to the list below.
 
 let mockPath = '/roles/ami';
+let mockRouteParams = {};
 jest.mock('react-router-dom', () => ({
   Link: ({ to, children, className }) => <a href={to} className={className}>{children}</a>,
   NavLink: ({ to, children, className }) => <a href={to} className={typeof className === 'function' ? className({ isActive: to === mockPath }) : className}>{children}</a>,
   useLocation: () => ({ pathname: mockPath, search: '' }),
   useNavigate: () => jest.fn(),
-  useParams: () => ({}),
+  useParams: () => mockRouteParams,
   Navigate: () => null,
 }), { virtual: true });
 jest.mock('../../features/classroom/studentTasks', () => ({
@@ -140,7 +152,8 @@ jest.mock('../../features/submissions/StaffSubmissionPanel', () => () => null);
 jest.mock('../../features/tenants/components/SchoolAccessPanel', () => () => <div>School access</div>);
 jest.mock('../components/AppDialog', () => ({ askConfirm: jest.fn(() => Promise.resolve(true)), askText: jest.fn(() => Promise.resolve('')) }));
 jest.mock('../../features/tenants/services/tenantApi', () => new Proxy({}, { get: (target, key) => { if (!target[key]) target[key] = jest.fn(() => Promise.resolve({})); return target[key]; } }));
-jest.mock('../../features/school/services/schoolApi', () => ({ ...jest.requireActual('../../features/school/services/schoolApi'), getChildNameChange: jest.fn(), changeChildName: jest.fn(), getParentInvite: jest.fn(), getStudentEmailDomain: jest.fn(), getTermFinanceReport: jest.fn(), runFinanceAI: jest.fn(), getClasses: jest.fn(), getPeople: jest.fn(), getLinkOverview: jest.fn(), getFamilies: jest.fn(), getPayroll: jest.fn(), getPayrollHistory: jest.fn(), getPayrollSettings: jest.fn(), getBranding: jest.fn(), getWebsiteSections: jest.fn(), getPayrollNote: jest.fn(), getMyPayslip: jest.fn(), getMyBankDetails: jest.fn(), listLinkCompetitions: jest.fn(), getLinkCompetitionEntries: jest.fn(), getSchoolSetup: jest.fn(), getTermsCalendar: jest.fn(), getGrowthCentre: jest.fn(), getGrowthConversation: jest.fn() }));
+jest.mock('../../features/school/services/schoolApi', () => ({ ...jest.requireActual('../../features/school/services/schoolApi'), getChildNameChange: jest.fn(), changeChildName: jest.fn(), getParentInvite: jest.fn(), getStudentEmailDomain: jest.fn(), getTermFinanceReport: jest.fn(), runFinanceAI: jest.fn(), getClasses: jest.fn(), getPeople: jest.fn(), getLinkOverview: jest.fn(), getFamilies: jest.fn(), getPayroll: jest.fn(), getPayrollHistory: jest.fn(), getPayrollSettings: jest.fn(), getBranding: jest.fn(), getWebsiteSections: jest.fn(), getPayrollNote: jest.fn(), getMyPayslip: jest.fn(), getMyBankDetails: jest.fn(), listLinkCompetitions: jest.fn(), getLinkCompetitionEntries: jest.fn(), getSchoolSetup: jest.fn(), getTermsCalendar: jest.fn(), getGrowthCentre: jest.fn(), getGrowthConversation: jest.fn(), getResultOverview: jest.fn() }));
+jest.mock('../../features/schoolpay/schoolPayApi', () => ({ __esModule: true, ...jest.requireActual('../../features/schoolpay/schoolPayApi'), getPayOptions: jest.fn(), getPayAdmin: jest.fn(), getMyWallets: jest.fn(), getSchoolWallets: jest.fn(), getAdmissionDesk: jest.fn(), getAdmissionForm: jest.fn(), getMyApplication: jest.fn(), getAmiSchoolPay: jest.fn(), openEntranceExam: jest.fn(), getOfferQuote: jest.fn() }));
 jest.mock('../../features/finance/simple/simpleFeesApi', () => ({ ...jest.requireActual('../../features/finance/simple/simpleFeesApi'), getFeesOverview: jest.fn(), getFeeReports: jest.fn(), getNewStudentFees: jest.fn(), getExcursions: jest.fn(), getFeeGroups: jest.fn(), listFeeRedos: jest.fn() }));
 
 const month = new Date().toISOString().slice(0, 7);
@@ -1118,4 +1131,120 @@ test('The grading “Below X%” band is readable, set and not set', () => {
   expect(screen.getAllByText('Below 40%')).toHaveLength(2);
   expect(screen.getByText(/Not set: scores under 40%/)).toBeInTheDocument();
   expectReadable(page.container, 'Grading below band');
+});
+
+test('Class score sheets are readable in every colour: no scores, entering, submitted, approved', async () => {
+  getClasses.mockResolvedValue({ success: true, classes: [{ id: 'a', name: 'Creche' }, { id: 'b', name: 'Grade 1' }, { id: 'c', name: 'Grade 2' }, { id: 'd', name: 'Grade 3' }] });
+  getResultOverview.mockResolvedValue({ success: true, batches: [
+    { classId: 'b', status: 'draft', sessionName: '2026/2027', termName: 'First Term' },
+    { classId: 'c', status: 'submitted', sessionName: '2026/2027', termName: 'First Term' },
+    { classId: 'd', status: 'submitted', approvedAt: '2026-12-08', sessionName: '2026/2027', termName: 'First Term' },
+  ] });
+  const page = render(<SchoolClassResults analyticsMode="hos" roleTitle="Head of School Dashboard" />);
+  await screen.findByText('Approved — waiting to be published');
+  expectReadable(page.container, 'Class score sheets');
+});
+
+const onRoute = (path, route, element) => {
+  const names = route.split('/'); const parts = path.split('/');
+  mockRouteParams = Object.fromEntries(names.map((name, i) => [name, parts[i]]).filter(([name]) => name.startsWith(':')).map(([name, value]) => [name.slice(1), value]));
+  return render(element);
+};
+
+test('Paying the school, wallets and the admission office are readable', async () => {
+  const fee = { percent: 1.505, capNaira: 2150 };
+  payMock.getPayOptions.mockResolvedValue({ success: true, online: true, fee, walletOn: true, bank: null, items: [{ id: 'i', name: 'Uniform', amountKobo: 1200000, active: true }],
+    students: [{ id: 'ada', name: 'Ada Obi', feesOwedKobo: 1500000, wallet: { balanceKobo: 25000 } }],
+    payments: [{ id: 'p', label: 'School fees', studentName: 'Ada Obi', amountKobo: 500000, applied: true, createdAt: '2026-12-08', paidAt: '2026-12-08' }, { id: 'q', label: 'Uniform', studentName: 'Ada Obi', amountKobo: 1200000, applied: false, createdAt: '2026-12-08' }] });
+  let page = onRoute('/roles/parent/pay-school', '/roles/:role/pay-school', <PaySchoolPage />);
+  await screen.findByText(/Fees owed/);
+  fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: '5000' } });
+  expectReadable(page.container, 'Pay the school');
+  page.unmount();
+
+  payMock.getPayAdmin.mockResolvedValue({ success: true, fee, canChangeAccount: true, canEditItems: true, account: { ready: true, bankName: 'Zenith', last4: '6789', accountName: 'GENESIS', setBy: 'Owner', setAt: '2026-12-08' },
+    items: [{ id: 'i', name: 'Uniform', amountKobo: 1200000, active: true }, { id: 'j', name: 'Old tie', amountKobo: 50000, active: false }],
+    payments: [{ id: 'p', purpose: 'fees', label: 'School fees', studentName: 'Ada', payerName: 'Mrs Obi', amountKobo: 500000, status: 'paid', applied: false, note: 'Student moved', createdAt: '2026-12-08' }, { id: 'q', purpose: 'item', label: 'Uniform', amountKobo: 1, status: 'failed', applied: false, createdAt: '2026-12-08' }] });
+  page = onRoute('/roles/owner/school-pay', '/roles/:role/school-pay', <SchoolPayAdminPage />);
+  await screen.findByText('Not recorded yet');
+  expectReadable(page.container, 'Online payments (school)');
+  page.unmount();
+
+  const wallet = { balanceKobo: 250000, dailyLimitKobo: 100000, leftTodayKobo: 40000, frozen: true };
+  const history = [{ id: 'e1', kind: 'topup', amountKobo: 300000, status: 'done', method: 'bank', createdAt: '2026-12-08' }, { id: 'e2', kind: 'spend', amountKobo: -60000, status: 'done', note: 'Lunch', createdAt: '2026-12-08' },
+    { id: 'e3', kind: 'topup', amountKobo: 1000, status: 'pending', createdAt: '2026-12-08' }, { id: 'e4', kind: 'topup', amountKobo: 1000, status: 'rejected', createdAt: '2026-12-08' }, { id: 'e5', kind: 'spend', amountKobo: -100, status: 'refunded', createdAt: '2026-12-08' }];
+  payMock.getMyWallets.mockResolvedValue({ success: true, online: true, canControl: true, canClaim: true, bank: { bankName: 'Zenith', accountName: 'G', accountNumber: '1' }, children: [{ id: 'ada', name: 'Ada Obi', wallet, history }] });
+  page = onRoute('/roles/parent/wallet', '/roles/:role/wallet', <WalletPage />);
+  await screen.findByText('Frozen');
+  expectReadable(page.container, 'Wallet (parent)');
+  page.unmount();
+  payMock.getSchoolWallets.mockResolvedValue({ success: true, manager: true, heldKobo: 250000, wallets: [{ studentId: 'ada', studentName: 'Ada Obi', balanceKobo: 250000, frozen: true }, { studentId: 'b', studentName: 'Bola', balanceKobo: 0 }],
+    claims: [{ id: 'c1', studentId: 'ada', amountKobo: 300000, payerName: 'Mrs Obi', paidOn: '2026-12-08', reference: 'T1' }] });
+  page = onRoute('/roles/accountant/wallet', '/roles/:role/wallet', <WalletPage />);
+  await screen.findByText(/Transfers to check/);
+  expectReadable(page.container, 'Wallets (bursary)');
+  page.unmount();
+
+  const app = { id: 'a1', status: 'approved', studentName: 'Chika Obi', desiredClass: 'JSS 1', parentName: 'Mrs Obi', parentEmail: 'm@o.t', parentPhone: '', createdAt: '2026-12-08', feeNaira: 5000, paymentStatus: 'claimed',
+    student: { dateOfBirth: '2014-05-02' }, academic: {}, parent: {}, medical: { allergies: 'Nuts' }, transport: { required: true, area: 'Lekki' }, hostel: { required: true }, payment: { method: 'bank', payerName: 'N', amount: 5000, paidOn: '2026-12-08' }, reviewNotes: 'Good',
+    examCode: 'ABCD2345', exam: { score: 40, max: 100, source: 'typed', enteredBy: 'HOS' }, documents: [{ id: 'd1', label: 'Birth certificate' }] };
+  payMock.getAdmissionDesk.mockResolvedValue({ success: true, canManage: true, canScore: true, examLink: 'https://ndovera.com/entrance-exam', link: 'https://ndovera.com/apply/abc', classes: [{ id: 'k', label: 'JSS 1' }],
+    applications: [app, { ...app, id: 'a2', status: 'pending', paymentStatus: 'paid' }, { ...app, id: 'a3', status: 'rejected', paymentStatus: 'rejected' },
+      { ...app, id: 'a4', studentName: 'Emeka Obi', status: 'enrolled', paymentStatus: 'paid', offer: { classId: 'k', className: 'JSS 1', amountNaira: 60000, offeredAt: '2026-12-08', offeredBy: 'HOS' }, acceptance: { status: 'paid', method: 'bank', payerName: 'N', amount: 60000, paidOn: '2026-12-08', recordedOnFees: false, feeNote: 'No fees set' } }],
+    settings: { open: true, feeNaira: 5000, payBank: true, payOnline: true, onlineReady: true, onlineAccount: 'Zenith ••••6789', intro: '', bank: { bankName: 'Z', accountName: 'G', accountNumber: '1' }, formCode: 'abc',
+      examMode: 'online', examOpen: true, exam: { maxScore: 100, passMark: 50, durationMinutes: 30, instructions: '', questions: [{ id: 'q1', text: '2+2', options: ['3', '4'], answer: 1 }] }, requiredDocs: ['Birth certificate'] } });
+  page = onRoute('/roles/hos/admission-office', '/roles/:role/admission-office', <AdmissionOfficePage />);
+  await screen.findByText('https://ndovera.com/apply/abc');
+  payMock.getOfferQuote.mockResolvedValue({ success: true, termId: 't1', termName: 'First Term', termFeeNaira: 150000, percent: 40, amountNaira: 60000, items: [{ name: 'Tuition', amount: 150000, required: true }] });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Chika Obi' })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Offer a place' })[0]);
+  await screen.findByText(/Total fees/);
+  fireEvent.click(screen.getByRole('button', { name: 'Emeka Obi' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Fee, exam and settings' }));
+  expectReadable(page.container, 'Admission office');
+  page.unmount();
+
+  payMock.getAdmissionForm.mockResolvedValue({ success: true, school: { name: 'Genesis School', logoUrl: '' }, open: true, intro: 'Welcome', feeNaira: 5000, payBank: true, payOnline: true, classes: ['JSS 1'] });
+  page = onRoute('/apply/abc', '/apply/:code', <AdmissionFormPage />);
+  await screen.findByText('Genesis School');
+  expectReadable(page.container, 'Admission form');
+  page.unmount();
+  payMock.getMyApplication.mockResolvedValue({ success: true, application: { id: 'a1', schoolName: 'Genesis School', studentName: 'Chika', desiredClass: 'JSS 1', status: 'pending', createdAt: '2026-12-08', feeNaira: 5000, paymentStatus: 'rejected', payment: { rejectNote: 'Not found' }, payBank: true, payOnline: true, bank: { bankName: 'Z', accountName: 'G', accountNumber: '1' },
+    submitted: false, examMode: 'online', requiredDocs: ['Birth certificate', 'Photo'], documents: [{ id: 'd1', label: 'Photo', uploadedAt: '2026-12-08' }] } });
+  page = onRoute('/admission/tok', '/admission/:token', <AdmissionTrackPage />);
+  await screen.findByText(/Pay the admission fee/);
+  expectReadable(page.container, 'Admission (parent page)');
+  page.unmount();
+  payMock.getMyApplication.mockResolvedValue({ success: true, application: { id: 'a1', schoolName: 'Genesis School', studentName: 'Chika', desiredClass: 'JSS 1', status: 'enrolled', createdAt: '2026-12-08', feeNaira: 5000, paymentStatus: 'paid', payment: { method: 'online', amount: 5000 }, payBank: true, payOnline: true, bank: null,
+    submitted: true, examMode: 'manual', examTaken: true, requiredDocs: [], documents: [] } });
+  page = onRoute('/admission/tok', '/admission/:token', <AdmissionTrackPage />);
+  await screen.findByText(/The school has opened/);
+  expectReadable(page.container, 'Admission (parent page, admitted)');
+  page.unmount();
+  payMock.getMyApplication.mockResolvedValue({ success: true, application: { id: 'a1', schoolName: 'Genesis School', studentName: 'Chika', desiredClass: 'JSS 1', status: 'offered', createdAt: '2026-12-08', feeNaira: 0, paymentStatus: 'none', payment: {}, payBank: true, payOnline: true, bank: { bankName: 'Z', accountName: 'G', accountNumber: '1' },
+    submitted: true, examMode: 'off', requiredDocs: [], documents: [], offer: { className: 'JSS 1', amountNaira: 60000, message: 'Welcome', respondBy: '2026-12-20', offeredAt: '2026-12-08', termName: 'First Term', termFeeNaira: 150000, feeLines: [{ name: 'Tuition', amount: 150000 }] }, acceptance: { status: 'rejected', rejectNote: 'Not found' } } });
+  page = onRoute('/admission/tok', '/admission/:token', <AdmissionTrackPage />);
+  await screen.findByText('Offer of admission');
+  expectReadable(page.container, 'Admission (parent page, offer)');
+  page.unmount();
+  payMock.openEntranceExam.mockResolvedValue({ success: true, schoolName: 'Genesis School', studentName: 'Chika', desiredClass: 'JSS 1', instructions: 'Answer all', durationMinutes: 30, endsAt: new Date(Date.now() + 1_800_000).toISOString(), questions: [{ id: 'q1', text: '2 + 2', options: ['3', '4'] }] });
+  page = render(<EntranceExamPage />);
+  expectReadable(page.container, 'Entrance exam (code)');
+  fireEvent.change(screen.getByLabelText(/Exam code/), { target: { value: 'ABCD2345' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Start the exam' }));
+  await screen.findByText('2 + 2');
+  expectReadable(page.container, 'Entrance exam (questions)');
+  page.unmount();
+
+  payMock.getAmiSchoolPay.mockResolvedValue({ success: true, schools: [{ id: 's1', name: 'Genesis', account: { ready: true, bankName: 'Zenith', last4: '6789', source: 'pasted' } }, { id: 's2', name: 'Other', account: null }] });
+  page = render(<AmiSchoolPayments />);
+  await screen.findByText('Genesis');
+  fireEvent.click(screen.getByRole('button', { name: 'Paste a subaccount' }));
+  expectReadable(page.container, 'Ami school payments');
+  page.unmount();
+
+  payMock.getPayAdmin.mockResolvedValue({ success: true, canChangeAccount: true, account: { ready: false }, pending: { bankName: 'Zenith', last4: '6789', error: 'Invalid account' } });
+  page = render(<PayAccountReminder />);
+  await screen.findByText(/Online payments are not set up/);
+  expectReadable(page.container, 'Pay account reminder');
 });

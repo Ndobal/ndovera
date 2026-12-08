@@ -30,7 +30,7 @@ export const getAccounts = () => request('/api/canteen/accounts');
 export const recordPayment = (studentId, body) => request(`/api/canteen/accounts/${id(studentId)}/payments`, { method: 'POST', body });
 export const setAllowance = (studentId, weeklyLimit) => request(`/api/canteen/allowance/${id(studentId)}`, { method: 'PUT', body: { weeklyLimit } });
 
-export const METHOD_LABELS = { cash: 'Cash', transfer: 'Transfer', pos: 'Card (POS)', allowance: 'Allowance' };
+export const METHOD_LABELS = { cash: 'Cash', transfer: 'Transfer', pos: 'Card (POS)', allowance: 'Allowance', wallet: 'Wallet' };
 export const naira = kobo => `₦${(Number(kobo || 0) / 100).toLocaleString('en-NG', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 /** The school's local date (Lagos). */
 export const lagosToday = () => new Date(Date.now() + 3600_000).toISOString().slice(0, 10);

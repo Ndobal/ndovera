@@ -125,6 +125,9 @@ export async function ensureFinanceTables(db: D1Database) {
     `CREATE INDEX IF NOT EXISTS idx_fee_allocations_obligation ON fee_obligation_allocations(tenant_id, obligation_id)`,
     `CREATE INDEX IF NOT EXISTS idx_finance_audit ON finance_audit(tenant_id, student_id, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_finance_claims ON finance_claims(tenant_id, status, created_at)`,
+    // A family's receipts and adjustments are read by student on every fees page.
+    `CREATE INDEX IF NOT EXISTS idx_finance_receipts_student ON finance_receipts(tenant_id, student_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_fee_adjustments_student ON fee_adjustments(tenant_id, student_id, created_at)`,
   ]) {
     try { await db.prepare(statement).run() } catch {}
   }
@@ -487,8 +490,8 @@ export async function getStudentAccount(db: D1Database, options: { tenantId: str
   const previousOutstanding = live.filter(charge => !isCurrent(charge) && charge.balance > 0)
   const [payments, adjustments, receipts] = await Promise.all([
     db.prepare(`SELECT * FROM fee_payments WHERE tenant_id = ? AND student_id = ? ORDER BY recorded_at DESC LIMIT 200`).bind(options.tenantId, options.studentId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT * FROM fee_adjustments WHERE tenant_id = ? AND student_id = ? ORDER BY created_at DESC`).bind(options.tenantId, options.studentId).all(),
-    db.prepare(`SELECT id, receipt_no, payment_id, status, created_at, snapshot_json FROM finance_receipts WHERE tenant_id = ? AND student_id = ? ORDER BY created_at DESC`).bind(options.tenantId, options.studentId).all(),
+    db.prepare(`SELECT * FROM fee_adjustments WHERE tenant_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 200`).bind(options.tenantId, options.studentId).all(),
+    db.prepare(`SELECT id, receipt_no, payment_id, status, created_at, snapshot_json FROM finance_receipts WHERE tenant_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 200`).bind(options.tenantId, options.studentId).all(),
   ])
   const paymentRows = (payments.results || []) as Record<string, any>[]
   const inTerm = (when: string) => Boolean(options.current.termStart) && when.slice(0, 10) >= String(options.current.termStart) && (!options.current.termEnd || when.slice(0, 10) <= String(options.current.termEnd))

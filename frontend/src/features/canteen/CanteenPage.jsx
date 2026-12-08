@@ -123,13 +123,13 @@ function SellTab({ data, act }) {
         ) : <p className={MUTED}>Add products and stock first (Products &amp; stock).</p>}
         <div className="grid gap-3 sm:grid-cols-3">
           <label className={LABEL}>Paid by<select className={FIELD} value={method} onChange={event => setMethod(event.target.value)}>{Object.entries(METHOD_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-          <label className={`${LABEL} sm:col-span-2`}>Buyer {method === 'allowance' ? '(the student)' : '(optional)'}
+          <label className={`${LABEL} sm:col-span-2`}>Buyer {['allowance', 'wallet'].includes(method) ? '(the student)' : '(optional)'}
             {buyer ? <span className="mt-1 flex items-center gap-2 text-sm"><b>{buyer.name}</b> ({buyer.role}) <button type="button" className={DANGER} onClick={() => setBuyer(null)}>Change</button></span>
               : <input className={FIELD} value={q} onChange={event => setQ(event.target.value)} placeholder="Type a name" />}
           </label>
         </div>
         {!buyer && found.length ? <ul className="flex flex-wrap gap-2">{found.map(person => <li key={person.id}><button type="button" className={SECONDARY} onClick={() => { setBuyer(person); setQ(''); }}>{person.name} ({person.role})</button></li>)}</ul> : null}
-        <button type="button" className={PRIMARY} disabled={!lines.length || (method === 'allowance' && !buyer)} onClick={sell}>Record sale · {naira(total)}</button>
+        <button type="button" className={PRIMARY} disabled={!lines.length || (['allowance', 'wallet'].includes(method) && !buyer)} onClick={sell}>Record sale · {naira(total)}</button>
       </section>
       <section className={CARD} aria-label="Today's sales">
         <h2 className={HEADING}>Today&apos;s sales</h2>

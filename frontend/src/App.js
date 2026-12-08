@@ -116,6 +116,15 @@ const DocumentsPage = lazyPage(() => import('./features/documents/DocumentsPage'
 const HelpdeskPage = lazyPage(() => import('./features/helpdesk/HelpdeskPage'));
 const ProcurementPage = lazyPage(() => import('./features/procurement/ProcurementPage'));
 const HostelPage = lazyPage(() => import('./features/hostel/HostelPage'));
+const PaySchoolPage = lazyPage(() => import('./features/schoolpay/PaySchoolPage'));
+const SchoolPayAdminPage = lazyPage(() => import('./features/schoolpay/SchoolPayAdminPage'));
+const WalletPage = lazyPage(() => import('./features/schoolpay/WalletPage'));
+const AdmissionOfficePage = lazyPage(() => import('./features/schoolpay/AdmissionOfficePage'));
+const AdmissionFormPage = lazyPage(() => import('./features/schoolpay/AdmissionPublicPages').then(module => ({ default: module.AdmissionFormPage })));
+const AdmissionTrackPage = lazyPage(() => import('./features/schoolpay/AdmissionPublicPages').then(module => ({ default: module.AdmissionTrackPage })));
+const EntranceExamPage = lazyPage(() => import('./features/schoolpay/EntranceExamPage'));
+const AmiSchoolPayments = lazyPage(() => import('./features/schoolpay/AmiSchoolPayments'));
+const PayAccountReminder = lazyPage(() => import('./features/schoolpay/PayAccountReminder'));
 const ParentEmailPrompt = lazyPage(() => import('./features/family/ParentEmailPrompt'));
 const SchoolEventsPage = lazyPage(() => import('./features/events/SchoolEventsPage'));
 const CanteenPage = lazyPage(() => import('./features/canteen/CanteenPage'));
@@ -126,7 +135,7 @@ const PublicChampionshipsPage = lazyPage(() => import('./features/championships/
 const PublicChampionshipDetailPage = lazyPage(() => import('./features/championships/pages/PublicChampionshipDetailPage'));
 const ChampionshipCentre = lazyPage(() => import('./features/championships/ChampionshipCentre'));
 
-const PUBLIC_ROUTE_PATHS = new Set([
+const PUBLIC_ROUTE_PATHS = new Set(['/entrance-exam', 
   '/',
   '/about',
   '/features',
@@ -166,7 +175,7 @@ function normalizePublicPath(pathname) {
 }
 
 // Public sections that have their own child pages, so an exact-path Set is not enough.
-const PUBLIC_ROUTE_PREFIXES = ['/championships/', '/invoice/', '/invite/', '/pay/', '/bank-pay/', '/c/'];
+const PUBLIC_ROUTE_PREFIXES = ['/championships/', '/invoice/', '/invite/', '/pay/', '/bank-pay/', '/c/', '/apply/', '/admission/'];
 
 function isPublicRoutePath(pathname) {
   const normalized = normalizePublicPath(pathname);
@@ -322,6 +331,10 @@ function AnimatedRoutes({ auth, onLogin }) {
         <Route path="/invite/:token" element={<ParentInvitePage />} />
         <Route path="/pay/:token" element={<PassPayPage />} />
         <Route path="/bank-pay/:id" element={<BankPayPage />} />
+        {/* The admission form behind a school's link, and the parent's own application page (no sign-in). */}
+        <Route path="/apply/:code" element={<AdmissionFormPage />} />
+        <Route path="/admission/:token" element={<AdmissionTrackPage />} />
+        <Route path="/entrance-exam" element={<EntranceExamPage />} />
         <Route path="/roles/:role/own-website" element={<RequireAuth auth={auth}><RouteTransition><PortalLinkPage /></RouteTransition></RequireAuth>} />
         <Route path="/championships/:slug" element={<PublicChampionshipDetailPage />} />
         <Route path="/roles/chiefsecurityofficer/*" element={<RoleGuard auth={auth} expectedRole="chiefsecurityofficer"><RouteTransition><PremisesSecurityDashboard role="chiefsecurityofficer" /></RouteTransition></RoleGuard>} />
@@ -353,6 +366,11 @@ function AnimatedRoutes({ auth, onLogin }) {
         {/* Purchasing: staff ask to buy; the Owner/HoS approve; the store orders, receives and pays. */}
         <Route path="/roles/:role/procurement" element={<RequireAuth auth={auth}><RouteTransition><ProcurementPage /></RouteTransition></RequireAuth>} />
         <Route path="/roles/:role/hostel" element={<RequireAuth auth={auth}><RouteTransition><HostelPage /></RouteTransition></RequireAuth>} />
+        {/* Paying the school online (parents, students), the school's side, wallets and the admission office: the server decides who sees what. */}
+        <Route path="/roles/:role/pay-school" element={<RequireAuth auth={auth}><RouteTransition><PaySchoolPage /></RouteTransition></RequireAuth>} />
+        <Route path="/roles/:role/school-pay" element={<RequireAuth auth={auth}><RouteTransition><SchoolPayAdminPage /></RouteTransition></RequireAuth>} />
+        <Route path="/roles/:role/wallet" element={<RequireAuth auth={auth}><RouteTransition><WalletPage /></RouteTransition></RequireAuth>} />
+        <Route path="/roles/:role/admission-office" element={<RequireAuth auth={auth}><RouteTransition><AdmissionOfficePage /></RouteTransition></RequireAuth>} />
         {/* Help & Complaints: tickets for everyone; the server decides who handles what. */}
         <Route path="/roles/:role/helpdesk" element={<RequireAuth auth={auth}><RouteTransition><HelpdeskPage /></RouteTransition></RequireAuth>} />
         {/* Official documents with a public check link: Owner/HoS/ICT issue, holders and parents see theirs. */}
@@ -480,6 +498,7 @@ function AnimatedRoutes({ auth, onLogin }) {
         <Route path="/roles/sportsmaster/*" element={<RoleGuard auth={auth} expectedRole="sportsmaster"><RouteTransition><OperationalRoleDashboard roleKey="sportsmaster" /></RouteTransition></RoleGuard>} />
         <Route path="/roles/ami/home-showcase" element={<RoleGuard auth={auth} expectedRole="ami"><RouteTransition><AmiPage crumbs={['Reviews & Home Schools']}><AmiHomeShowcase /></AmiPage></RouteTransition></RoleGuard>} />
         <Route path="/roles/ami/pass-codes" element={<RoleGuard auth={auth} expectedRole="ami"><RouteTransition><AmiPage crumbs={['Pass Codes']}><AmiPassCodes /></AmiPage></RouteTransition></RoleGuard>} />
+        <Route path="/roles/ami/school-payments" element={<RoleGuard auth={auth} expectedRole="ami"><RouteTransition><AmiPage crumbs={['School Payments']}><AmiSchoolPayments /></AmiPage></RouteTransition></RoleGuard>} />
         <Route path="/roles/ami/country-prices" element={<RoleGuard auth={auth} expectedRole="ami"><RouteTransition><AmiPage crumbs={['Country Prices']}><AmiCountryPrices /></AmiPage></RouteTransition></RoleGuard>} />
         <Route path="/roles/ami/exam-requests" element={<RoleGuard auth={auth} expectedRole="ami"><RouteTransition><AmiPage crumbs={['Exam Requests']}><AmiExamRequests /></AmiPage></RouteTransition></RoleGuard>} />
         <Route path="/roles/:role/exam-requests" element={<RequireAuth auth={auth}><RouteTransition><ExamRequestPage /></RouteTransition></RequireAuth>} />
@@ -572,6 +591,10 @@ function AppWorkspace({ auth, onLogin, onLogout }) {
           <div className="px-4 pt-4 sm:px-6 lg:px-8">
             <ChampionshipPromoCard />
           </div>
+        ) : null}
+        {/* The Owner is reminded until parents can pay the school online (and the registration account is made here). */}
+        {inDashboardMode && !mobileClassroomMode && String(auth?.user?.activeRole || auth?.user?.role || '').toLowerCase() === 'owner' ? (
+          <Suspense fallback={null}><PayAccountReminder /></Suspense>
         ) : null}
         {/* A parent with no real email is asked for one each sign-in (never blocking). */}
         {inDashboardMode && !mobileClassroomMode && String(auth?.user?.activeRole || auth?.user?.role || '').toLowerCase() === 'parent' ? (

@@ -87,6 +87,7 @@ function AccountPanel({ account, claims, onChanged, openReceiptNo = '' }) {
       {panel === 'pay' && (
         <section className={`${CARD} space-y-2 text-[#191970] dark:text-slate-200`}>
           <h4 className="font-black text-[#800000] dark:text-white">How to pay</h4>
+          <p className="text-sm">Pay online with a card, transfer or USSD: <a href="/roles/parent/pay-school" className="font-bold text-[#191970] underline dark:text-indigo-200">Pay the School</a> (the payment charge is shown before you pay, and your receipt follows by itself). Or pay into the school’s account:</p>
           {!payment ? <p role="status">Loading…</p> : payment.accountNumber ? (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               <dt className="font-semibold">Bank</dt><dd>{payment.bankName}</dd>

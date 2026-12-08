@@ -2,14 +2,14 @@
 //
 // Products with a price; stock comes in batches (supplier, unit cost, expiry date) and leaves by
 // sale, earliest expiry first, or by write-off. A sale is recorded at the counter with the
-// server's prices: cash, transfer, card (POS) or a child's allowance. An allowance is a weekly
+// server's prices: cash, transfer, card (POS), a child's allowance or their wallet (wallet.ts). An allowance is a weekly
 // spending limit a parent sets: purchases on it are owed to the school by the parent and are
 // settled by payments the school records. It is not a wallet; nothing is held or withdrawn.
 // Reports (the day, profit and loss, expiring and low stock) are sums of the recorded rows.
 
 /** The tuck shop manager and the chef (role 'cafeteria') run the canteen; the Owner and HoS can too. */
 export const CANTEEN_MANAGERS = ['owner', 'hos', 'tuckshopmanager', 'cafeteria']
-export const PAYMENT_METHODS = ['cash', 'transfer', 'pos', 'allowance'] as const
+export const PAYMENT_METHODS = ['cash', 'transfer', 'pos', 'allowance', 'wallet'] as const
 const MAX_LINES = 12
 const LIST_LIMIT = 200
 
@@ -280,7 +280,11 @@ export async function allowanceAccounts(db: D1Database, tenantId: string) {
  * Record a sale at the server's prices. `buyer` is a student or member of staff (optional for
  * cash, transfer and POS; required for an allowance, which must be a student with room this week).
  */
-export async function recordSale(db: D1Database, tenantId: string, input: { lines: Array<{ productId: string, qty: unknown }>, method: string, buyer?: { id: string, name: string, role: string } | null }, by: string, at = new Date()) {
+export async function recordSale(db: D1Database, tenantId: string, input: {
+  lines: Array<{ productId: string, qty: unknown }>, method: string, buyer?: { id: string, name: string, role: string } | null,
+  /** For 'wallet': take the total from the child's wallet (wallet.ts); returns the wallet entry. */
+  charge?: (totalKobo: number, saleId: string) => Promise<string>, refund?: (entryId: string) => Promise<unknown>,
+}, by: string, at = new Date()) {
   await ensureCanteenTables(db)
   const method = (PAYMENT_METHODS as readonly string[]).includes(input.method) ? input.method : ''
   if (!method) throw new CanteenError('Choose how it was paid.')
@@ -305,6 +309,13 @@ export async function recordSale(db: D1Database, tenantId: string, input: { line
     if (!allowance.weeklyLimitKobo) throw new CanteenError(`${input.buyer.name} has no canteen allowance. Their parent sets one.`, 409)
     if (total > allowance.leftThisWeekKobo) throw new CanteenError(`${input.buyer.name} has ₦${(allowance.leftThisWeekKobo / 100).toLocaleString('en-NG')} left this week.`, 409)
   }
+  const id = newId('csl')
+  let walletEntry = ''
+  if (method === 'wallet') {
+    if (!input.buyer || input.buyer.role !== 'student') throw new CanteenError('Wallet purchases are for a student. Choose the student.')
+    if (!input.charge) throw new CanteenError('Wallets are not available at this school.', 409)
+    walletEntry = await input.charge(total, id)
+  }
   // Take the stock (atomically per product), then the batches, earliest expiry first.
   const stamp = now()
   const lines: Line[] = []
@@ -319,6 +330,7 @@ export async function recordSale(db: D1Database, tenantId: string, input: { line
         // eslint-disable-next-line no-await-in-loop
         await db.prepare(`UPDATE canteen_products SET stock = stock + ? WHERE id = ?`).bind(doneQty, doneId).run()
       }
+      if (walletEntry) await input.refund?.(walletEntry)
       throw new CanteenError(`${product.name} has just run out. Check the stock and try again.`, 409)
     }
     taken.push([productId, qty])
@@ -328,7 +340,6 @@ export async function recordSale(db: D1Database, tenantId: string, input: { line
     lines.push({ productId, name: product.name, qty, priceKobo: product.priceKobo, costKobo: cost, takes: takes.map(take => ({ batchId: take.batchId, qty: take.qty })) })
   }
   const batchUpdates = lines.flatMap(line => line.takes.map(take => db.prepare(`UPDATE canteen_batches SET remaining = remaining - ? WHERE id = ? AND remaining >= ?`).bind(take.qty, take.batchId, take.qty)))
-  const id = newId('csl')
   await db.batch([
     ...batchUpdates,
     db.prepare(`INSERT INTO canteen_sales (id, tenant_id, sold_on, sold_at, buyer_id, buyer_name, buyer_role, method, total_kobo, cost_kobo, lines, sold_by, voided) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
@@ -410,4 +421,4 @@ export async function canteenReport(db: D1Database, tenantId: string, from: stri
   }
 }
 
-export const METHOD_LABELS: Record<string, string> = { cash: 'Cash', transfer: 'Transfer', pos: 'Card (POS)', allowance: 'Allowance' }
+export const METHOD_LABELS: Record<string, string> = { cash: 'Cash', transfer: 'Transfer', pos: 'Card (POS)', allowance: 'Allowance', wallet: 'Wallet' }
