@@ -327,6 +327,9 @@ export function normalizeTeacherSheetResponse(data = {}) {
     hosApprovedBy: String(data?.batch?.approvedBy || ''),
     submitted: batchStatus === 'submitted',
     submittedAt: data?.batch?.submittedAt || '',
+    // The class approved by the HoS or Owner (handed in, waiting to be published).
+    classApprovedAt: batchStatus === 'submitted' ? (data?.batch?.approvedAt || '') : '',
+    classApprovedBy: batchStatus === 'submitted' ? String(data?.batch?.approvedBy || '') : '',
     scheduledHandInAt: data?.batch?.scheduledHandInAt || '',
     scheduledHandInName: String(data?.batch?.scheduledHandInName || ''),
     handInNote: String(data?.batch?.handInNote || ''),

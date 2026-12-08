@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { reviewCa, scheduleClassHandIn, submitSubjectToClassTeacher, submitTeacherResults } from '../service/resultEngineService';
+import { approveClassResults } from '../../school/services/schoolApi';
 import { RESULT_BODY, RESULT_BUTTON, RESULT_HEADING, RESULT_INNER_SURFACE, RESULT_INPUT, RESULT_LABEL, RESULT_SECONDARY_BUTTON, RESULT_SURFACE } from './resultSheetTheme';
 import { askConfirm, askText } from '../../../shared/components/AppDialog';
 
@@ -39,6 +40,12 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
   const isPractice = sheet.mode === 'practice';
   const lateStudents = (sheet.students || []).filter(student => student.late && student.rows.some(row => !row.missing));
   const canForce = Boolean(permissions.canApproveCa);
+  // The HoS or Owner approve rather than hand in: their press hands the class in and approves it.
+  const approver = Boolean(permissions.canApproveClass);
+  const approveClass = async (approve = true) => {
+    await approveClassResults({ classId: sheet.classId || sheet.batch?.classId, sessionName: sheet.batch?.sessionName || sheet.period?.sessionName, termName: sheet.batch?.termName || sheet.period?.termName, approve });
+    return { ...sheet, classApprovedAt: approve ? new Date().toISOString() : '', classApprovedBy: approve ? 'you' : '' };
+  };
 
   async function run(key, action, success) {
     setBusy(key); setError(''); setMessage('');
@@ -51,6 +58,10 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
 
   async function handIn(force = false) {
     if (force && !await askConfirm(`${missingCount} score${missingCount === 1 ? ' is' : 's are'} still missing. Hand the class in anyway?`)) return;
+    if (approver) {
+      run('handin', async () => { const next = await submitTeacherResults(sheet, { force }); return { ...(await approveClass(true)), ...next, classApprovedAt: new Date().toISOString(), classApprovedBy: 'you' }; }, 'Class results approved. Publish them from Results when you are ready.');
+      return;
+    }
     run('handin', () => submitTeacherResults(sheet, { force }), isPractice ? 'Practice sheet handed in.' : 'Class results handed in for HoS approval.');
   }
 
@@ -120,7 +131,18 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
             <p className={`text-sm font-semibold ${RESULT_HEADING}`}>Published{sheet.publishedAt ? ` on ${fmt(sheet.publishedAt)}` : ''}.</p>
           ) : sheet.submitted ? (
             <>
-              <p className={`text-sm font-semibold ${RESULT_HEADING}`}>Handed in{sheet.submittedAt ? ` on ${fmt(sheet.submittedAt)}` : ''} — awaiting the HoS.</p>
+              {sheet.classApprovedAt ? (
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-200">Approved{sheet.classApprovedBy ? ` by ${sheet.classApprovedBy}` : ''}{sheet.classApprovedAt ? ` on ${fmt(sheet.classApprovedAt)}` : ''} — waiting to be published.</p>
+              ) : (
+                <p className={`text-sm font-semibold ${RESULT_HEADING}`}>Handed in{sheet.submittedAt ? ` on ${fmt(sheet.submittedAt)}` : ''} — awaiting the HoS.</p>
+              )}
+              {approver && (
+                <div className="flex flex-wrap gap-2">
+                  {sheet.classApprovedAt
+                    ? <button type="button" disabled={Boolean(busy)} className={RESULT_SECONDARY_BUTTON} onClick={() => run('approve', () => approveClass(false), 'Approval withdrawn.')}>Withdraw approval</button>
+                    : <button type="button" disabled={Boolean(busy)} className={RESULT_BUTTON} onClick={() => run('approve', () => approveClass(true), 'Class results approved. Publish them from Results when you are ready.')}>{busy === 'approve' ? 'Approving…' : 'Approve'}</button>}
+                </div>
+              )}
               {lateStudents.length > 0 && (
                 <div className="space-y-2">
                   <p className={`text-sm ${RESULT_BODY}`}>Scored since the hand-in: {lateStudents.map(student => student.name).join(', ')}.</p>
@@ -142,10 +164,10 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
               )}
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" disabled={Boolean(busy) || saving || missingCount > 0} className={RESULT_BUTTON} onClick={() => handIn(false)}>
-                  {busy === 'handin' ? 'Handing in…' : 'Hand in'}
+                  {busy === 'handin' ? (approver ? 'Approving…' : 'Handing in…') : (approver && !isPractice ? 'Approve' : 'Hand in')}
                 </button>
                 {onSaveDraft && <button type="button" disabled={Boolean(busy) || saving} className={RESULT_SECONDARY_BUTTON} onClick={onSaveDraft}>{saving ? 'Saving…' : 'Save as draft'}</button>}
-                {canForce && missingCount > 0 && <button type="button" disabled={Boolean(busy) || saving} className={RESULT_SECONDARY_BUTTON} onClick={() => handIn(true)}>Hand in anyway</button>}
+                {canForce && missingCount > 0 && <button type="button" disabled={Boolean(busy) || saving} className={RESULT_SECONDARY_BUTTON} onClick={() => handIn(true)}>{approver && !isPractice ? 'Approve anyway' : 'Hand in anyway'}</button>}
               </div>
               {!isPractice && (
                 <div className="flex flex-wrap items-end gap-2 border-t border-[#7cc4e8]/30 pt-3">

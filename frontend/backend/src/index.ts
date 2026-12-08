@@ -30785,6 +30785,8 @@ app.get('/api/results/sheet', authenticate, async (c) => {
       canPublish: RESULT_APPROVER_ROLES.includes(access.normalizedRole) || (practice && canSubmit),
       canPreview: true,
       canManageExamPeriod: RESULT_APPROVER_ROLES.includes(access.normalizedRole),
+      // The HoS or Owner approve the class itself (handing it in for them is part of approving).
+      canApproveClass: !practice && RESULT_APPROVER_ROLES.includes(access.normalizedRole),
       overrideRank: access.overrideRank,
       // C.A. hand-in: section heads approve for their section; the HoS/Owner give final approval.
       canReviewCa: sectionHead || RESULT_APPROVER_ROLES.includes(access.normalizedRole),
