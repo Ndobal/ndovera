@@ -65,6 +65,9 @@ import DocumentsPage from '../../features/documents/DocumentsPage';
 import HelpdeskPage from '../../features/helpdesk/HelpdeskPage';
 import ProcurementPage from '../../features/procurement/ProcurementPage';
 import HostelPage from '../../features/hostel/HostelPage';
+import { BelowBand } from '../../features/results-engine/components/ResultSettingsPanel';
+import ParentEmailPrompt from '../../features/family/ParentEmailPrompt';
+import BirthdayPrompt from '../../features/family/BirthdayPrompt';
 import * as hostelMock from '../../features/hostel/hostelApi';
 import * as procurementMock from '../../features/procurement/procurementApi';
 import SchoolFeaturesPanel from '../../features/school/components/SchoolFeaturesPanel';
@@ -1102,4 +1105,17 @@ test('Hostel is readable: beds, roll, exeats, and the parent view', async () => 
   const parent = render(<HostelPage />);
   await screen.findByText(/Queens House, Room 1/);
   expectReadable(parent.container, 'Hostel (parent)');
+});
+
+test('Family prompts are readable: parent email and date of birth', () => {
+  const page = render(<><ParentEmailPrompt user={{ role: 'parent', email: 'p@ndovera.local' }} /><BirthdayPrompt students={[{ id: 's', name: 'Ada Obi', needsBirthday: true }]} activeStudentId="s" /></>);
+  expectReadable(page.container, 'Family prompts');
+});
+
+test('The grading “Below X%” band is readable, set and not set', () => {
+  const rows = [{ minScore: 70, grade: 'A', remark: 'Excellent' }, { minScore: 40, grade: 'E', remark: 'Pass' }];
+  const page = render(<><BelowBand rows={rows} onChange={() => {}} /><BelowBand rows={[...rows, { minScore: 0, grade: 'F', remark: 'Fail' }]} onChange={() => {}} /></>);
+  expect(screen.getAllByText('Below 40%')).toHaveLength(2);
+  expect(screen.getByText(/Not set: scores under 40%/)).toBeInTheDocument();
+  expectReadable(page.container, 'Grading below band');
 });

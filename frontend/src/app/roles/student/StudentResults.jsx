@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import StudentSectionShell from './StudentSectionShell';
 import { getStudentResult } from '../../../features/results-engine';
 import ResultRecordViewer from '../../../features/results-engine/components/ResultRecordViewer';
+import BirthdayPrompt from '../../../features/family/BirthdayPrompt';
 
 export default function StudentResults() {
   const [result, setResult] = useState({ publications: [], documents: [], students: [], activeRecord: null, feeStatus: '', lockedByFees: false });
@@ -39,6 +40,7 @@ export default function StudentResults() {
         {error && <section className="glass-surface rounded-3xl p-6 text-sm text-rose-100 border border-rose-300/30 bg-rose-500/20">{error}</section>}
         {loading && <section className="glass-surface rounded-3xl p-6 text-slate-200">Loading your published results...</section>}
 
+        {!loading && <BirthdayPrompt self students={result.students} activeStudentId={result.activeStudentId} />}
         {!loading && (
           <ResultRecordViewer
             students={result.students}

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { getParentResult } from '../service/resultEngineService';
 import { getFeesLedger, getFeesPaymentDetails, getSession } from '../../school/services/schoolApi';
 import ResultRecordViewer from './ResultRecordViewer';
+import BirthdayPrompt from '../../family/BirthdayPrompt';
 import { readActiveParentChildId, writeActiveParentChildId } from '../../../app/roles/parent/parentChildSelection';
 
 const RESULTS_FEES_POPUP_KEY = 'resultsFeesPopupDismissedPeriod';
@@ -145,6 +146,7 @@ export default function ParentResultView() {
       {error && <section className="glass-surface rounded-3xl p-6 text-sm text-rose-100 border border-rose-300/30 bg-rose-500/20">{error}</section>}
       {loading && <section className="glass-surface rounded-3xl p-6 text-slate-200">Loading result records...</section>}
 
+      {!loading && <BirthdayPrompt students={result.students} activeStudentId={activeChildId || result.activeStudentId} />}
       {!loading && (
         <ResultRecordViewer
           students={result.students}

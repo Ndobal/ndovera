@@ -31994,6 +31994,65 @@ app.get('/api/results/overview', authenticate, async (c) => {
   })
 })
 
+/** A parent (or the student) gives a child's date of birth when the school has none. It never
+ *  overwrites one already recorded: only the school changes that. */
+app.post('/api/results/birthday', authenticate, async (c) => {
+  const db = c.env.APP_DB
+  const currentUser = c.var.user || {}
+  const role = getActiveRole(currentUser)
+  if (!['parent', 'student'].includes(role)) return c.json({ success: false, message: 'Only a parent or the student gives this here.' }, 403)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const date = String(body.dateOfBirth || '').trim().slice(0, 10)
+  const year = Number(date.slice(0, 4))
+  const thisYear = new Date().getUTCFullYear()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`)) || year < thisYear - 40 || date >= new Date().toISOString().slice(0, 10)) {
+    return c.json({ success: false, message: 'Enter the child’s real date of birth.' }, 400)
+  }
+  const tenantId = String(currentUser.tenantId || '')
+  const studentId = role === 'student' ? String(currentUser.id || '') : String(body.studentId || '').slice(0, 200)
+  const student = await db.prepare(`SELECT id, email, role, tenantId FROM users WHERE id = ?`).bind(studentId).first().catch(() => null) as Record<string, any> | null
+  if (!student || String(student.tenantId || '') !== tenantId || normalizeRole(String(student.role || '')) !== 'student') return c.json({ success: false, message: 'Student not found.' }, 404)
+  if (role === 'parent') {
+    await ensureParentStudentLinksTable(db)
+    const resolved = await resolveSettingsIdentity(db, String(currentUser.id || '')).catch(() => null)
+    const ids = [...new Set([String(currentUser.id || ''), String(resolved?.settingsKey || ''), String(resolved?.userRow?.email || '')].filter(Boolean))]
+    const link = await db.prepare(`SELECT 1 AS ok FROM parent_student_links WHERE tenant_id = ? AND student_id IN (?, ?) AND parent_id IN (${ids.map(() => '?').join(', ')}) LIMIT 1`)
+      .bind(tenantId, String(student.id), String(student.email || ''), ...ids).first().catch(() => null)
+    if (!link) return c.json({ success: false, message: 'Choose one of your children.' }, 403)
+  }
+  const identity = await resolveSettingsIdentity(db, String(student.email || student.id))
+  const settings = (identity.settings || {}) as Record<string, any>
+  const profile = settings.profile && typeof settings.profile === 'object' ? settings.profile as Record<string, any> : null
+  if (/^\d{4}-\d{2}-\d{2}/.test(String(profile?.dateOfBirth || settings.dateOfBirth || ''))) return c.json({ success: true, unchanged: true, message: 'The school already has this date of birth.' })
+  await upsertSettings(db, String(identity.settingsKey || student.email), { ...settings, dateOfBirth: date, ...(profile ? { profile: { ...profile, dateOfBirth: date } } : {}) })
+  await addAudit(db, tenantId, { action: 'studentBirthdayGiven', data: { by: String(currentUser.id || ''), role, studentId: String(student.id), dateOfBirth: date } })
+  return c.json({ success: true })
+})
+
+/** A parent signed up without an email (a placeholder address) gives their own. Phone sign-in
+ *  keeps working; this is not one of the school's paid contact changes. */
+app.post('/api/account/email', authenticate, async (c) => {
+  const db = c.env.APP_DB
+  const currentUser = c.var.user || {}
+  if (getActiveRole(currentUser) !== 'parent') return c.json({ success: false, message: 'Only parents add their email here.' }, 403)
+  try {
+    const person = await db.prepare(`SELECT id, email, tenantId FROM users WHERE id = ?`).bind(String(currentUser.id || '')).first() as Record<string, any> | null
+    if (!person) return c.json({ success: false, message: 'Account not found.' }, 404)
+    const old = String(person.email || '')
+    if (!isPlaceholderEmail(old)) return c.json({ success: true, email: old, unchanged: true })
+    const next = String((await c.req.json().catch(() => ({})) as Record<string, any>).email || '').trim().toLowerCase().slice(0, 180)
+    if (!looksLikeEmail(next) || isPlaceholderEmail(next)) return c.json({ success: false, message: 'Enter a valid email address.' }, 400)
+    const holder = await db.prepare(`SELECT id FROM users WHERE lower(email) = ?`).bind(next).first() as Record<string, any> | null
+    if (holder) return c.json({ success: false, message: 'Another account already uses that address. Ask the school if it is yours.' }, 409)
+    await ensureParentStudentLinksTable(db)
+    await ensureLoginPhonesTable(db)
+    await moveAccountToEmail(db, String(person.id), old, next)
+    await moveRecordsToEmail(db, old, next)
+    await addAudit(db, String(person.tenantId || ''), { action: 'parentGaveEmail', data: { userId: person.id, from: old, to: next } })
+    return c.json({ success: true, email: next })
+  } catch (error) { return familyFailure(c, error, 'Could not save the email.') }
+})
+
 app.get('/api/results/records', authenticate, async (c) => {
   const currentUser = c.var.user || {}
   const userIdentifier = currentUser.id || currentUser.email || currentUser.sub || ''
@@ -32015,6 +32074,8 @@ app.get('/api/results/records', authenticate, async (c) => {
       displayId: String(student?.displayId || ''),
       classId: String(student?.classId || ''),
       className: String(student?.className || ''),
+      // No date of birth on record: the family is asked for it (ages then work themselves out).
+      needsBirthday: !/^\d{4}-\d{2}-\d{2}/.test(String(student?.dateOfBirth || '')),
     }))
   } else if (normalizedRole === 'parent') {
     await ensureParentStudentLinksTable(c.env.APP_DB)
@@ -32035,6 +32096,8 @@ app.get('/api/results/records', authenticate, async (c) => {
         displayId: String(student?.displayId || ''),
         classId: String(student?.classId || ''),
         className: String(student?.className || ''),
+        // No date of birth on record: the family is asked for it (ages then work themselves out).
+        needsBirthday: !/^\d{4}-\d{2}-\d{2}/.test(String(student?.dateOfBirth || '')),
       }))
     }
   } else if (queryStudentId && RESULT_SETTINGS_EDITOR_ROLES.concat(RESULT_APPROVER_ROLES).includes(normalizedRole)) {

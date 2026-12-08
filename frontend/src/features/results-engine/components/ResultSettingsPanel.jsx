@@ -62,6 +62,35 @@ function parseDomains(text = '') {
 // A sample student for the template preview: the school's own grading, behaviour areas and
 // branding, on the real report card that students and parents see.
 const SAMPLE_SUBJECTS = [['English Language', 28, 52], ['Mathematics', 34, 55], ['Basic Science', 25, 41], ['Civic Education', 31, 47], ['Computer Studies', 22, 36], ['Agricultural Science', 19, 33]];
+/** The catch-all band: any score under the lowest "from" score gets this grade (a band from 0). */
+export function BelowBand({ rows, onChange, disabled }) {
+  const graded = rows.filter(row => String(row.grade || '').trim());
+  const lowest = graded.filter(row => Number(row.minScore) > 0).map(row => Number(row.minScore)).sort((a, b) => a - b)[0];
+  const index = rows.findIndex(row => String(row.grade || '').trim() && !(Number(row.minScore) > 0));
+  const band = index >= 0 ? rows[index] : { minScore: 0, grade: '', remark: '' };
+  if (!lowest) return null;
+  const set = (key, value) => {
+    const next = { ...band, minScore: 0, [key]: value };
+    if (index >= 0) onChange(rows.map((row, i) => (i === index ? next : row)));
+    else onChange([...rows.filter(row => String(row.grade || '').trim() || String(row.remark || '').trim()), next]);
+  };
+  return (
+    <div className="rounded-2xl border border-[#c9a96e]/40 bg-white p-3 text-slate-900 dark:border-white/10 dark:bg-slate-900 dark:text-slate-100" aria-label="Below the lowest grade">
+      <p className="text-sm font-black">Below {lowest}%</p>
+      <p className="text-xs text-slate-700 dark:text-slate-300">Any score under {lowest}% gets this grade, so no score is left without one.</p>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <label className="text-xs font-bold text-slate-700 dark:text-slate-200">Grade
+          <input className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-white/15 dark:bg-slate-950 dark:text-white" value={band.grade || ''} placeholder="F9" disabled={disabled} onChange={event => set('grade', event.target.value)} />
+        </label>
+        <label className="text-xs font-bold text-slate-700 dark:text-slate-200">Remark
+          <input className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-white/15 dark:bg-slate-950 dark:text-white" value={band.remark || ''} placeholder="Fail" disabled={disabled} onChange={event => set('remark', event.target.value)} />
+        </label>
+      </div>
+      {index < 0 ? <p className="mt-2 text-xs font-bold text-amber-900 dark:text-amber-200">Not set: scores under {lowest}% get the lowest grade above. Set a grade for them here.</p> : null}
+    </div>
+  );
+}
+
 function buildSampleRecord({ form, gradeRows, caMax, examMax }) {
   const scale = [...gradeRows].filter(row => row.grade).sort((a, b) => Number(b.minScore) - Number(a.minScore));
   const total = caMax + examMax;
@@ -664,7 +693,7 @@ export default function ResultSettingsPanel({
                       {gradeRows.filter(row => row.grade).slice(0, 6).map((row, index) => (
                         <div key={`grade-preview-${index}`} className={`flex justify-between text-sm ${RESULT_BODY}`}>
                           <span className="font-semibold">{row.grade} <span className="opacity-70">{row.remark}</span></span>
-                          <span>from {row.minScore || 0}%</span>
+                          <span>{Number(row.minScore) > 0 ? `from ${row.minScore}%` : 'below the rest'}</span>
                         </div>
                       ))}
                       {caRows.filter(row => row.label).length > 0 && (
@@ -789,6 +818,7 @@ export default function ResultSettingsPanel({
         </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-3">
           <RowEditor
             title="Grading Scale"
             help="Each grade: the lowest score that earns it, the grade name, and a short remark."
@@ -803,6 +833,8 @@ export default function ResultSettingsPanel({
               { key: 'remark', label: 'Remark', placeholder: 'Excellent' },
             ]}
           />
+            <BelowBand rows={gradeRows} onChange={applyGradeRows} disabled={!canManageSettings || saving} />
+          </div>
 
           <RowEditor
             title="Rating Scale"

@@ -30,13 +30,14 @@ function sortedGradingScale(gradingScale = []) {
 
 export function computeGrade(total, gradingScale = []) {
   const orderedScale = sortedGradingScale(gradingScale);
-  const match = orderedScale.find(entry => Number(total || 0) >= entry.minScore);
+  // Below every band: the lowest band (as the server does), never a blank or "Pending".
+  const match = orderedScale.find(entry => Number(total || 0) >= entry.minScore) || orderedScale[orderedScale.length - 1];
   return match?.grade || '';
 }
 
 export function computeRemark(total, gradingScale = []) {
   const orderedScale = sortedGradingScale(gradingScale);
-  const match = orderedScale.find(entry => Number(total || 0) >= entry.minScore);
+  const match = orderedScale.find(entry => Number(total || 0) >= entry.minScore) || orderedScale[orderedScale.length - 1];
   return match?.remark || '';
 }
 

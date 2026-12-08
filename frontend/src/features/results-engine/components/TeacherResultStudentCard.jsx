@@ -91,7 +91,7 @@ export default function TeacherResultStudentCard({
         </div>
         <div>
           <p className={`micro-label ${RESULT_LABEL}`}>Promotion</p>
-          <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{student.profile?.promotionStatus || 'Pending'}</p>
+          <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{student.profile?.promotionStatus || '—'}</p>
         </div>
         <div>
           <p className={`micro-label ${RESULT_LABEL}`}>Result Status</p>
@@ -187,7 +187,7 @@ export default function TeacherResultStudentCard({
                 </td>
                 <td className={`py-3 px-3 font-semibold ${RESULT_BODY}`}>{row.total}</td>
                 <td className={`py-3 px-3 font-black ${RESULT_HEADING}`}>{row.grade || '—'}</td>
-                <td className={`py-3 px-3 ${RESULT_BODY}`}>{row.remark || 'Pending'}</td>
+                <td className={`py-3 px-3 ${RESULT_BODY}`}>{row.remark || '—'}</td>
               </tr>
             ))}
           </tbody>

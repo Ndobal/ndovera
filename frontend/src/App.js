@@ -116,6 +116,7 @@ const DocumentsPage = lazyPage(() => import('./features/documents/DocumentsPage'
 const HelpdeskPage = lazyPage(() => import('./features/helpdesk/HelpdeskPage'));
 const ProcurementPage = lazyPage(() => import('./features/procurement/ProcurementPage'));
 const HostelPage = lazyPage(() => import('./features/hostel/HostelPage'));
+const ParentEmailPrompt = lazyPage(() => import('./features/family/ParentEmailPrompt'));
 const SchoolEventsPage = lazyPage(() => import('./features/events/SchoolEventsPage'));
 const CanteenPage = lazyPage(() => import('./features/canteen/CanteenPage'));
 const PublicHomePage = lazyPage(() => import('./features/public/pages/PublicHomePage'));
@@ -571,6 +572,10 @@ function AppWorkspace({ auth, onLogin, onLogout }) {
           <div className="px-4 pt-4 sm:px-6 lg:px-8">
             <ChampionshipPromoCard />
           </div>
+        ) : null}
+        {/* A parent with no real email is asked for one each sign-in (never blocking). */}
+        {inDashboardMode && !mobileClassroomMode && String(auth?.user?.activeRole || auth?.user?.role || '').toLowerCase() === 'parent' ? (
+          <Suspense fallback={null}><ParentEmailPrompt user={auth?.user} /></Suspense>
         ) : null}
         {/* The month's punctuality winner, celebrated once for each member of staff. */}
         {inDashboardMode && !['student', 'parent', 'growthpartner', 'ami'].includes(String(auth?.user?.activeRole || auth?.user?.role || '').toLowerCase()) ? (
