@@ -11,10 +11,19 @@ import TeacherCAScoreSheet from './TeacherCAScoreSheet';
 // The results analytics and settings stay below, unchanged.
 
 const CARD = 'rounded-3xl border border-[#c9a96e]/40 bg-[#b5e3f4] p-5 dark:border-white/10 dark:bg-slate-900/40';
+// Each class card shows where its results are at a glance: white = no scores, orange = scores
+// being entered, blue = submitted for approval, green = approved (or published).
 const STATUS = {
-  draft: ['Entering scores', 'bg-amber-100 text-amber-900'],
-  submitted: ['Submitted — awaiting approval', 'bg-sky-100 text-sky-900'],
-  published: ['Published', 'bg-emerald-100 text-emerald-900'],
+  none: ['No scores yet', 'bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-100', 'border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900'],
+  draft: ['Entering scores', 'bg-orange-200 text-orange-950 dark:bg-orange-800 dark:text-orange-50', 'border-orange-300 bg-orange-100 dark:border-orange-700 dark:bg-orange-950'],
+  submitted: ['Submitted — awaiting approval', 'bg-blue-200 text-blue-950 dark:bg-blue-800 dark:text-blue-50', 'border-blue-300 bg-blue-100 dark:border-blue-700 dark:bg-blue-950'],
+  approved: ['Approved — waiting to be published', 'bg-emerald-200 text-emerald-950 dark:bg-emerald-800 dark:text-emerald-50', 'border-emerald-300 bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950'],
+  published: ['Published', 'bg-emerald-200 text-emerald-950 dark:bg-emerald-800 dark:text-emerald-50', 'border-emerald-300 bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950'],
+};
+const stageOf = batch => {
+  if (!batch?.status) return 'none';
+  if (batch.status === 'submitted' && batch.approvedAt) return 'approved';
+  return STATUS[batch.status] ? batch.status : 'none';
 };
 
 const readClassId = () => {
@@ -114,17 +123,22 @@ export default function SchoolClassResults({ analyticsMode = 'hos', roleTitle = 
       {tabBar}
       <div className="mx-auto max-w-7xl space-y-4 px-4 sm:px-8">
         <section className={CARD} aria-label="Classes">
-          <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#800020]">Academics</p>
+          <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#800020] dark:text-[#c9a96e]">Academics</p>
           <h1 className="text-2xl font-black text-[#800000] dark:text-white">Class score sheets</h1>
           <p className="mt-1 text-sm text-[#191970] dark:text-slate-300">Open a class to see its CA score sheet — CA, exam scores and the behaviour and affective records results are prepared from. Teachers enter their subjects' scores on the same sheet; exam scores from Ndovera exams arrive here when teachers post them.</p>
+          <ul className="mt-2 flex flex-wrap gap-2 text-xs font-bold" aria-label="Colour key">
+            {[['none', 'No scores'], ['draft', 'Entering scores'], ['submitted', 'Submitted for approval'], ['approved', 'Approved']].map(([key, text]) => (
+              <li key={key} className={`rounded-full border px-2.5 py-0.5 text-slate-900 dark:text-slate-100 ${STATUS[key][2]}`}>{text}</li>
+            ))}
+          </ul>
           {error && <p role="alert" className="mt-2 text-sm font-semibold text-rose-700">{error}</p>}
           {!classes ? <p role="status" className="mt-3 text-sm">Loading classes…</p> : !classes.length ? <p className="mt-3 text-sm">No classes yet.</p> : (
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {classes.map(item => {
                 const batch = latest.get(String(item.id));
-                const [label, tone] = STATUS[batch?.status] || ['No scores yet', 'bg-white text-[#191970]'];
+                const [label, tone, card] = STATUS[stageOf(batch)];
                 return (
-                  <button key={item.id} type="button" onClick={() => open(String(item.id))} className="rounded-2xl bg-white/90 p-4 text-left text-[#191970] shadow-sm hover:ring-2 hover:ring-[#800020]/30 dark:bg-slate-900 dark:text-slate-100">
+                  <button key={item.id} type="button" onClick={() => open(String(item.id))} className={`rounded-2xl border p-4 text-left text-[#191970] shadow-sm hover:ring-2 hover:ring-[#800020]/30 dark:text-slate-100 ${card}`}>
                     <span className="block text-lg font-black text-[#800000] dark:text-white">{nameOf(item)}</span>
                     {item.classTeacherName ? <span className="block text-xs">Class teacher: {item.classTeacherName}</span> : null}
                     <span className={`mt-2 inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${tone}`}>{label}</span>

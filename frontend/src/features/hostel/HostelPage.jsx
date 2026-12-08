@@ -169,7 +169,7 @@ function BedsTab({ data, reload, flash }) {
     try { await allocateBed({ roomId: bedFor.roomId, bedNo: bedFor.bedNo, studentId: student?.id, boardingType, startDate: today() }); setBedFor(null); setStudent(null); flash('Bed given. The parents were told.'); reload(); } catch (err) { flash(err.message); }
   }
   async function end(occupant) {
-    const reason = await askText({ title: `End ${occupant.studentName}’s stay`, message: 'Why is the stay ending? (The bed is free from tomorrow.)', placeholder: 'Moving to day school' });
+    const reason = await askText('Why is the stay ending? (The bed is free from tomorrow.)', '', { title: `End ${occupant.studentName}’s stay`, placeholder: 'Moving to day school' });
     if (reason === null || reason === undefined) return;
     try { await endStay(occupant.id, { endDate: today(), reason }); reload(); } catch (err) { flash(err.message); }
   }
@@ -313,7 +313,7 @@ function RepairsTab({ data, reload, flash }) {
     try { await reportRepair(form); setForm({ ...form, issue: '' }); reload(); } catch (err) { flash(err.message); }
   }
   async function done(repair) {
-    const note = await askText({ title: 'Repair done', message: 'What was done? (optional)', placeholder: 'Latch replaced' });
+    const note = await askText('What was done? (optional)', '', { title: 'Repair done', placeholder: 'Latch replaced' });
     if (note === null || note === undefined) return;
     try { await finishRepair(repair.id, note); reload(); } catch (err) { flash(err.message); }
   }

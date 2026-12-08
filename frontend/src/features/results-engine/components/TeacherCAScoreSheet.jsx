@@ -13,6 +13,7 @@ import {
   saveTeacherScoreSheet,
 } from '../service/resultEngineService';
 import { findScoreEntryProblems, recomputeTeacherSheet } from '../utils/resultEngineTransforms';
+import { downloadScoreSheetCsv, printScoreSheets } from '../utils/scoreSheetPrint';
 import BroadsheetTable from './BroadsheetTable';
 import SubjectRankings from './SubjectRankings';
 import TeacherResultStudentCard from './TeacherResultStudentCard';
@@ -513,6 +514,16 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
             </button>
           </div>
           {picker}
+          {sheet && visibleStudents.length > 0 && (
+            <>
+              <button type="button" onClick={() => { try { printScoreSheets(sheet); } catch (printError) { setError(printError.message); } }} className={RESULT_SECONDARY_BUTTON} title="Each subject on its own page with the scores entered so far, to print or save as PDF">
+                Print score sheets
+              </button>
+              <button type="button" onClick={() => downloadScoreSheetCsv(sheet)} className={RESULT_SECONDARY_BUTTON} title="The same sheets as a file that opens in Excel">
+                Download (Excel)
+              </button>
+            </>
+          )}
           {sheet && !sheet.published && (
             <button type="button" onClick={() => saveDirty({ announce: true })} disabled={saving || !sheet?.configurationReady} className={RESULT_SECONDARY_BUTTON}>
               {saving ? 'Saving…' : 'Save as draft'}
