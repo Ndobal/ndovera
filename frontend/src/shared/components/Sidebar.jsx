@@ -118,6 +118,12 @@ export function getRoleSidebarItems(roleKey) {
     const insertAt = settingsIndex >= 0 ? settingsIndex : items.length;
     items = [...items.slice(0, insertAt), { name: 'Request an Exam', path: `/roles/${roleKey}/exam-requests` }, ...items.slice(insertAt)];
   }
+  // Anyone at a school raises tickets and complaints (and handlers work on them) in one place.
+  if (!['ami', 'shareholder', 'growthpartner'].includes(roleKey) && !items.some(item => String(item.path || '').endsWith('/helpdesk'))) {
+    const settingsIndex = items.findIndex(item => String(item.path || '').endsWith('/settings'));
+    const insertAt = settingsIndex >= 0 ? settingsIndex : items.length;
+    items = [...items.slice(0, insertAt), { name: 'Help & Complaints', path: `/roles/${roleKey}/helpdesk` }, ...items.slice(insertAt)];
+  }
   // Anyone at a school can review Ndovera (Ami chooses what reaches the home page).
   if (!['ami', 'shareholder'].includes(roleKey) && !items.some(item => String(item.path || '').endsWith('/feedback'))) {
     const settingsIndex = items.findIndex(item => String(item.path || '').endsWith('/settings'));
@@ -511,7 +517,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Official Documents', path: `/roles/${roleKey}/documents` },
       { name: 'Classes & Subjects', path: `/roles/${roleKey}/classes` },
       { name: 'Setup Centre', path: `/roles/${roleKey}/setup` },
-      { name: 'Support', path: `/roles/${roleKey}/support` },
+      { name: 'Support Tickets', path: `/roles/${roleKey}/helpdesk` },
       { name: 'Systems', path: `/roles/${roleKey}/systems` },
       { name: 'Access', path: `/roles/${roleKey}/access` },
       { name: 'Assets', path: `/roles/${roleKey}/assets` },

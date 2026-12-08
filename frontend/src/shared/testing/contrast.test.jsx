@@ -62,6 +62,8 @@ import * as canteenMock from '../../features/canteen/canteenApi';
 import MeetingsPage from '../../features/meetings/MeetingsPage';
 import * as meetingsMock from '../../features/meetings/meetingsApi';
 import DocumentsPage from '../../features/documents/DocumentsPage';
+import HelpdeskPage from '../../features/helpdesk/HelpdeskPage';
+import * as helpdeskMock from '../../features/helpdesk/helpdeskApi';
 import * as documentsMock from '../../features/documents/documentsApi';
 import SchoolEmailPanel from '../../features/communications/SchoolEmailPanel';
 import * as schoolEmailApi from '../../features/communications/schoolEmailApi';
@@ -114,6 +116,7 @@ jest.mock('../hooks/useFeatureFlags', () => () => ({ featureFlags: { aurasEnable
 jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.requireActual('../../features/communications/communicationsApi'), getInbox: jest.fn(() => Promise.resolve({ items: [] })), getMyChoices: jest.fn(), saveMyChoices: jest.fn(() => Promise.resolve({})), markInboxRead: jest.fn(() => Promise.resolve({})) }));
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
+jest.mock('../../features/helpdesk/helpdeskApi', () => ({ ...jest.requireActual('../../features/helpdesk/helpdeskApi'), getHelpdeskContext: jest.fn(), listTickets: jest.fn(), getTicket: jest.fn(), getTicketReport: jest.fn() }));
 jest.mock('../../features/documents/documentsApi', () => ({ ...jest.requireActual('../../features/documents/documentsApi'), listDocuments: jest.fn(), findPeople: jest.fn() }));
 jest.mock('../../features/canteen/canteenApi', () => ({ ...jest.requireActual('../../features/canteen/canteenApi'), getCanteen: jest.fn(), listBatches: jest.fn(), getReport: jest.fn(), getAccounts: jest.fn(), findBuyers: jest.fn() }));
 jest.mock('../../features/events/eventsApi', () => ({ ...jest.requireActual('../../features/events/eventsApi'), listEvents: jest.fn(), getEvent: jest.fn(), getEventsReport: jest.fn() }));
@@ -1001,4 +1004,32 @@ test('official documents are readable: the issuer list and form, and a holder', 
   await screen.findByText('Certificate of Completion');
   expectReadable(holder.container, 'Documents (holder)');
   holder.unmount();
+});
+
+test('Help & Complaints is readable: raising, a queue, a ticket being handled, the report', async () => {
+  const context = { success: true, me: { id: 'h-1', name: 'Dr Head' }, staff: true, leader: true, handler: true, myDepartments: ['accounts'], children: [{ id: 's1', name: 'Ada' }],
+    categories: [{ value: 'payment', label: 'A payment has not reflected', department: 'accounts' }], departments: [{ value: 'accounts', label: 'Accounts' }], priorities: ['low', 'normal', 'high', 'urgent'], deadlines: {}, mine: [] };
+  const t = (status, extra = {}) => ({ id: `k-${status}`, ref: 'T-ABC123', subject: 'Transfer not showing', description: 'Paid', categoryLabel: 'A payment has not reflected', department: 'accounts', departmentLabel: 'Accounts', priority: status === 'open' ? 'urgent' : 'high', status, requesterId: 'p-1', requesterName: 'Mrs Obi', studentName: 'Ada', assigneeId: 'a-1', assigneeName: 'Mr Bursar', escalationLevel: 1, responseOverdue: status === 'open', resolveOverdue: true, reopenedCount: 0, createdAt: '2026-12-07T10:00:00Z', firstResponseDue: '2026-12-08T10:00:00Z', resolveDue: '2026-12-10T10:00:00Z', firstRespondedAt: null, resolvedAt: null, resolution: status === 'resolved' ? 'Credited' : '', rating: null, ratingComment: '', ...extra });
+  helpdeskMock.getHelpdeskContext.mockResolvedValue(context);
+  helpdeskMock.listTickets.mockResolvedValue({ success: true, tickets: ['open', 'in_progress', 'waiting', 'resolved', 'closed'].map(status => t(status)) });
+  helpdeskMock.getTicket.mockResolvedValue({ success: true, ticket: t('in_progress'), canHandle: true, isRequester: false, notes: [
+    { id: 'n1', authorName: 'Mrs Obi', side: 'requester', kind: 'comment', internal: false, body: 'Any news?', createdAt: '2026-12-07T11:00:00Z' },
+    { id: 'n2', authorName: 'Mr Bursar', side: 'staff', kind: 'comment', internal: true, body: 'Checking', createdAt: '2026-12-07T12:00:00Z' },
+    { id: 'n3', authorName: 'Mr Bursar', side: 'staff', kind: 'comment', internal: false, body: 'Send the receipt', createdAt: '2026-12-07T12:00:00Z' },
+    { id: 'n4', authorName: 'Mr Bursar', side: 'staff', kind: 'event', internal: false, body: 'Status: Being worked on.', createdAt: '2026-12-07T12:00:00Z' }] });
+  helpdeskMock.getTicketReport.mockResolvedValue({ success: true, report: { total: 5, open: 3, overdue: 1, escalated: 1, respondedOnTime: 2, responded: 3, resolvedOnTime: 1, resolved: 2, averageResolveHours: 20.5, averageRating: 4, byDepartment: { accounts: 5 }, byCategory: { payment: 5 }, byStatus: { open: 3 } } });
+  const page = render(<HelpdeskPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Raise a ticket' }));
+  expectReadable(page.container, 'Help & Complaints (raise)');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Department queue' }));
+  await screen.findAllByText('Transfer not showing');
+  expectReadable(page.container, 'Help & Complaints (queue)');
+  fireEvent.click(screen.getAllByRole('button', { name: /Open ticket T-ABC123/ })[0]);
+  await screen.findByText('Any news?');
+  expectReadable(page.container, 'Help & Complaints (ticket)');
+  fireEvent.click(screen.getByRole('button', { name: /All tickets/ }));
+  fireEvent.click(await screen.findByRole('tab', { name: 'Report' }));
+  await screen.findByText('Tickets raised');
+  expectReadable(page.container, 'Help & Complaints (report)');
 });

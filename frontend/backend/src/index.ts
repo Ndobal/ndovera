@@ -396,6 +396,8 @@ import {
   ensureFeeEngineTables, feeGroupBadges, feeSectionOf, listFeeGroups, loadGroupRates, saveFeeGroup, saveOptionalTakers, setFeeGroupMembers, loadTermFeeStarts, saveTermFeeStarts, writeOffStudent,
 } from './feeEngine'
 import { feeRedoDetail, listFeeRedos, startFeeRedo, stepFeeRedo } from './feeRedo'
+import { CATEGORIES as TICKET_CATEGORIES, DEADLINE_HOURS as TICKET_DEADLINE_HOURS, DEPARTMENTS as TICKET_DEPARTMENTS, PRIORITIES as TICKET_PRIORITIES, TICKET_LEADERS, TicketError, addNote as addSupportTicketNote, confirmTicket as confirmSupportTicket, createTicket as createSupportTicket, departmentsFor as ticketDepartmentsFor, escalateTicket as escalateSupportTicket, getTicket as getSupportTicket, listTickets as listSupportTickets, reopenTicket as reopenSupportTicket, ticketReport as supportTicketReport, updateTicket as updateSupportTicket } from './supportTickets'
+import type { ListScope as TicketListScope, TicketViewer } from './supportTickets'
 import { DOCUMENT_ISSUERS, DOCUMENT_KINDS, DocumentError, getDocument as getSchoolDocument, issueDocument as issueSchoolDocument, listDocuments as listSchoolDocuments, reissueDocument as reissueSchoolDocument, renderDocumentVerificationHtml, revokeDocument as revokeSchoolDocument, verifyDocument as verifySchoolDocument } from './schoolDocuments'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
@@ -11703,6 +11705,193 @@ async function documentVerificationResponse(c: any) {
 }
 app.get('/api/public/verify/:code', documentVerificationResponse)
 app.get('/document-verification/:code', documentVerificationResponse)
+
+// ─── Complaints, requests and support tickets (supportTickets.ts) ────────────
+// Anyone in the school raises a ticket; its category sends it to a department. Handlers reply,
+// note, assign and resolve; the Head of School and Owner see everything, escalations and the report.
+
+function ticketFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof TicketError || error instanceof TransportError) return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+async function ticketViewer(c: any) {
+  const base = await transportActor(c)
+  const roles = [...new Set([base.role, ...base.roles].map(role => normalizeRole(String(role || ''))).filter(Boolean))]
+  const leader = roles.some(role => TICKET_LEADERS.includes(role))
+  const staff = !NOT_STAFF.includes(base.role)
+  const viewer: TicketViewer = { id: base.actorId, name: base.actorName, role: base.role, roles, leader, departments: staff ? ticketDepartmentsFor(roles) : [], staff }
+  return { ...base, viewer }
+}
+
+/** Notices in people's in-app inboxes, each linking to their own Help & Complaints page. */
+async function ticketNotice(db: D1Database, tenantId: string, userIds: string[], title: string, body: string) {
+  const ids = [...new Set(userIds.filter(Boolean))].slice(0, 8)
+  if (!ids.length) return
+  await ensureEngineTables(db)
+  const people = ((await db.prepare(`SELECT id, role FROM users WHERE tenantId = ? AND id IN (SELECT value FROM json_each(?)) LIMIT 8`).bind(tenantId, JSON.stringify(ids)).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  if (!people.length) return
+  const at = new Date().toISOString()
+  await db.batch(people.map(person => db.prepare(`INSERT INTO comm_inbox (id, tenant_id, user_id, event_id, title, body, link, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(`cib_${crypto.randomUUID()}`, tenantId, String(person.id), `ticket:${Date.now()}`, title.slice(0, 200), body.slice(0, 2000), `/roles/${normalizeRole(String(person.role || 'teacher')) || 'teacher'}/helpdesk`, at)))
+}
+
+/** Who handles a department: its staff, or the Head of School and Owner when it has none. */
+async function ticketHandlers(db: D1Database, tenantId: string, department: string, withLeaders = false) {
+  const roles = TICKET_DEPARTMENTS[department]?.roles || []
+  const pick = async (list: string[], limit: number) => list.length ? ((await db.prepare(`SELECT id FROM users WHERE tenantId = ? AND lower(role) IN (SELECT value FROM json_each(?)) AND (status IS NULL OR lower(status) = 'active') LIMIT ?`)
+    .bind(tenantId, JSON.stringify(list), limit).all().catch(() => ({ results: [] }))).results || []).map((row: any) => String(row.id)) : []
+  const staff = await pick(roles, 5)
+  return staff.length && !withLeaders ? staff : [...staff, ...await pick(TICKET_LEADERS, 3)]
+}
+
+app.get('/api/tickets/context', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId, role, settings } = await ticketViewer(c)
+    const db = c.env.APP_DB
+    let children: Array<{ id: string, name: string }> = []
+    if (role === 'parent') {
+      const ids = await transportChildIds(db, tenantId, viewer.id, role, settings)
+      const people = await transportPeople(db, tenantId, ids.slice(0, 10))
+      children = ids.slice(0, 10).map(id => ({ id, name: people.get(id)?.name || '' })).filter(child => child.name)
+    }
+    return c.json({
+      success: true, me: { id: viewer.id, name: viewer.name }, staff: viewer.staff, leader: viewer.leader, handler: viewer.leader || viewer.departments.length > 0,
+      myDepartments: viewer.departments, children,
+      categories: Object.entries(TICKET_CATEGORIES).filter(([, item]) => viewer.staff || !item.staffOnly).map(([value, item]) => ({ value, label: item.label, department: item.department })),
+      departments: Object.entries(TICKET_DEPARTMENTS).map(([value, item]) => ({ value, label: item.label })),
+      priorities: TICKET_PRIORITIES, deadlines: TICKET_DEADLINE_HOURS,
+      mine: await listSupportTickets(db, tenantId, viewer, 'mine'),
+    })
+  } catch (error) { return ticketFailure(c, error, 'Could not load Help & Complaints.') }
+})
+
+app.get('/api/tickets/report', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    if (!viewer.leader) throw new TicketError('Only the Head of School or Owner see the report.', 403)
+    const today = new Date().toISOString().slice(0, 10)
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(String(c.req.query('from') || '')) ? String(c.req.query('from')) : new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10)
+    const toDay = /^\d{4}-\d{2}-\d{2}$/.test(String(c.req.query('to') || '')) ? String(c.req.query('to')) : today
+    const to = new Date(Date.parse(`${toDay}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10)
+    return c.json({ success: true, report: { ...await supportTicketReport(c.env.APP_DB, tenantId, from, to), to: toDay } })
+  } catch (error) { return ticketFailure(c, error, 'Could not build the report.') }
+})
+
+app.get('/api/tickets/staff', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    if (!viewer.leader && !viewer.departments.length) throw new TicketError('Only ticket handlers assign tickets.', 403)
+    const q = String(c.req.query('q') || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (q.length < 2) return c.json({ success: true, people: [] })
+    const rows = ((await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND name LIKE ? AND lower(role) NOT IN ('student', 'parent') AND (status IS NULL OR lower(status) = 'active') ORDER BY name LIMIT 20`)
+      .bind(tenantId, `%${q}%`).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+    return c.json({ success: true, people: rows.map(row => ({ id: String(row.id), name: String(row.name || ''), role: String(row.role || '') })) })
+  } catch (error) { return ticketFailure(c, error, 'Could not search staff.') }
+})
+
+app.get('/api/tickets', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    const scope = String(c.req.query('scope') || 'mine') as TicketListScope
+    if (!['mine', 'queue', 'assigned', 'all', 'escalated'].includes(scope)) throw new TicketError('Unknown list.')
+    return c.json({ success: true, tickets: await listSupportTickets(c.env.APP_DB, tenantId, viewer, scope, { status: String(c.req.query('status') || '') }) })
+  } catch (error) { return ticketFailure(c, error, 'Could not load the tickets.') }
+})
+
+app.get('/api/tickets/:id', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    return c.json({ success: true, ...await getSupportTicket(c.env.APP_DB, tenantId, c.req.param('id'), viewer) })
+  } catch (error) { return ticketFailure(c, error, 'Could not load the ticket.') }
+})
+
+app.post('/api/tickets', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId, role, settings } = await ticketViewer(c)
+    const db = c.env.APP_DB
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    let student: { id: string, name: string } | null = null
+    if (body.studentId) {
+      const ids = role === 'parent' ? await transportChildIds(db, tenantId, viewer.id, role, settings) : []
+      if (!ids.includes(String(body.studentId))) throw new TicketError('Choose one of your children.')
+      student = { id: String(body.studentId), name: (await transportPeople(db, tenantId, [String(body.studentId)])).get(String(body.studentId))?.name || '' }
+    }
+    const ticket = await createSupportTicket(db, tenantId, viewer, body, student)
+    const urgent = ['urgent', 'high'].includes(ticket.priority) && ticket.category === 'welfare'
+    await ticketNotice(db, tenantId, (await ticketHandlers(db, tenantId, ticket.department, urgent)).filter(id => id !== viewer.id),
+      `New ticket ${ticket.ref}: ${ticket.subject}`, `${viewer.name} raised a ${ticket.priority} ticket (${ticket.categoryLabel}).`).catch(() => null)
+    return c.json({ success: true, ticket }, 201)
+  } catch (error) { return ticketFailure(c, error, 'Could not raise the ticket.') }
+})
+
+app.post('/api/tickets/:id/notes', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    const db = c.env.APP_DB
+    const result = await addSupportTicketNote(db, tenantId, c.req.param('id'), viewer, await c.req.json().catch(() => ({})))
+    const t = result.ticket
+    if (result.fromRequester) {
+      const to = t.assigneeId ? [t.assigneeId] : await ticketHandlers(db, tenantId, t.department)
+      await ticketNotice(db, tenantId, to.filter(id => id !== viewer.id), `Reply on ${t.ref}`, `${viewer.name} replied on "${t.subject}".`).catch(() => null)
+    } else if (!result.internal && t.requesterId !== viewer.id) {
+      await ticketNotice(db, tenantId, [t.requesterId], `Reply on your ticket ${t.ref}`, `${viewer.name} replied on "${t.subject}".`).catch(() => null)
+    }
+    return c.json({ success: true, ticket: t })
+  } catch (error) { return ticketFailure(c, error, 'Could not add the message.') }
+})
+
+app.post('/api/tickets/:id/update', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    const db = c.env.APP_DB
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    let assignee: { id: string, name: string } | null | undefined
+    if (body.assigneeId !== undefined) {
+      if (!body.assigneeId) assignee = null
+      else {
+        const row = await db.prepare(`SELECT id, name, role FROM users WHERE id = ? AND tenantId = ?`).bind(String(body.assigneeId), tenantId).first().catch(() => null) as Record<string, any> | null
+        if (!row || NOT_STAFF.includes(normalizeRole(String(row.role || '')))) throw new TicketError('Assign it to a member of staff.')
+        assignee = { id: String(row.id), name: String(row.name || '') }
+      }
+    }
+    const { ticket, events } = await updateSupportTicket(db, tenantId, c.req.param('id'), viewer, body, assignee)
+    const publicEvent = events.find(event => !event.internal)
+    if (publicEvent && ticket.requesterId !== viewer.id) await ticketNotice(db, tenantId, [ticket.requesterId], `Your ticket ${ticket.ref}`, publicEvent.body).catch(() => null)
+    if (assignee && assignee.id !== viewer.id) await ticketNotice(db, tenantId, [assignee.id], `Ticket ${ticket.ref} assigned to you`, `${viewer.name} assigned "${ticket.subject}" to you.`).catch(() => null)
+    return c.json({ success: true, ticket })
+  } catch (error) { return ticketFailure(c, error, 'Could not update the ticket.') }
+})
+
+app.post('/api/tickets/:id/escalate', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    const db = c.env.APP_DB
+    const ticket = await escalateSupportTicket(db, tenantId, c.req.param('id'), viewer, (await c.req.json().catch(() => ({})) as Record<string, any>).reason)
+    const leaders = await ticketHandlers(db, tenantId, '__none__', true)
+    await ticketNotice(db, tenantId, leaders.filter(id => id !== viewer.id), `Escalated: ${ticket.ref}`, `${viewer.name} escalated "${ticket.subject}": ${ticket.escalationReason}`).catch(() => null)
+    return c.json({ success: true, ticket })
+  } catch (error) { return ticketFailure(c, error, 'Could not escalate the ticket.') }
+})
+
+app.post('/api/tickets/:id/confirm', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    return c.json({ success: true, ticket: await confirmSupportTicket(c.env.APP_DB, tenantId, c.req.param('id'), viewer, await c.req.json().catch(() => ({}))) })
+  } catch (error) { return ticketFailure(c, error, 'Could not confirm the ticket.') }
+})
+
+app.post('/api/tickets/:id/reopen', authenticate, async (c) => {
+  try {
+    const { viewer, tenantId } = await ticketViewer(c)
+    const db = c.env.APP_DB
+    const ticket = await reopenSupportTicket(db, tenantId, c.req.param('id'), viewer, (await c.req.json().catch(() => ({})) as Record<string, any>).reason)
+    const to = ticket.assigneeId ? [ticket.assigneeId] : await ticketHandlers(db, tenantId, ticket.department)
+    await ticketNotice(db, tenantId, to, `Reopened: ${ticket.ref}`, `${viewer.name} reopened "${ticket.subject}".`).catch(() => null)
+    return c.json({ success: true, ticket })
+  } catch (error) { return ticketFailure(c, error, 'Could not reopen the ticket.') }
+})
 
 // ─── Parent–teacher meetings (meetings.ts) ───────────────────────────────────
 // Parents book their children's teachers; teachers offer times, answer and record the outcome;
