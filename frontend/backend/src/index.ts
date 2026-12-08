@@ -31797,6 +31797,9 @@ async function ensureBulkResultsJobsTable(db: D1Database) {
   if (_bulkResultsReady) return
   _bulkResultsReady = true
   await db.prepare(BULK_RESULTS_JOBS_DDL).run()
+  // Scheduled publishing: a job waits as 'scheduled' until its publish_at.
+  await db.prepare(`ALTER TABLE bulk_results_jobs ADD COLUMN publish_at TEXT`).run().catch(() => null)
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_bulk_results_jobs_status ON bulk_results_jobs(status, publish_at)`).run().catch(() => null)
 }
 
 // Publish one class's results without a request context (used by the cron job).
@@ -31837,7 +31840,14 @@ async function runBulkResultsJobChunk(env: Bindings, job: any): Promise<any> {
   let published = Number(job.published_count || 0)
   let failed = Number(job.failed_count || 0)
   const errors = (() => { try { return JSON.parse(job.errors_json || '[]') } catch { return [] } })() as any[]
+  // A scheduled publish only sends classes still approved when the time comes.
+  const stillApproved = job.publish_at ? new Set(await listApprovedResultClassIds(env.APP_DB, String(job.tenant_id), String(job.session_name || ''), String(job.term_name || ''))) : null
   for (let i = start; i < end; i += 1) {
+    if (stillApproved && !stillApproved.has(classIds[i])) {
+      failed += 1
+      if (errors.length < 200) errors.push({ classId: classIds[i], error: 'Not approved (or already published) when the time came.' })
+      continue
+    }
     try {
       const n = await publishClassResultsBackground(env, String(job.tenant_id), classIds[i], job.session_name, job.term_name, job.actor_name || '')
       published += n
@@ -31856,6 +31866,7 @@ async function runBulkResultsJobChunk(env: Bindings, job: any): Promise<any> {
 
 async function runDueBulkResultsJobs(env: Bindings) {
   await ensureBulkResultsJobsTable(env.APP_DB)
+  await env.APP_DB.prepare(`UPDATE bulk_results_jobs SET status = 'pending', message = 'Publishing at the scheduled time…', updated_at = ? WHERE status = 'scheduled' AND publish_at <= ?`).bind(new Date().toISOString(), new Date().toISOString()).run()
   let job = await env.APP_DB.prepare(`SELECT * FROM bulk_results_jobs WHERE status IN ('pending','processing') ORDER BY created_at ASC LIMIT 1`).first() as any
   for (let k = 0; k < 3 && job && (job.status === 'pending' || job.status === 'processing'); k += 1) {
     job = await runBulkResultsJobChunk(env, job)
@@ -31868,15 +31879,25 @@ app.post('/api/results/bulk-publish', authenticate, async (c) => {
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   await ensureBulkResultsJobsTable(c.env.APP_DB)
   const body = await c.req.json().catch(() => ({}))
-  let classIds: string[] = Array.isArray(body?.classIds) ? body.classIds.map((v: any) => String(v || '').trim()).filter(Boolean) : []
-  // "Publish all approved": only classes handed in and approved for the term. It used to publish
-  // every class, drafts included, so unfinished results could reach parents.
+  let classIds: string[] = Array.isArray(body?.classIds) ? [...new Set(body.classIds.map((v: any) => String(v || '').trim()).filter(Boolean))].slice(0, 500) as string[] : []
+  // The whole school: every class handed in and approved for the term (unfinished results never
+  // reach parents), or the classes the head chose.
+  // Chosen classes: the head publishing them is their approval (as with one class's Publish);
+  // a scheduled publish still sends only classes approved when the time comes.
   if (!classIds.length) {
     const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''))
     classIds = await listApprovedResultClassIds(c.env.APP_DB, tenantId, period.sessionName, period.termName)
     if (!classIds.length) return c.json({ error: `No class has approved results for ${period.termName}, ${period.sessionName}. Approve each handed-in class first.` }, 400)
     body.session = period.sessionName
     body.term = period.termName
+  }
+  // A time to publish (up to 90 days ahead); none, or one already past, publishes now.
+  let publishAt: string | null = null
+  if (body?.publishAt) {
+    const at = new Date(String(body.publishAt))
+    if (Number.isNaN(at.getTime())) return c.json({ error: 'Choose a valid date and time.' }, 400)
+    if (at.getTime() > Date.now() + 90 * 86400_000) return c.json({ error: 'Schedule within the next 90 days.' }, 400)
+    if (at.getTime() > Date.now() + 60_000) publishAt = at.toISOString()
   }
   {
     const feePeriod = (body?.session || body?.sessionName) && (body?.term || body?.termName)
@@ -31887,10 +31908,12 @@ app.post('/api/results/bulk-publish', authenticate, async (c) => {
   }
   const jobId = `brj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   const now = new Date().toISOString()
-  await c.env.APP_DB.prepare(`INSERT INTO bulk_results_jobs (id, tenant_id, session_name, term_name, class_ids_json, status, total, cursor, published_count, failed_count, errors_json, message, actor_name, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, 0, 0, 0, '[]', 'Queued — distributing results in the background.', ?, ?, ?, ?)`)
-    .bind(jobId, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''), JSON.stringify(classIds), classIds.length, String(c.var.user?.name || ''), String(c.var.user?.name || ''), now, now).run()
-  c.executionCtx?.waitUntil?.(runDueBulkResultsJobs(c.env).catch(() => {}))
-  return c.json({ success: true, jobId, total: classIds.length, message: 'Results are being distributed to students in the background — you can leave this page.' }, 201)
+  const scheduledWords = publishAt ? `Scheduled: publishes ${publishAt.slice(0, 16).replace('T', ' ')} UTC.` : 'Queued — distributing results in the background.'
+  await c.env.APP_DB.prepare(`INSERT INTO bulk_results_jobs (id, tenant_id, session_name, term_name, class_ids_json, status, total, cursor, published_count, failed_count, errors_json, message, actor_name, created_by, created_at, updated_at, publish_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '[]', ?, ?, ?, ?, ?, ?)`)
+    .bind(jobId, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''), JSON.stringify(classIds), publishAt ? 'scheduled' : 'pending', classIds.length, scheduledWords, String(c.var.user?.name || ''), String(c.var.user?.name || ''), now, now, publishAt).run()
+  await addAudit(c.env.APP_DB, tenantId, { action: publishAt ? 'resultsPublishScheduled' : 'resultsPublishStarted', data: { by: c.var.user?.name || '', classes: classIds.length, publishAt, session: body.session, term: body.term } }).catch(() => null)
+  if (!publishAt) c.executionCtx?.waitUntil?.(runDueBulkResultsJobs(c.env).catch(() => {}))
+  return c.json({ success: true, jobId, total: classIds.length, publishAt, message: publishAt ? `${classIds.length} class${classIds.length === 1 ? '' : 'es'} will be published at the time you chose.` : 'Results are being distributed to students in the background — you can leave this page.' }, 201)
 })
 
 /** The HoS or Owner approves a class's handed-in results for the term, or withdraws the approval. */
@@ -31943,7 +31966,18 @@ app.get('/api/results/bulk-jobs', authenticate, async (c) => {
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   await ensureBulkResultsJobsTable(c.env.APP_DB)
   const rows = ((await c.env.APP_DB.prepare(`SELECT * FROM bulk_results_jobs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 10`).bind(tenantId).all()).results || []) as any[]
-  return c.json({ success: true, jobs: rows.map(j => ({ id: j.id, status: j.status, total: Number(j.total || 0), processed: Number(j.cursor || 0), published: Number(j.published_count || 0), failed: Number(j.failed_count || 0), message: j.message || '', createdAt: j.created_at, errors: (() => { try { return JSON.parse(j.errors_json || '[]') } catch { return [] } })() })) })
+  return c.json({ success: true, jobs: rows.map(j => ({ id: j.id, status: j.status, publishAt: j.publish_at || null, classIds: (() => { try { return JSON.parse(j.class_ids_json || '[]') } catch { return [] } })(), total: Number(j.total || 0), processed: Number(j.cursor || 0), published: Number(j.published_count || 0), failed: Number(j.failed_count || 0), message: j.message || '', createdAt: j.created_at, errors: (() => { try { return JSON.parse(j.errors_json || '[]') } catch { return [] } })() })) })
+})
+
+/** Cancel a scheduled publish before its time. */
+app.post('/api/results/bulk-jobs/:id/cancel', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, RESULT_APPROVER_ROLES)) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = String(c.var.user?.tenantId || '')
+  await ensureBulkResultsJobsTable(c.env.APP_DB)
+  const result = await c.env.APP_DB.prepare(`UPDATE bulk_results_jobs SET status = 'cancelled', message = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND status = 'scheduled'`)
+    .bind(`Cancelled by ${String(c.var.user?.name || 'the school')}.`, new Date().toISOString(), c.req.param('id'), tenantId).run()
+  if (!result.meta?.changes) return c.json({ error: 'Only a scheduled publish that has not started can be cancelled.' }, 400)
+  return c.json({ success: true })
 })
 
 app.post('/api/results/bulk-jobs/:id/retry', authenticate, async (c) => {

@@ -477,6 +477,7 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
         term={selectedBatch?.termName || ''}
         approvedCount={(data?.batches || []).filter(batch => batch.status === 'submitted' && batch.approvedAt && batch.sessionName === selectedBatch?.sessionName && batch.termName === selectedBatch?.termName).length}
         waitingCount={(data?.batches || []).filter(batch => batch.status === 'submitted' && !batch.approvedAt && batch.sessionName === selectedBatch?.sessionName && batch.termName === selectedBatch?.termName).length}
+        approvedClasses={(data?.batches || []).filter(batch => batch.status === 'submitted' && batch.approvedAt && batch.sessionName === selectedBatch?.sessionName && batch.termName === selectedBatch?.termName).map(batch => ({ classId: batch.classId, className: batch.className }))}
       />}
 
       {view === 'analysis' && data && (

@@ -569,3 +569,49 @@ test('the head who approves is the head on the result (name, title and signature
   const byHos = await signatures()
   assert.deepEqual([byHos.head.name, byHos.head.title], ['Head of School', 'Head of School'])
 })
+
+test('approved results can be scheduled: they wait, publish when due, skip a class whose approval was withdrawn, and can be cancelled', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 12, 10, 40]]))
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('e1', [['s-1', 12, 12, 40], ['s-2', 11, 9, 35]]))
+  await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })
+  await call(db, 'hos', 'POST', '/api/results/approve', { classId: 'jss1' })
+  const runCron = async () => {
+    const pending = []
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('odd') }, { APP_DB: db, JWT_SECRET: SECRET }, { waitUntil: promise => pending.push(promise) })
+    await Promise.allSettled(pending)
+  }
+  const status = () => db.db.prepare(`SELECT status FROM result_batches WHERE class_id = 'jss1'`).get().status
+
+  assert.equal((await call(db, 'hos', 'POST', '/api/results/bulk-publish', { publishAt: new Date(Date.now() + 200 * 86400_000).toISOString() })).status, 400, 'too far ahead')
+  const later = await call(db, 'hos', 'POST', '/api/results/bulk-publish', { publishAt: new Date(Date.now() + 3600_000).toISOString() })
+  assert.equal(later.status, 201, JSON.stringify(later.body))
+  assert.ok(later.body.publishAt)
+  await runCron()
+  assert.equal(status(), 'submitted', 'not yet due')
+  const jobs = (await call(db, 'hos', 'GET', '/api/results/bulk-jobs')).body.jobs
+  assert.deepEqual([jobs[0].status, jobs[0].classIds], ['scheduled', ['jss1']])
+
+  // Cancelled: nothing goes out even when it falls due.
+  assert.equal((await call(db, 'hos', 'POST', `/api/results/bulk-jobs/${later.body.jobId}/cancel`)).status, 200)
+  assert.equal((await call(db, 'hos', 'POST', `/api/results/bulk-jobs/${later.body.jobId}/cancel`)).status, 400)
+  db.db.prepare(`UPDATE bulk_results_jobs SET publish_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), later.body.jobId)
+  await runCron()
+  assert.equal(status(), 'submitted')
+
+  // Scheduled, approval withdrawn before the time: skipped.
+  const second = await call(db, 'hos', 'POST', '/api/results/bulk-publish', { classIds: ['jss1'], publishAt: new Date(Date.now() + 3600_000).toISOString() })
+  await call(db, 'hos', 'POST', '/api/results/approve', { classId: 'jss1', approve: false })
+  db.db.prepare(`UPDATE bulk_results_jobs SET publish_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), second.body.jobId)
+  await runCron()
+  assert.equal(status(), 'submitted')
+  assert.match(db.db.prepare(`SELECT errors_json FROM bulk_results_jobs WHERE id = ?`).get(second.body.jobId).errors_json, /Not approved/)
+
+  // Approved again and scheduled: it publishes when due.
+  await call(db, 'hos', 'POST', '/api/results/approve', { classId: 'jss1' })
+  const third = await call(db, 'owner', 'POST', '/api/results/bulk-publish', { publishAt: new Date(Date.now() + 3600_000).toISOString() })
+  db.db.prepare(`UPDATE bulk_results_jobs SET publish_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), third.body.jobId)
+  await runCron()
+  assert.equal(status(), 'published')
+})

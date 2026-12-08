@@ -547,6 +547,7 @@ export const getResultExamPeriod = () => req('/api/results/exam-period', { skipO
 export const setResultExamPeriod = (action) => req('/api/results/exam-period', { method: 'POST', body: { action } });
 export const resetPracticeResults = (classId) => req('/api/results/practice/reset', { method: 'POST', body: { classId } });
 export const bulkPublishResults = (data = {}) => req('/api/results/bulk-publish', { method: 'POST', body: data });
+export const cancelResultsBulkJob = (id) => req(`/api/results/bulk-jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} });
 /** HoS/Owner: approve a class's handed-in results for the term ({ classId, sessionName, termName, approve: false } withdraws). */
 export const approveClassResults = (data = {}) => req('/api/results/approve', { method: 'POST', body: data });
 /** HoS/Owner: a class's published results for the term, 15 at a time ({ nextOffset } is null at the end). */
