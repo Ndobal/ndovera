@@ -229,8 +229,21 @@ export async function getSettings(db: D1Database, studentId: string) {
  * Owner, Head of School or ICT, a promotion, …) or when they had none; any other write keeps
  * their class (classPins.ts), so no path can strip a student of their class by accident.
  */
+/** "ADA  obi-NWOSU" → "Ada Obi-Nwosu": students' names read the same however they were typed. */
+export function titleCaseName(value: unknown) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('en')
+    .replace(/(^|[\s\-'’(.])(\p{L})/gu, (_, before: string, letter: string) => `${before}${letter.toLocaleUpperCase('en')}`)
+}
+const isStudentPayload = (payload: any) => [payload?.role, payload?.primaryRole].some(role => String(role || '').trim().toLowerCase() === 'student')
+/** A student's name in title case; anyone else's as given. */
+export const personName = (name: unknown, role: unknown) => (String(role || '').trim().toLowerCase() === 'student' ? titleCaseName(name) : String(name ?? ''))
+
 export async function upsertSettings(db: D1Database, studentId: string, payload: any, classChange?: ClassChange | null) {
   await ensureSettingsTable(db)
+  if (payload && typeof payload === 'object' && isStudentPayload(payload) && typeof payload.name === 'string' && payload.name) {
+    const name = titleCaseName(payload.name)
+    if (name !== payload.name) payload = { ...payload, name, ...(payload.profile && typeof payload.profile === 'object' && typeof payload.profile.name === 'string' ? { profile: { ...payload.profile, name: titleCaseName(payload.profile.name) } } : {}) }
+  }
   const guarded = payload && typeof payload === 'object' ? await guardStudentClass(db, studentId, payload, classChange) : payload
   const str = JSON.stringify(guarded)
   await db.prepare('INSERT INTO settings(studentId, payload) VALUES(?, ?) ON CONFLICT(studentId) DO UPDATE SET payload = excluded.payload').bind(studentId, str).run()

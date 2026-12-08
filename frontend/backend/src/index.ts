@@ -149,6 +149,7 @@ import {
   upsertTenantDiscountCode, incrementTenantDiscountCodeRedemption,
   createTenantPayment, getTenantPaymentByTxRef, listTenantPayments,
   updateTenantPayment, getLiveSessionsForClass, createLiveSession, updateLiveSessionStatus,
+  personName, titleCaseName,
 } from './db'
 import {
   ensureResultsTables,
@@ -403,6 +404,7 @@ import { PROC_APPROVERS, PROC_MANAGERS, ProcurementError, addAssetEvent as addPr
 import type { ProcActor } from './procurement'
 import { HOSTEL_LEADERS, HostelError, allocateBed as allocateHostelBed, childBoarding as hostelChildBoarding, currentBoarders as currentHostelBoarders, endAllocation as endHostelAllocation, finishRepair as finishHostelRepair, listExeats as listHostelExeats, listHostels as listHostelsFor, listRepairs as listHostelRepairs, listVisits as listHostelVisits, moveExeat as moveHostelExeat, recordVisit as recordHostelVisit, reportRepair as reportHostelRepair, requestExeat as requestHostelExeat, rollsFor as hostelRollsFor, runs as runsHostel, saveHostel as saveHostelRecord, saveRoom as saveHostelRoom, takeRoll as takeHostelRoll, visitLeft as hostelVisitLeft } from './hostel'
 import type { HostelActor } from './hostel'
+import { tidyStudentNamesTick } from './nameTidy'
 import { DOCUMENT_ISSUERS, DOCUMENT_KINDS, DocumentError, getDocument as getSchoolDocument, issueDocument as issueSchoolDocument, listDocuments as listSchoolDocuments, reissueDocument as reissueSchoolDocument, renderDocumentVerificationHtml, revokeDocument as revokeSchoolDocument, verifyDocument as verifySchoolDocument } from './schoolDocuments'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
@@ -23846,7 +23848,7 @@ app.post('/api/people', authenticate, async (c) => {
       `INSERT INTO users (id, email, name, role, primary_role, employment_category, tenantId, status, createdAt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(email) DO UPDATE SET name=excluded.name, role=excluded.role, primary_role=excluded.primary_role, employment_category=excluded.employment_category, tenantId=excluded.tenantId, status='active'`
-    ).bind(userId, email, name, primaryRole, primaryRole, deriveEmploymentCategory(primaryRole, userSettings.employmentCategory, mergedRoles), tenantId, 'active', new Date().toISOString()).run()
+    ).bind(userId, email, personName(name, primaryRole), primaryRole, primaryRole, deriveEmploymentCategory(primaryRole, userSettings.employmentCategory, mergedRoles), tenantId, 'active', new Date().toISOString()).run()
 
     const saved = await c.env.APP_DB.prepare(
       `SELECT id, email, name, role, primary_role, employment_category, status, createdAt, tenantId FROM users WHERE email = ?`
@@ -24029,7 +24031,7 @@ app.post('/api/people/bulk', authenticate, async (c) => {
         `INSERT INTO users (id, email, name, role, primary_role, employment_category, tenantId, status, createdAt)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(email) DO UPDATE SET name=excluded.name, role=excluded.role, primary_role=excluded.primary_role, employment_category=excluded.employment_category, tenantId=excluded.tenantId, status='active'`
-      ).bind(userId, normalizedEmail, name, primaryRole, primaryRole, deriveEmploymentCategory(primaryRole, userSettings.employmentCategory, mergedRoles), tenantId, 'active', new Date().toISOString()).run()
+      ).bind(userId, normalizedEmail, personName(name, primaryRole), primaryRole, primaryRole, deriveEmploymentCategory(primaryRole, userSettings.employmentCategory, mergedRoles), tenantId, 'active', new Date().toISOString()).run()
 
       const savedUser = await c.env.APP_DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(normalizedEmail).first() as Record<string, any> | null
       const actualUserId = String(savedUser?.id || userId)
@@ -24132,7 +24134,7 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
     }, String(row?.password || 'abcABC@123'))
     await env.APP_DB.prepare(
       `INSERT INTO users (id, email, name, role, primary_role, employment_category, tenantId, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET name=excluded.name, status='active'`,
-    ).bind(userId, email, name, primaryRole, primaryRole, deriveEmploymentCategory(primaryRole, undefined, mergedRoles), tenantId, 'active', new Date().toISOString()).run()
+    ).bind(userId, email, personName(name, primaryRole), primaryRole, primaryRole, deriveEmploymentCategory(primaryRole, undefined, mergedRoles), tenantId, 'active', new Date().toISOString()).run()
     const saved = await env.APP_DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(email).first() as any
     actualUserId = String(saved?.id || userId)
     const nextSettings = await ensureStudentPublicId(env.APP_DB, { tenantId, userId: actualUserId, settingsKey: email, settings: userSettings }) || userSettings
@@ -24784,7 +24786,7 @@ app.put('/api/people/:userId', authenticate, async (c) => {
       return c.json({ error: 'Only linked student profiles can be updated from a parent account.' }, 403)
     }
 
-    const normalizedName = payload.name !== undefined ? sanitizeProfileText(payload.name, 160) : undefined
+    const normalizedName = payload.name !== undefined ? personName(sanitizeProfileText(payload.name, 160), existingUser.role) : undefined
     if (payload.name !== undefined && !normalizedName) {
       return c.json({ error: 'Name is required.' }, 400)
     }
@@ -25167,7 +25169,7 @@ async function createFamilyAccount(db: D1Database, options: { tenantId: string, 
     ...(options.klass ? { classId: options.klass.id, className: options.klass.name, classArm: options.klass.arm || null } : {}),
   }, 'abcABC@123')
   await db.prepare(`INSERT INTO users (id, email, name, role, primary_role, employment_category, tenantId, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
-    .bind(userId, options.email, options.name, options.role, options.role, deriveEmploymentCategory(options.role), options.tenantId, new Date().toISOString()).run()
+    .bind(userId, options.email, personName(options.name, options.role), options.role, options.role, deriveEmploymentCategory(options.role), options.tenantId, new Date().toISOString()).run()
   const next = await ensureStudentPublicId(db, { tenantId: options.tenantId, userId, settingsKey: options.email, settings }) || settings
   await upsertSettings(db, options.email, next)
   await syncUserRoleRecords(db, { tenantId: options.tenantId, userId, primaryRole: options.role, roles: [options.role] })
@@ -43689,6 +43691,8 @@ export default {
     if (questionsOn) ctx.waitUntil(runHarvestTick(harvestDeps(env as any)).catch(error => console.error('Harvester failed', error)))
     if (queueMinute) {
       ctx.waitUntil(runDueBulkResultsJobs(env).catch(() => {}))
+      // One-off: existing students' names into title case, a chunk a run until done (then one in-memory check).
+      ctx.waitUntil(tidyStudentNamesTick(env.APP_DB).catch(error => console.error('Name tidy failed', error)))
       // Scheduled class hand-ins (an indexed read that finds nothing when none are due).
       ctx.waitUntil(runDueScheduledHandIns(env.APP_DB).catch(error => console.error('Scheduled hand-ins failed', error)))
       // Curriculum / syllabus PDFs, read a piece at a time whether or not the uploader is online.
