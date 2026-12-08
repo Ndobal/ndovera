@@ -401,6 +401,8 @@ import type { ListScope as TicketListScope, TicketViewer } from './supportTicket
 import { MODULE_EDITORS, ModuleError, isModuleOn, moduleForApiPath, saveModuleChoices, schoolModules } from './schoolModules'
 import { PROC_APPROVERS, PROC_MANAGERS, ProcurementError, addAssetEvent as addProcAssetEvent, cancelOrder as cancelProcOrder, cancelRequest as cancelProcRequest, createOrder as createProcOrder, decideRequest as decideProcRequest, disposeAsset as disposeProcAsset, getAsset as getProcAsset, getOrder as getProcOrder, listAssets as listProcAssets, listOrders as listProcOrders, listRequests as listProcRequests, listSuppliers as listProcSuppliers, procurementSummary, raiseRequest as raiseProcRequest, receiveGoods as receiveProcGoods, recordInvoice as recordProcInvoice, recordPayment as recordProcPayment, saveAsset as saveProcAsset, saveSupplier as saveProcSupplier } from './procurement'
 import type { ProcActor } from './procurement'
+import { HOSTEL_LEADERS, HostelError, allocateBed as allocateHostelBed, childBoarding as hostelChildBoarding, currentBoarders as currentHostelBoarders, endAllocation as endHostelAllocation, finishRepair as finishHostelRepair, listExeats as listHostelExeats, listHostels as listHostelsFor, listRepairs as listHostelRepairs, listVisits as listHostelVisits, moveExeat as moveHostelExeat, recordVisit as recordHostelVisit, reportRepair as reportHostelRepair, requestExeat as requestHostelExeat, rollsFor as hostelRollsFor, runs as runsHostel, saveHostel as saveHostelRecord, saveRoom as saveHostelRoom, takeRoll as takeHostelRoll, visitLeft as hostelVisitLeft } from './hostel'
+import type { HostelActor } from './hostel'
 import { DOCUMENT_ISSUERS, DOCUMENT_KINDS, DocumentError, getDocument as getSchoolDocument, issueDocument as issueSchoolDocument, listDocuments as listSchoolDocuments, reissueDocument as reissueSchoolDocument, renderDocumentVerificationHtml, revokeDocument as revokeSchoolDocument, verifyDocument as verifySchoolDocument } from './schoolDocuments'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
@@ -12057,6 +12059,199 @@ app.post('/api/procurement/assets/:id/maintenance', authenticate, async (c) => {
 app.post('/api/procurement/assets/:id/dispose', authenticate, async (c) => {
   try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, asset: await disposeProcAsset(c.env.APP_DB, tenantId, actor, c.req.param('id'), (await c.req.json().catch(() => ({})) as Record<string, any>).note) }) }
   catch (error) { return procFailure(c, error, 'Could not dispose of the asset.') }
+})
+
+// ─── Hostel and boarding (hostel.ts) ─────────────────────────────────────────
+// Off until the school turns it on. Leaders set up hostels and rooms; supervisors allocate beds,
+// take the roll, handle exeats, visitors and repairs. Parents see their children's boarding.
+
+function hostelFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof HostelError || error instanceof TransportError) return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+async function hostelActor(c: any) {
+  const base = await transportActor(c)
+  const roles = [...new Set([base.role, ...base.roles].map(role => normalizeRole(String(role || ''))).filter(Boolean))]
+  const actor: HostelActor = { id: base.actorId, name: base.actorName, leader: roles.some(role => HOSTEL_LEADERS.includes(role)) }
+  return { ...base, actor, staff: !NOT_STAFF.includes(base.role), parent: base.role === 'parent' }
+}
+
+/** A student of this school, with their class and current hostel (if boarding). */
+async function hostelStudent(db: D1Database, tenantId: string, studentId: unknown) {
+  const id = String(studentId || '').slice(0, 200)
+  const row = await db.prepare(`SELECT id, name, role FROM users WHERE id = ? AND tenantId = ?`).bind(id, tenantId).first().catch(() => null) as Record<string, any> | null
+  if (!row || normalizeRole(String(row.role || '')) !== 'student') throw new HostelError('Choose a student of this school.', 404)
+  const person = (await transportPeople(db, tenantId, [id])).get(id)
+  const bed = (await currentHostelBoarders(db, tenantId)).find(b => b.studentId === id)
+  return { id, name: String(row.name || ''), className: person?.className || '', hostelId: bed?.hostelId || '' }
+}
+
+async function hostelParentNotice(db: D1Database, tenantId: string, studentId: string, title: string, body: string) {
+  const parents = ((await db.prepare(`SELECT DISTINCT parent_id FROM parent_student_links WHERE tenant_id = ? AND student_id = ? LIMIT 4`).bind(tenantId, studentId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  if (!parents.length) return
+  await ensureEngineTables(db)
+  const at = new Date().toISOString()
+  await db.batch(parents.map(row => db.prepare(`INSERT INTO comm_inbox (id, tenant_id, user_id, event_id, title, body, link, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(`cib_${crypto.randomUUID()}`, tenantId, String(row.parent_id), `hostel:${Date.now()}`, title.slice(0, 200), body.slice(0, 2000), '/roles/parent/hostel', at)))
+}
+
+app.get('/api/hostel/context', authenticate, async (c) => {
+  try {
+    const { actor, tenantId, staff, parent, role, settings } = await hostelActor(c)
+    const db = c.env.APP_DB
+    if (parent) {
+      const ids = await transportChildIds(db, tenantId, actor.id, role, settings)
+      const people = await transportPeople(db, tenantId, ids.slice(0, 10))
+      return c.json({ success: true, view: 'parent', children: ids.slice(0, 10).map(id => ({ id, name: people.get(id)?.name || '' })).filter(child => child.name), ...await hostelChildBoarding(db, tenantId, ids) })
+    }
+    if (!staff) {
+      return c.json({ success: true, view: 'student', ...await hostelChildBoarding(db, tenantId, [actor.id]) })
+    }
+    const hostels = await listHostelsFor(db, tenantId)
+    const mine = hostels.filter(h => runsHostel(actor, h)).map(h => h.id)
+    const [exeats, repairs, visits] = await Promise.all([listHostelExeats(db, tenantId), listHostelRepairs(db, tenantId), listHostelVisits(db, tenantId)])
+    return c.json({ success: true, view: 'staff', me: { id: actor.id, name: actor.name }, leader: actor.leader, myHostels: mine, hostels, exeats, repairs, visits })
+  } catch (error) { return hostelFailure(c, error, 'Could not load the hostel.') }
+})
+
+app.get('/api/hostel/students', authenticate, async (c) => {
+  try {
+    const { tenantId, staff } = await hostelActor(c)
+    if (!staff) throw new HostelError('Only staff search students here.', 403)
+    const q = String(c.req.query('q') || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (q.length < 2) return c.json({ success: true, students: [] })
+    if (c.req.query('staff') === '1') {
+      const staffRows = ((await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND name LIKE ? AND (status IS NULL OR lower(status) = 'active') ORDER BY name LIMIT 40`).bind(tenantId, `%${q}%`).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+      return c.json({ success: true, students: staffRows.filter(row => !NOT_STAFF.includes(normalizeRole(String(row.role || '')))).slice(0, 20).map(row => ({ id: String(row.id), name: String(row.name || ''), className: String(row.role || '') })) })
+    }
+    const rows = ((await c.env.APP_DB.prepare(`SELECT id, name FROM users WHERE tenantId = ? AND lower(role) = 'student' AND name LIKE ? AND (status IS NULL OR lower(status) = 'active') ORDER BY name LIMIT 20`).bind(tenantId, `%${q}%`).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+    const people = await transportPeople(c.env.APP_DB, tenantId, rows.map(row => String(row.id)))
+    return c.json({ success: true, students: rows.map(row => ({ id: String(row.id), name: String(row.name || ''), className: people.get(String(row.id))?.className || '' })) })
+  } catch (error) { return hostelFailure(c, error, 'Could not search.') }
+})
+
+app.post('/api/hostel/hostels', authenticate, async (c) => {
+  try {
+    const { actor, tenantId } = await hostelActor(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const ids = (Array.isArray(body.supervisorIds) ? body.supervisorIds : []).slice(0, 10).map(String)
+    const supervisors = ids.length ? ((await c.env.APP_DB.prepare(`SELECT id, name, role FROM users WHERE tenantId = ? AND id IN (SELECT value FROM json_each(?)) LIMIT 10`).bind(tenantId, JSON.stringify(ids)).all()).results || [])
+      .filter((row: any) => !NOT_STAFF.includes(normalizeRole(String(row.role || '')))).map((row: any) => ({ id: String(row.id), name: String(row.name || '') })) : []
+    const id = await saveHostelRecord(c.env.APP_DB, tenantId, actor, body, supervisors)
+    return c.json({ success: true, id, hostels: await listHostelsFor(c.env.APP_DB, tenantId) })
+  } catch (error) { return hostelFailure(c, error, 'Could not save the hostel.') }
+})
+
+app.post('/api/hostel/rooms', authenticate, async (c) => {
+  try {
+    const { actor, tenantId } = await hostelActor(c)
+    await saveHostelRoom(c.env.APP_DB, tenantId, actor, await c.req.json().catch(() => ({})))
+    return c.json({ success: true, hostels: await listHostelsFor(c.env.APP_DB, tenantId) })
+  } catch (error) { return hostelFailure(c, error, 'Could not save the room.') }
+})
+
+app.post('/api/hostel/allocations', authenticate, async (c) => {
+  try {
+    const { actor, tenantId } = await hostelActor(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const student = await hostelStudent(c.env.APP_DB, tenantId, body.studentId)
+    const allocation = await allocateHostelBed(c.env.APP_DB, tenantId, actor, body, student)
+    await hostelParentNotice(c.env.APP_DB, tenantId, student.id, `${student.name} has a hostel bed`, `Bed ${allocation.bedNo} from ${allocation.startDate} (${allocation.boardingType === 'weekly' ? 'weekly' : 'full'} boarding).`).catch(() => null)
+    return c.json({ success: true, allocation, hostels: await listHostelsFor(c.env.APP_DB, tenantId) }, 201)
+  } catch (error) { return hostelFailure(c, error, 'Could not allocate the bed.') }
+})
+
+app.post('/api/hostel/allocations/:id/end', authenticate, async (c) => {
+  try {
+    const { actor, tenantId } = await hostelActor(c)
+    await endHostelAllocation(c.env.APP_DB, tenantId, actor, c.req.param('id'), await c.req.json().catch(() => ({})))
+    return c.json({ success: true, hostels: await listHostelsFor(c.env.APP_DB, tenantId) })
+  } catch (error) { return hostelFailure(c, error, 'Could not end the stay.') }
+})
+
+app.get('/api/hostel/roll', authenticate, async (c) => {
+  try {
+    const { tenantId, staff } = await hostelActor(c)
+    if (!staff) throw new HostelError('Only staff see the roll.', 403)
+    const hostelId = String(c.req.query('hostelId') || '')
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(c.req.query('date') || '')) ? String(c.req.query('date')) : new Date(Date.now() + 3600_000).toISOString().slice(0, 10)
+    const [boarders, rolls] = await Promise.all([currentHostelBoarders(c.env.APP_DB, tenantId, hostelId), hostelRollsFor(c.env.APP_DB, tenantId, hostelId, date)])
+    return c.json({ success: true, date, boarders, rolls })
+  } catch (error) { return hostelFailure(c, error, 'Could not load the roll.') }
+})
+
+app.post('/api/hostel/roll', authenticate, async (c) => {
+  try { const { actor, tenantId } = await hostelActor(c); return c.json({ success: true, roll: await takeHostelRoll(c.env.APP_DB, tenantId, actor, await c.req.json().catch(() => ({}))) }) }
+  catch (error) { return hostelFailure(c, error, 'Could not save the roll.') }
+})
+
+app.post('/api/hostel/exeats', authenticate, async (c) => {
+  try {
+    const { actor, tenantId, staff, parent, role, settings } = await hostelActor(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    if (parent) {
+      const ids = await transportChildIds(c.env.APP_DB, tenantId, actor.id, role, settings)
+      if (!ids.includes(String(body.studentId))) throw new HostelError('Choose one of your children.')
+    } else if (!staff) throw new HostelError('A parent or hostel staff ask for an exeat.', 403)
+    const student = await hostelStudent(c.env.APP_DB, tenantId, body.studentId)
+    if (!student.hostelId) throw new HostelError(`${student.name} is not a boarder.`)
+    const exeat = await requestHostelExeat(c.env.APP_DB, tenantId, { name: actor.name, staff }, student, body)
+    if (staff) await hostelParentNotice(c.env.APP_DB, tenantId, student.id, `Exeat for ${student.name}`, `Out ${exeat.leavesOn}, back by ${exeat.returnsBy}: ${exeat.reason}`).catch(() => null)
+    return c.json({ success: true, exeat }, 201)
+  } catch (error) { return hostelFailure(c, error, 'Could not record the exeat.') }
+})
+
+app.post('/api/hostel/exeats/:id/:step', authenticate, async (c) => {
+  try {
+    const { actor, tenantId } = await hostelActor(c)
+    const exeat = await moveHostelExeat(c.env.APP_DB, tenantId, actor, c.req.param('id'), c.req.param('step'))
+    const words: Record<string, string> = { approved: 'approved', declined: 'declined', out: 'has left school', returned: 'is back in school', cancelled: 'cancelled' }
+    await hostelParentNotice(c.env.APP_DB, tenantId, exeat.studentId, `Exeat: ${exeat.studentName} ${words[exeat.status] || exeat.status}`, `${exeat.leavesOn} to ${exeat.returnsBy}: ${exeat.reason}`).catch(() => null)
+    return c.json({ success: true, exeat })
+  } catch (error) { return hostelFailure(c, error, 'Could not update the exeat.') }
+})
+
+app.post('/api/hostel/visits', authenticate, async (c) => {
+  try {
+    const { actor, tenantId, staff } = await hostelActor(c)
+    if (!staff) throw new HostelError('Hostel staff record visitors.', 403)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const student = await hostelStudent(c.env.APP_DB, tenantId, body.studentId)
+    await recordHostelVisit(c.env.APP_DB, tenantId, actor, student, body)
+    await hostelParentNotice(c.env.APP_DB, tenantId, student.id, `Visitor for ${student.name}`, `${String(body.visitorName || '').slice(0, 80)} signed in to visit.`).catch(() => null)
+    return c.json({ success: true, visits: await listHostelVisits(c.env.APP_DB, tenantId) })
+  } catch (error) { return hostelFailure(c, error, 'Could not record the visit.') }
+})
+app.post('/api/hostel/visits/:id/left', authenticate, async (c) => {
+  try { const { tenantId, staff } = await hostelActor(c); if (!staff) throw new HostelError('Hostel staff sign visitors out.', 403); await hostelVisitLeft(c.env.APP_DB, tenantId, c.req.param('id')); return c.json({ success: true, visits: await listHostelVisits(c.env.APP_DB, tenantId) }) }
+  catch (error) { return hostelFailure(c, error, 'Could not sign the visitor out.') }
+})
+
+app.post('/api/hostel/repairs', authenticate, async (c) => {
+  try { const { actor, tenantId } = await hostelActor(c); await reportHostelRepair(c.env.APP_DB, tenantId, actor, await c.req.json().catch(() => ({}))); return c.json({ success: true, repairs: await listHostelRepairs(c.env.APP_DB, tenantId) }) }
+  catch (error) { return hostelFailure(c, error, 'Could not report the repair.') }
+})
+app.post('/api/hostel/repairs/:id/done', authenticate, async (c) => {
+  try { const { actor, tenantId } = await hostelActor(c); await finishHostelRepair(c.env.APP_DB, tenantId, actor, c.req.param('id'), (await c.req.json().catch(() => ({})) as Record<string, any>).note); return c.json({ success: true, repairs: await listHostelRepairs(c.env.APP_DB, tenantId) }) }
+  catch (error) { return hostelFailure(c, error, 'Could not close the repair.') }
+})
+
+/** Current boarders by each hostel's boarding-fee item, for billing through Fees' optional items. */
+app.get('/api/hostel/fee-takers', authenticate, async (c) => {
+  try {
+    const { tenantId, staff } = await hostelActor(c)
+    if (!staff) throw new HostelError('Only staff see this.', 403)
+    const [hostels, boarders] = await Promise.all([listHostelsFor(c.env.APP_DB, tenantId), currentHostelBoarders(c.env.APP_DB, tenantId)])
+    const byItem = new Map<string, string[]>()
+    for (const hostel of hostels) {
+      if (!hostel.feeItem) continue
+      const key = hostel.feeItem
+      byItem.set(key, [...(byItem.get(key) || []), ...boarders.filter(b => b.hostelId === hostel.id).map(b => b.studentId)])
+    }
+    return c.json({ success: true, items: [...byItem.entries()].map(([item, studentIds]) => ({ item, studentIds: [...new Set(studentIds)] })) })
+  } catch (error) { return hostelFailure(c, error, 'Could not list the boarders.') }
 })
 
 // ─── Parent–teacher meetings (meetings.ts) ───────────────────────────────────

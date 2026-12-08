@@ -125,6 +125,12 @@ export function getRoleSidebarItems(roleKey) {
     const insertAt = settingsIndex >= 0 ? settingsIndex : items.length;
     items = [...items.slice(0, insertAt), { name: 'Purchasing', path: `/roles/${roleKey}/procurement` }, ...items.slice(insertAt)];
   }
+  // Hostel and boarding: hidden while the school has it turned off (it starts off).
+  if (['owner', 'hos', 'parent', 'student'].includes(roleKey) && !items.some(item => String(item.path || '').endsWith('/hostel'))) {
+    const settingsIndex = items.findIndex(item => String(item.path || '').endsWith('/settings'));
+    const insertAt = settingsIndex >= 0 ? settingsIndex : items.length;
+    items = [...items.slice(0, insertAt), { name: 'Hostel', path: `/roles/${roleKey}/hostel` }, ...items.slice(insertAt)];
+  }
   // Anyone at a school raises tickets and complaints (and handlers work on them) in one place.
   if (!['ami', 'shareholder', 'growthpartner'].includes(roleKey) && !items.some(item => String(item.path || '').endsWith('/helpdesk'))) {
     const settingsIndex = items.findIndex(item => String(item.path || '').endsWith('/settings'));
@@ -472,8 +478,7 @@ function buildRoleSidebarItems(roleKey) {
     return [
       { name: 'Overview', path: '/roles/hostel' },
       { name: 'Admissions', path: '/roles/hostel/admissions' },
-      { name: 'Rooms', path: '/roles/hostel/rooms' },
-      { name: 'Attendance', path: '/roles/hostel/attendance' },
+      { name: 'Hostel & Boarders', path: '/roles/hostel/hostel' },
       { name: 'Welfare', path: '/roles/hostel/welfare' },
       { name: 'Incidents', path: '/roles/hostel/incidents' },
       { name: 'Reports', path: '/roles/hostel/reports' },

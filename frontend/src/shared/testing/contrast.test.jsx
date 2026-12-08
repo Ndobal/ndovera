@@ -64,6 +64,8 @@ import * as meetingsMock from '../../features/meetings/meetingsApi';
 import DocumentsPage from '../../features/documents/DocumentsPage';
 import HelpdeskPage from '../../features/helpdesk/HelpdeskPage';
 import ProcurementPage from '../../features/procurement/ProcurementPage';
+import HostelPage from '../../features/hostel/HostelPage';
+import * as hostelMock from '../../features/hostel/hostelApi';
 import * as procurementMock from '../../features/procurement/procurementApi';
 import SchoolFeaturesPanel from '../../features/school/components/SchoolFeaturesPanel';
 import * as schoolModulesMock from '../../shared/hooks/useSchoolModules';
@@ -121,6 +123,7 @@ jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.re
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
 jest.mock('../../shared/hooks/useSchoolModules', () => ({ __esModule: true, ...jest.requireActual('../../shared/hooks/useSchoolModules'), fetchSchoolModules: jest.fn() }));
+jest.mock('../../features/hostel/hostelApi', () => ({ __esModule: true, ...jest.requireActual('../../features/hostel/hostelApi'), getHostel: jest.fn(), getRoll: jest.fn() }));
 jest.mock('../../features/procurement/procurementApi', () => ({ __esModule: true, ...jest.requireActual('../../features/procurement/procurementApi'), getPurchasing: jest.fn(), listRequests: jest.fn(), listOrders: jest.fn(), getOrder: jest.fn(), listAssets: jest.fn() }));
 jest.mock('../../features/helpdesk/helpdeskApi', () => ({ ...jest.requireActual('../../features/helpdesk/helpdeskApi'), getHelpdeskContext: jest.fn(), listTickets: jest.fn(), getTicket: jest.fn(), getTicketReport: jest.fn() }));
 jest.mock('../../features/documents/documentsApi', () => ({ ...jest.requireActual('../../features/documents/documentsApi'), listDocuments: jest.fn(), findPeople: jest.fn() }));
@@ -1075,4 +1078,28 @@ test('Purchasing is readable: summary, requests, an order, assets and suppliers'
   expectReadable(page.container, 'Purchasing (assets)');
   fireEvent.click(screen.getByRole('tab', { name: 'Suppliers' }));
   expectReadable(page.container, 'Purchasing (suppliers)');
+});
+
+test('Hostel is readable: beds, roll, exeats, and the parent view', async () => {
+  const hostel = { id: 'h1', name: 'Queens House', gender: 'girls', feeItem: 'Boarding fee', supervisors: [{ id: 'm', name: 'Mrs Matron' }], beds: 2, occupied: 1, free: 1,
+    rooms: [{ id: 'r1', name: 'Room 1', floor: 'Ground', beds: 2, occupants: [{ id: 'a1', roomId: 'r1', bedNo: 1, studentId: 's', studentName: 'Ada Obi', className: 'JSS 1' }] }] };
+  const exeat = { id: 'e1', studentId: 's', studentName: 'Ada Obi', reason: 'Wedding', leavesOn: '2026-12-09', returnsBy: '2026-12-10', collectedBy: 'Mrs Obi', status: 'out', late: true, requestedBy: 'Mrs Obi', decidedBy: 'Mrs Matron' };
+  hostelMock.getHostel.mockResolvedValue({ success: true, view: 'staff', me: { id: 'o', name: 'Owner' }, leader: true, myHostels: [], hostels: [hostel], exeats: [exeat, { ...exeat, id: 'e2', status: 'requested', late: false }], repairs: [{ id: 'x', hostelId: 'h1', roomId: 'r1', issue: 'Broken latch', reportedBy: 'Mrs Matron', createdAt: '2026-12-08' }], visits: [] });
+  hostelMock.getRoll.mockResolvedValue({ success: true, date: '2026-12-08', boarders: [{ studentId: 's', studentName: 'Ada Obi', bedNo: 1 }], rolls: [] });
+  const page = render(<HostelPage />);
+  await screen.findByText('Queens House');
+  expectReadable(page.container, 'Hostel (beds)');
+  fireEvent.click(screen.getByRole('button', { name: 'Roll call' }));
+  await screen.findByText(/bed 1/);
+  expectReadable(page.container, 'Hostel (roll)');
+  fireEvent.click(screen.getByRole('button', { name: /Exeats/ }));
+  await screen.findByText('Late back');
+  expectReadable(page.container, 'Hostel (exeats)');
+  fireEvent.click(screen.getByRole('button', { name: 'Repairs' }));
+  expectReadable(page.container, 'Hostel (repairs)');
+  page.unmount();
+  hostelMock.getHostel.mockResolvedValue({ success: true, view: 'parent', children: [{ id: 's', name: 'Ada Obi' }], beds: [{ id: 'a1', studentId: 's', studentName: 'Ada Obi', hostelName: 'Queens House', roomName: 'Room 1', bedNo: 1, boardingType: 'full', startDate: '2026-12-01' }], exeats: [exeat], visits: [] });
+  const parent = render(<HostelPage />);
+  await screen.findByText(/Queens House, Room 1/);
+  expectReadable(parent.container, 'Hostel (parent)');
 });
