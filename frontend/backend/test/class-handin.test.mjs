@@ -615,3 +615,18 @@ test('approved results can be scheduled: they wait, publish when due, skip a cla
   await runCron()
   assert.equal(status(), 'published')
 })
+
+test('a score kept for a subject removed from the class shows on neither the sheet nor the result', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50], ['s-2', 12, 10, 40]]))
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('e1', [['s-1', 2, 0, 0]]))
+  // English is taken off JSS 1 after a score was typed (the score row stays saved).
+  db.db.prepare(`DELETE FROM subjects WHERE id = 'e1'`).run()
+  const sheet = (await call(db, 'hos', 'GET', '/api/results/sheet?classId=jss1')).body
+  assert.deepEqual([...new Set(sheet.entries.map(entry => entry.subjectId))], ['m1'])
+  assert.ok(db.db.prepare(`SELECT COUNT(*) AS n FROM result_ca_entries WHERE subject_id = 'e1'`).get().n >= 1, 'kept, not deleted')
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+  const preview = (await call(db, 'hos', 'GET', '/api/results/preview?classId=jss1&studentId=s-1')).body
+  assert.deepEqual(preview.publications[0].payload.subjects.map(row => row.subjectName), ['Mathematics'])
+})

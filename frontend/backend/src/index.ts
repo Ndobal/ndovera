@@ -2270,12 +2270,15 @@ async function autoReportDetails(db: D1Database, tenantId: string, classId: stri
 /** The result payloads, with the 1st- and 2nd-term totals and the report-card details loaded when the term's template needs them. */
 async function buildResultPayloadsWithHistory(db: D1Database, tenantId: string, params: Parameters<typeof buildPublishedResultPayloads>[0], options: { publisherId?: string } = {}) {
   // A subject a student does not take is left off their result (any score entered is kept).
-  const [excluded, offResult] = await Promise.all([
+  const [excluded, offResult, classSubjects] = await Promise.all([
     listClassSubjectExclusions(db, tenantId, String(params.batch?.classId || '')),
     offResultSubjectIds(db, tenantId, String(params.batch?.classId || '')),
+    classSubjectIds(db, tenantId, String(params.batch?.classId || '')),
   ])
-  if (Object.keys(excluded).length || offResult.size) {
-    params = { ...params, entries: params.entries.filter(entry => !offResult.has(String(entry.subjectId || '')) && !(excluded[String(entry.subjectId || '')] || []).includes(String(entry.studentId || ''))) }
+  // A score kept for a subject the class no longer has (removed from it) is left off too.
+  const stray = (subjectId: string) => classSubjects.size > 0 && !classSubjects.has(subjectId)
+  if (Object.keys(excluded).length || offResult.size || params.entries.some(entry => stray(String(entry.subjectId || '')))) {
+    params = { ...params, entries: params.entries.filter(entry => !offResult.has(String(entry.subjectId || '')) && !stray(String(entry.subjectId || '')) && !(excluded[String(entry.subjectId || '')] || []).includes(String(entry.studentId || ''))) }
   }
   const template = progressTemplate(templateForTerm(params.settings, params.batch?.termName))
   const studentIds = params.students.map(student => String(student.id || ''))
@@ -30644,6 +30647,14 @@ async function offResultSubjectIds(db: D1Database, tenantId: string, classId: st
   return new Set(rows.map(row => String(row.id)))
 }
 
+/** The class's own subjects (a saved score for any other subject is kept but shown nowhere). */
+async function classSubjectIds(db: D1Database, tenantId: string, classId: string) {
+  if (!tenantId || !classId) return new Set<string>()
+  const rows = await db.prepare(`SELECT id FROM subjects WHERE tenantId = ? AND classId = ? LIMIT 100`).bind(tenantId, classId).all()
+    .then(result => (result.results || []) as Record<string, any>[]).catch(() => [] as Record<string, any>[])
+  return new Set(rows.map(row => String(row.id)))
+}
+
 async function listClassSubjectExclusions(db: D1Database, tenantId: string, classId: string) {
   const rows = await db.prepare(`SELECT subjectId, studentId FROM subject_exclusions WHERE tenantId = ? AND classId = ?`)
     .bind(tenantId, classId).all().then(result => (result.results || []) as Record<string, any>[]).catch(() => [] as Record<string, any>[])
@@ -30806,7 +30817,8 @@ app.get('/api/results/sheet', authenticate, async (c) => {
     exclusions,
     students: workspace.students,
     batch,
-    entries,
+    // A score kept for a subject removed from the class stays saved but off the sheet.
+    entries: !practice && access.subjectRows.length ? entries.filter(entry => access.subjectRows.some(subject => String(subject.id) === String(entry.subjectId || ''))) : entries,
     profiles,
   })
 })
