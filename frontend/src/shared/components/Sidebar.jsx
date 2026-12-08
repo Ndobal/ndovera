@@ -12,6 +12,7 @@ import { buildSearchIndex, searchIndex } from './sidebarSearch';
 import { activeGroupKey, groupSidebarItems } from './sidebarGroups';
 import { HELP_ARTICLES } from '../../features/help/helpArticles';
 import useFeatureFlags from '../hooks/useFeatureFlags';
+import useSchoolModules, { isPathOff } from '../hooks/useSchoolModules';
 import { getTenantPwaInfo } from '../hooks/useTenantPwaManifest';
 import StaffSubmissionPanel from '../../features/submissions/StaffSubmissionPanel';
 
@@ -777,9 +778,13 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
   const adminEntry = { name: 'Library Admin', path: '/library/admin' };
   // Only library administrators may see Library Admin (removed from teachers / other staff).
   const adminRoles = new Set(['admin', 'librarian']);
+  // Features the school has turned off (Settings → Features) leave every role's sidebar.
+  const schoolModules = useSchoolModules(Boolean(roleKey) && !['ami', 'shareholder', 'growthpartner'].includes(roleKey));
+  const offPaths = schoolModules?.offPaths || [];
   const sidebarItems = ((roleKey && adminRoles.has(roleKey)) ? [...sidebarItemsWithNewsroom, adminEntry] : sidebarItemsWithNewsroom)
     .filter(item => {
       const normalizedPath = String(item.path || '').toLowerCase();
+      if (isPathOff(normalizedPath, offPaths)) return false;
       if (!featureFlags.aurasEnabled && normalizedPath.includes('/auras')) return false;
       if (!featureFlags.farmingModeEnabled && (normalizedPath.includes('/farming') || normalizedPath.includes('/cashout'))) return false;
       return true;

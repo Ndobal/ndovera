@@ -63,6 +63,8 @@ import MeetingsPage from '../../features/meetings/MeetingsPage';
 import * as meetingsMock from '../../features/meetings/meetingsApi';
 import DocumentsPage from '../../features/documents/DocumentsPage';
 import HelpdeskPage from '../../features/helpdesk/HelpdeskPage';
+import SchoolFeaturesPanel from '../../features/school/components/SchoolFeaturesPanel';
+import * as schoolModulesMock from '../../shared/hooks/useSchoolModules';
 import * as helpdeskMock from '../../features/helpdesk/helpdeskApi';
 import * as documentsMock from '../../features/documents/documentsApi';
 import SchoolEmailPanel from '../../features/communications/SchoolEmailPanel';
@@ -116,6 +118,7 @@ jest.mock('../hooks/useFeatureFlags', () => () => ({ featureFlags: { aurasEnable
 jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.requireActual('../../features/communications/communicationsApi'), getInbox: jest.fn(() => Promise.resolve({ items: [] })), getMyChoices: jest.fn(), saveMyChoices: jest.fn(() => Promise.resolve({})), markInboxRead: jest.fn(() => Promise.resolve({})) }));
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
+jest.mock('../../shared/hooks/useSchoolModules', () => ({ __esModule: true, ...jest.requireActual('../../shared/hooks/useSchoolModules'), fetchSchoolModules: jest.fn() }));
 jest.mock('../../features/helpdesk/helpdeskApi', () => ({ ...jest.requireActual('../../features/helpdesk/helpdeskApi'), getHelpdeskContext: jest.fn(), listTickets: jest.fn(), getTicket: jest.fn(), getTicketReport: jest.fn() }));
 jest.mock('../../features/documents/documentsApi', () => ({ ...jest.requireActual('../../features/documents/documentsApi'), listDocuments: jest.fn(), findPeople: jest.fn() }));
 jest.mock('../../features/canteen/canteenApi', () => ({ ...jest.requireActual('../../features/canteen/canteenApi'), getCanteen: jest.fn(), listBatches: jest.fn(), getReport: jest.fn(), getAccounts: jest.fn(), findBuyers: jest.fn() }));
@@ -1032,4 +1035,17 @@ test('Help & Complaints is readable: raising, a queue, a ticket being handled, t
   fireEvent.click(await screen.findByRole('tab', { name: 'Report' }));
   await screen.findByText('Tickets raised');
   expectReadable(page.container, 'Help & Complaints (report)');
+});
+
+test('Settings → Features is readable, editable and read-only', async () => {
+  const modules = [{ key: 'fees', group: 'Money', label: 'School fees and finance', description: 'Fees.', paths: ['fees'], on: true }, { key: 'hostel', group: 'School life', label: 'Hostel and boarding', description: 'Boarders.', paths: ['hostel'], on: false }];
+  schoolModulesMock.fetchSchoolModules.mockResolvedValue({ success: true, editable: true, modules, offPaths: ['hostel'] });
+  const editable = render(<SchoolFeaturesPanel />);
+  await screen.findByText('Features this school uses');
+  expectReadable(editable.container, 'Features (editable)');
+  editable.unmount();
+  schoolModulesMock.fetchSchoolModules.mockResolvedValue({ success: true, editable: false, modules, offPaths: ['hostel'] });
+  const readOnly = render(<SchoolFeaturesPanel />);
+  await screen.findByText(/Only the Owner or Head of School/);
+  expectReadable(readOnly.container, 'Features (read-only)');
 });

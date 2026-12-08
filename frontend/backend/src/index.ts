@@ -398,6 +398,7 @@ import {
 import { feeRedoDetail, listFeeRedos, startFeeRedo, stepFeeRedo } from './feeRedo'
 import { CATEGORIES as TICKET_CATEGORIES, DEADLINE_HOURS as TICKET_DEADLINE_HOURS, DEPARTMENTS as TICKET_DEPARTMENTS, PRIORITIES as TICKET_PRIORITIES, TICKET_LEADERS, TicketError, addNote as addSupportTicketNote, confirmTicket as confirmSupportTicket, createTicket as createSupportTicket, departmentsFor as ticketDepartmentsFor, escalateTicket as escalateSupportTicket, getTicket as getSupportTicket, listTickets as listSupportTickets, reopenTicket as reopenSupportTicket, ticketReport as supportTicketReport, updateTicket as updateSupportTicket } from './supportTickets'
 import type { ListScope as TicketListScope, TicketViewer } from './supportTickets'
+import { MODULE_EDITORS, ModuleError, isModuleOn, moduleForApiPath, saveModuleChoices, schoolModules } from './schoolModules'
 import { DOCUMENT_ISSUERS, DOCUMENT_KINDS, DocumentError, getDocument as getSchoolDocument, issueDocument as issueSchoolDocument, listDocuments as listSchoolDocuments, reissueDocument as reissueSchoolDocument, renderDocumentVerificationHtml, revokeDocument as revokeSchoolDocument, verifyDocument as verifySchoolDocument } from './schoolDocuments'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
@@ -560,6 +561,23 @@ app.use('/api/*', async (c, next) => {
   if (!tenantId || !changesSharedState(c.req.method, new URL(c.req.url).pathname, c.res.status)) return
   const bump = bumpStamps(c.env.APP_DB, [tenantScope(tenantId)]).catch(error => console.error('Change stamp not moved', error))
   try { c.executionCtx.waitUntil(bump) } catch { await bump }
+})
+
+// A feature the school has turned off (Settings → Features, schoolModules.ts) refuses its routes.
+// Only paths a feature owns are checked: one token check, and the school's choices are cached.
+app.use('/api/*', async (c, next) => {
+  const path = new URL(c.req.url).pathname
+  const feature = moduleForApiPath(path)
+  if (!feature || !c.env?.APP_DB) return next()
+  const header = c.req.header('Authorization') || ''
+  const token = header.startsWith('Bearer ') ? header.slice(7) : getCookieValue(c.req.header('Cookie'), AUTH_COOKIE_NAME)
+  if (!token) return next()
+  const decoded = await verify(token, c.env.JWT_SECRET).catch(() => null) as any
+  const tenantId = String(decoded?.payload?.tenantId || '').trim()
+  if (tenantId && !(await isModuleOn(c.env.APP_DB, tenantId, feature.key).catch(() => true))) {
+    return c.json({ success: false, featureOff: feature.key, error: `${feature.label} is turned off for this school. The Owner or Head of School can turn it on in Settings → Features.`, message: `${feature.label} is turned off for this school.` }, 403)
+  }
+  return next()
 })
 
 // School events → parent notifications (COMM_HOOKS, defined with the notification routes below).
@@ -11705,6 +11723,27 @@ async function documentVerificationResponse(c: any) {
 }
 app.get('/api/public/verify/:code', documentVerificationResponse)
 app.get('/document-verification/:code', documentVerificationResponse)
+
+// ─── The features a school uses (schoolModules.ts) ───────────────────────────
+app.get('/api/school/modules', authenticate, async (c) => {
+  const tenantId = String(c.var.user?.tenantId || '').trim()
+  return c.json({ success: true, editable: hasRequiredRole(c.var.user.role, MODULE_EDITORS), ...await schoolModules(c.env.APP_DB, tenantId) })
+})
+
+app.put('/api/school/modules', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, MODULE_EDITORS)) return c.json({ success: false, error: 'Only the Owner or Head of School choose the school’s features.' }, 403)
+  const tenantId = String(c.var.user?.tenantId || '').trim()
+  if (!tenantId) return c.json({ success: false, error: 'No school.' }, 400)
+  try {
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const result = await saveModuleChoices(c.env.APP_DB, tenantId, body.choices || {}, String(c.var.user?.name || c.var.user?.id || ''))
+    await addAudit(c.env.APP_DB, tenantId, { action: 'schoolFeaturesChanged', data: { choices: body.choices, by: c.var.user?.name || '' } }).catch(() => null)
+    return c.json({ success: true, editable: true, ...result })
+  } catch (error) {
+    if (error instanceof ModuleError) return c.json({ success: false, error: error.message }, error.status as any)
+    throw error
+  }
+})
 
 // ─── Complaints, requests and support tickets (supportTickets.ts) ────────────
 // Anyone in the school raises a ticket; its category sends it to a department. Handlers reply,
