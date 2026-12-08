@@ -114,6 +114,7 @@ const ParentHealthPage = lazyPage(() => import('./features/health/ParentHealthPa
 const MeetingsPage = lazyPage(() => import('./features/meetings/MeetingsPage'));
 const DocumentsPage = lazyPage(() => import('./features/documents/DocumentsPage'));
 const HelpdeskPage = lazyPage(() => import('./features/helpdesk/HelpdeskPage'));
+const ProcurementPage = lazyPage(() => import('./features/procurement/ProcurementPage'));
 const SchoolEventsPage = lazyPage(() => import('./features/events/SchoolEventsPage'));
 const CanteenPage = lazyPage(() => import('./features/canteen/CanteenPage'));
 const PublicHomePage = lazyPage(() => import('./features/public/pages/PublicHomePage'));
@@ -347,6 +348,8 @@ function AnimatedRoutes({ auth, onLogin }) {
         <Route path="/roles/:role/health" element={<RequireAuth auth={auth}><RouteTransition><HealthReportPage /></RouteTransition></RequireAuth>} />
         {/* Parent–teacher meetings: parents book, staff offer times and record (the server decides which view). */}
         <Route path="/roles/:role/meetings" element={<RequireAuth auth={auth}><RouteTransition><MeetingsPage /></RouteTransition></RequireAuth>} />
+        {/* Purchasing: staff ask to buy; the Owner/HoS approve; the store orders, receives and pays. */}
+        <Route path="/roles/:role/procurement" element={<RequireAuth auth={auth}><RouteTransition><ProcurementPage /></RouteTransition></RequireAuth>} />
         {/* Help & Complaints: tickets for everyone; the server decides who handles what. */}
         <Route path="/roles/:role/helpdesk" element={<RequireAuth auth={auth}><RouteTransition><HelpdeskPage /></RouteTransition></RequireAuth>} />
         {/* Official documents with a public check link: Owner/HoS/ICT issue, holders and parents see theirs. */}

@@ -119,6 +119,12 @@ export function getRoleSidebarItems(roleKey) {
     const insertAt = settingsIndex >= 0 ? settingsIndex : items.length;
     items = [...items.slice(0, insertAt), { name: 'Request an Exam', path: `/roles/${roleKey}/exam-requests` }, ...items.slice(insertAt)];
   }
+  // Every member of staff can ask to buy things; store and finance staff run the rest there.
+  if (!['ami', 'shareholder', 'growthpartner', 'student', 'parent'].includes(roleKey) && !items.some(item => String(item.path || '').endsWith('/procurement'))) {
+    const settingsIndex = items.findIndex(item => String(item.path || '').endsWith('/settings'));
+    const insertAt = settingsIndex >= 0 ? settingsIndex : items.length;
+    items = [...items.slice(0, insertAt), { name: 'Purchasing', path: `/roles/${roleKey}/procurement` }, ...items.slice(insertAt)];
+  }
   // Anyone at a school raises tickets and complaints (and handlers work on them) in one place.
   if (!['ami', 'shareholder', 'growthpartner'].includes(roleKey) && !items.some(item => String(item.path || '').endsWith('/helpdesk'))) {
     const settingsIndex = items.findIndex(item => String(item.path || '').endsWith('/settings'));

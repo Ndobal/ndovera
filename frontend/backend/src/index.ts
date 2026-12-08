@@ -399,6 +399,8 @@ import { feeRedoDetail, listFeeRedos, startFeeRedo, stepFeeRedo } from './feeRed
 import { CATEGORIES as TICKET_CATEGORIES, DEADLINE_HOURS as TICKET_DEADLINE_HOURS, DEPARTMENTS as TICKET_DEPARTMENTS, PRIORITIES as TICKET_PRIORITIES, TICKET_LEADERS, TicketError, addNote as addSupportTicketNote, confirmTicket as confirmSupportTicket, createTicket as createSupportTicket, departmentsFor as ticketDepartmentsFor, escalateTicket as escalateSupportTicket, getTicket as getSupportTicket, listTickets as listSupportTickets, reopenTicket as reopenSupportTicket, ticketReport as supportTicketReport, updateTicket as updateSupportTicket } from './supportTickets'
 import type { ListScope as TicketListScope, TicketViewer } from './supportTickets'
 import { MODULE_EDITORS, ModuleError, isModuleOn, moduleForApiPath, saveModuleChoices, schoolModules } from './schoolModules'
+import { PROC_APPROVERS, PROC_MANAGERS, ProcurementError, addAssetEvent as addProcAssetEvent, cancelOrder as cancelProcOrder, cancelRequest as cancelProcRequest, createOrder as createProcOrder, decideRequest as decideProcRequest, disposeAsset as disposeProcAsset, getAsset as getProcAsset, getOrder as getProcOrder, listAssets as listProcAssets, listOrders as listProcOrders, listRequests as listProcRequests, listSuppliers as listProcSuppliers, procurementSummary, raiseRequest as raiseProcRequest, receiveGoods as receiveProcGoods, recordInvoice as recordProcInvoice, recordPayment as recordProcPayment, saveAsset as saveProcAsset, saveSupplier as saveProcSupplier } from './procurement'
+import type { ProcActor } from './procurement'
 import { DOCUMENT_ISSUERS, DOCUMENT_KINDS, DocumentError, getDocument as getSchoolDocument, issueDocument as issueSchoolDocument, listDocuments as listSchoolDocuments, reissueDocument as reissueSchoolDocument, renderDocumentVerificationHtml, revokeDocument as revokeSchoolDocument, verifyDocument as verifySchoolDocument } from './schoolDocuments'
 import {
   CurriculumError, EXAM_CATALOG, addCurriculumTopics, addSpecTopics, autoMapSpec, curriculaForSchool, curriculumImportPrompt, deleteCurriculum, importContext, withImportDefaults,
@@ -11930,6 +11932,131 @@ app.post('/api/tickets/:id/reopen', authenticate, async (c) => {
     await ticketNotice(db, tenantId, to, `Reopened: ${ticket.ref}`, `${viewer.name} reopened "${ticket.subject}".`).catch(() => null)
     return c.json({ success: true, ticket })
   } catch (error) { return ticketFailure(c, error, 'Could not reopen the ticket.') }
+})
+
+// ─── Procurement and assets (procurement.ts) ─────────────────────────────────
+// Staff raise purchase requests; the Owner or Head of School approve; store and finance staff
+// order, receive (stock and assets update themselves), record invoices and pay suppliers.
+
+function procFailure(c: any, error: unknown, fallback: string) {
+  if (error instanceof ProcurementError || error instanceof TransportError) return c.json({ success: false, message: error.message, error: error.message }, error.status as any)
+  console.error(fallback, error)
+  return c.json({ success: false, message: fallback, error: fallback }, 500)
+}
+
+async function procActor(c: any) {
+  const base = await transportActor(c)
+  if (NOT_STAFF.includes(base.role)) throw new ProcurementError('Purchasing is for members of staff.', 403)
+  const roles = [...new Set([base.role, ...base.roles].map(role => normalizeRole(String(role || ''))).filter(Boolean))]
+  const actor: ProcActor = { id: base.actorId, name: base.actorName, manager: roles.some(role => PROC_MANAGERS.includes(role)), approver: roles.some(role => PROC_APPROVERS.includes(role)) }
+  return { tenantId: base.tenantId, actor }
+}
+
+app.get('/api/procurement/context', authenticate, async (c) => {
+  try {
+    const { tenantId, actor } = await procActor(c)
+    const db = c.env.APP_DB
+    const staffSide = actor.manager || actor.approver
+    const [mine, suppliers, summary, items] = await Promise.all([
+      listProcRequests(db, tenantId, actor, { mine: true }),
+      staffSide ? listProcSuppliers(db, tenantId) : Promise.resolve([]),
+      staffSide ? procurementSummary(db, tenantId) : Promise.resolve(null),
+      actor.manager ? db.prepare(`SELECT id, name, unit FROM store_items WHERE tenant_id = ? ORDER BY name COLLATE NOCASE LIMIT 300`).bind(tenantId).all().then(r => (r.results || []) as Record<string, any>[]).catch(() => []) : Promise.resolve([]),
+    ])
+    return c.json({ success: true, me: { id: actor.id, name: actor.name }, canManage: actor.manager, canApprove: actor.approver, mine, suppliers, summary,
+      storeItems: items.map(row => ({ id: String(row.id), name: String(row.name || ''), unit: String(row.unit || '') })) })
+  } catch (error) { return procFailure(c, error, 'Could not load purchasing.') }
+})
+
+app.get('/api/procurement/requests', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, requests: await listProcRequests(c.env.APP_DB, tenantId, actor, { status: c.req.query('status') }) }) }
+  catch (error) { return procFailure(c, error, 'Could not load the requests.') }
+})
+app.post('/api/procurement/requests', authenticate, async (c) => {
+  try {
+    const { tenantId, actor } = await procActor(c)
+    const request = await raiseProcRequest(c.env.APP_DB, tenantId, actor, await c.req.json().catch(() => ({})))
+    await ticketNotice(c.env.APP_DB, tenantId, (await ticketHandlers(c.env.APP_DB, tenantId, '__none__', true)).filter(id => id !== actor.id),
+      `Purchase request ${request.ref}`, `${actor.name} asks to buy ${request.lines.length} item${request.lines.length === 1 ? '' : 's'} (about ₦${request.estimatedTotal.toLocaleString('en-NG')}).`).catch(() => null)
+    return c.json({ success: true, request }, 201)
+  } catch (error) { return procFailure(c, error, 'Could not raise the request.') }
+})
+app.post('/api/procurement/requests/:id/decide', authenticate, async (c) => {
+  try {
+    const { tenantId, actor } = await procActor(c)
+    const body = await c.req.json().catch(() => ({})) as Record<string, any>
+    const request = await decideProcRequest(c.env.APP_DB, tenantId, actor, c.req.param('id'), body.approve !== false, body.note)
+    await ticketNotice(c.env.APP_DB, tenantId, [request.requesterId], `Purchase request ${request.ref} ${request.status}`, request.decisionNote || `${actor.name} ${request.status} it.`).catch(() => null)
+    return c.json({ success: true, request })
+  } catch (error) { return procFailure(c, error, 'Could not record the decision.') }
+})
+app.post('/api/procurement/requests/:id/cancel', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, request: await cancelProcRequest(c.env.APP_DB, tenantId, actor, c.req.param('id')) }) }
+  catch (error) { return procFailure(c, error, 'Could not withdraw the request.') }
+})
+
+app.post('/api/procurement/suppliers', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); const id = await saveProcSupplier(c.env.APP_DB, tenantId, actor, await c.req.json().catch(() => ({}))); return c.json({ success: true, id, suppliers: await listProcSuppliers(c.env.APP_DB, tenantId) }) }
+  catch (error) { return procFailure(c, error, 'Could not save the supplier.') }
+})
+
+app.get('/api/procurement/orders', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, orders: await listProcOrders(c.env.APP_DB, tenantId, actor, c.req.query('status')) }) }
+  catch (error) { return procFailure(c, error, 'Could not load the orders.') }
+})
+app.get('/api/procurement/orders/:id', authenticate, async (c) => {
+  try {
+    const { tenantId, actor } = await procActor(c)
+    if (!actor.manager && !actor.approver) throw new ProcurementError('Only store and finance staff see purchase orders.', 403)
+    return c.json({ success: true, order: await getProcOrder(c.env.APP_DB, tenantId, c.req.param('id'), true) })
+  } catch (error) { return procFailure(c, error, 'Could not load the order.') }
+})
+app.post('/api/procurement/orders', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, order: await createProcOrder(c.env.APP_DB, tenantId, actor, await c.req.json().catch(() => ({}))) }, 201) }
+  catch (error) { return procFailure(c, error, 'Could not raise the purchase order.') }
+})
+app.post('/api/procurement/orders/:id/receive', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, order: await receiveProcGoods(c.env.APP_DB, tenantId, actor, c.req.param('id'), await c.req.json().catch(() => ({}))) }) }
+  catch (error) { return procFailure(c, error, 'Could not record the goods received.') }
+})
+app.post('/api/procurement/orders/:id/invoice', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, order: await recordProcInvoice(c.env.APP_DB, tenantId, actor, c.req.param('id'), await c.req.json().catch(() => ({}))) }) }
+  catch (error) { return procFailure(c, error, 'Could not record the invoice.') }
+})
+app.post('/api/procurement/orders/:id/payments', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, order: await recordProcPayment(c.env.APP_DB, tenantId, actor, c.req.param('id'), await c.req.json().catch(() => ({}))) }) }
+  catch (error) { return procFailure(c, error, 'Could not record the payment.') }
+})
+app.post('/api/procurement/orders/:id/cancel', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, order: await cancelProcOrder(c.env.APP_DB, tenantId, actor, c.req.param('id')) }) }
+  catch (error) { return procFailure(c, error, 'Could not cancel the order.') }
+})
+
+app.get('/api/procurement/assets', authenticate, async (c) => {
+  try {
+    const { tenantId, actor } = await procActor(c)
+    if (!actor.manager && !actor.approver) throw new ProcurementError('Only store and finance staff see the asset register.', 403)
+    return c.json({ success: true, assets: await listProcAssets(c.env.APP_DB, tenantId, { status: c.req.query('status'), q: c.req.query('q') }) })
+  } catch (error) { return procFailure(c, error, 'Could not load the assets.') }
+})
+app.get('/api/procurement/assets/:id', authenticate, async (c) => {
+  try {
+    const { tenantId, actor } = await procActor(c)
+    if (!actor.manager && !actor.approver) throw new ProcurementError('Only store and finance staff see the asset register.', 403)
+    return c.json({ success: true, asset: await getProcAsset(c.env.APP_DB, tenantId, c.req.param('id')) })
+  } catch (error) { return procFailure(c, error, 'Could not load the asset.') }
+})
+app.post('/api/procurement/assets', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, asset: await saveProcAsset(c.env.APP_DB, tenantId, actor, await c.req.json().catch(() => ({}))) }) }
+  catch (error) { return procFailure(c, error, 'Could not save the asset.') }
+})
+app.post('/api/procurement/assets/:id/maintenance', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, asset: await addProcAssetEvent(c.env.APP_DB, tenantId, actor, c.req.param('id'), await c.req.json().catch(() => ({}))) }) }
+  catch (error) { return procFailure(c, error, 'Could not record the maintenance.') }
+})
+app.post('/api/procurement/assets/:id/dispose', authenticate, async (c) => {
+  try { const { tenantId, actor } = await procActor(c); return c.json({ success: true, asset: await disposeProcAsset(c.env.APP_DB, tenantId, actor, c.req.param('id'), (await c.req.json().catch(() => ({})) as Record<string, any>).note) }) }
+  catch (error) { return procFailure(c, error, 'Could not dispose of the asset.') }
 })
 
 // ─── Parent–teacher meetings (meetings.ts) ───────────────────────────────────

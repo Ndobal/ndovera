@@ -63,6 +63,8 @@ import MeetingsPage from '../../features/meetings/MeetingsPage';
 import * as meetingsMock from '../../features/meetings/meetingsApi';
 import DocumentsPage from '../../features/documents/DocumentsPage';
 import HelpdeskPage from '../../features/helpdesk/HelpdeskPage';
+import ProcurementPage from '../../features/procurement/ProcurementPage';
+import * as procurementMock from '../../features/procurement/procurementApi';
 import SchoolFeaturesPanel from '../../features/school/components/SchoolFeaturesPanel';
 import * as schoolModulesMock from '../../shared/hooks/useSchoolModules';
 import * as helpdeskMock from '../../features/helpdesk/helpdeskApi';
@@ -119,6 +121,7 @@ jest.mock('../../features/communications/communicationsApi', () => ({ ...jest.re
 jest.mock('../../features/practice-arena/practiceApi', () => ({ ...jest.requireActual('../../features/practice-arena/practiceApi'), getSchoolPasses: jest.fn(), getSchoolPassSubjects: jest.fn(), getMockPapers: jest.fn(), openMockPaper: jest.fn(), submitMockPaper: jest.fn() }));
 jest.mock('../../features/meetings/meetingsApi', () => ({ ...jest.requireActual('../../features/meetings/meetingsApi'), getMeetingsContext: jest.fn(), getMeetingsReport: jest.fn() }));
 jest.mock('../../shared/hooks/useSchoolModules', () => ({ __esModule: true, ...jest.requireActual('../../shared/hooks/useSchoolModules'), fetchSchoolModules: jest.fn() }));
+jest.mock('../../features/procurement/procurementApi', () => ({ __esModule: true, ...jest.requireActual('../../features/procurement/procurementApi'), getPurchasing: jest.fn(), listRequests: jest.fn(), listOrders: jest.fn(), getOrder: jest.fn(), listAssets: jest.fn() }));
 jest.mock('../../features/helpdesk/helpdeskApi', () => ({ ...jest.requireActual('../../features/helpdesk/helpdeskApi'), getHelpdeskContext: jest.fn(), listTickets: jest.fn(), getTicket: jest.fn(), getTicketReport: jest.fn() }));
 jest.mock('../../features/documents/documentsApi', () => ({ ...jest.requireActual('../../features/documents/documentsApi'), listDocuments: jest.fn(), findPeople: jest.fn() }));
 jest.mock('../../features/canteen/canteenApi', () => ({ ...jest.requireActual('../../features/canteen/canteenApi'), getCanteen: jest.fn(), listBatches: jest.fn(), getReport: jest.fn(), getAccounts: jest.fn(), findBuyers: jest.fn() }));
@@ -1048,4 +1051,28 @@ test('Settings → Features is readable, editable and read-only', async () => {
   const readOnly = render(<SchoolFeaturesPanel />);
   await screen.findByText(/Only the Owner or Head of School/);
   expectReadable(readOnly.container, 'Features (read-only)');
+});
+
+test('Purchasing is readable: summary, requests, an order, assets and suppliers', async () => {
+  const line = { description: 'Chalk', quantity: 10, unit: 'box', unitPrice: 450, asset: false, received: 4 };
+  procurementMock.getPurchasing.mockResolvedValue({ success: true, me: { id: 'h-1', name: 'Dr Head' }, canManage: true, canApprove: true, storeItems: [], suppliers: [{ id: 's1', name: 'Paper Co', phone: '0803', email: '', address: '' }],
+    summary: { requestsWaiting: 2, ordersOpen: 1, stockValue: 5400, assets: 3, assetValue: 175000, lowStock: [{ id: 'p', name: 'A4 paper', quantity: 1, unit: 'ream' }] },
+    mine: [{ id: 'r1', ref: 'PR-ABC', requesterId: 'h-1', requesterName: 'Dr Head', department: '', reason: 'Lessons', neededBy: '', lines: [line, { ...line, description: 'Projector', asset: true }], estimatedTotal: 4500, status: 'rejected', decidedBy: 'Owner', decisionNote: 'Too dear', createdAt: '2026-12-08' }] });
+  procurementMock.listRequests.mockResolvedValue({ success: true, requests: [] });
+  procurementMock.listOrders.mockResolvedValue({ success: true, orders: [{ id: 'o1', ref: 'PO-XYZ', supplierName: 'Paper Co', lines: [line], total: 4500, status: 'partly_received', paymentStatus: 'part_paid' }] });
+  procurementMock.getOrder.mockResolvedValue({ success: true, order: { id: 'o1', ref: 'PO-XYZ', supplierName: 'Paper Co', lines: [line], total: 4500, status: 'partly_received', paymentStatus: 'part_paid', invoiceNo: 'INV-1', invoiceAmount: 4500, paidAmount: 2000, balance: 2500, receipts: [{ id: 'g', receivedBy: 'Mr Store', createdAt: '2026-12-08T10:00:00Z', note: '' }], payments: [{ id: 'p', amount: 2000, method: 'cash', reference: '', paidOn: '2026-12-08', recordedBy: 'Mr Bursar' }] } });
+  procurementMock.listAssets.mockResolvedValue({ success: true, assets: [{ id: 'a', assetNo: 'AST-1', name: 'Projector', location: 'ICT room', assignedTo: '', condition: 'good', cost: 175000 }] });
+  const page = render(<ProcurementPage />);
+  await screen.findByText(/Running low/);
+  expectReadable(page.container, 'Purchasing (summary and my requests)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Purchase orders' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Open order PO-XYZ/ }));
+  await screen.findByText('Goods received');
+  expectReadable(page.container, 'Purchasing (order)');
+  fireEvent.click(screen.getByRole('button', { name: /Orders/ }));
+  fireEvent.click(await screen.findByRole('tab', { name: 'Assets' }));
+  await screen.findByText(/AST-1/);
+  expectReadable(page.container, 'Purchasing (assets)');
+  fireEvent.click(screen.getByRole('tab', { name: 'Suppliers' }));
+  expectReadable(page.container, 'Purchasing (suppliers)');
 });
