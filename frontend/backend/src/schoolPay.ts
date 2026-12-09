@@ -38,24 +38,24 @@ export function koboFrom(value: unknown) {
 }
 
 /**
- * What the payer pays so the school receives `amountKobo` in full: Ndovera's processing fee (0.5%
- * of the amount, NDOVERA_PAY_PERCENT) and Flutterwave's local charge on what is paid (1.4% capped
- * at ₦2,000, plus 7.5% VAT on the fee: 1.505%, cap ₦2,150; SCHOOL_PAY_FEE_PERCENT and
- * SCHOOL_PAY_FEE_CAP_NAIRA) both go on top. Rounded up to the whole naira. The school's subaccount
- * gets the amount; Ndovera's main account keeps the rest (Ndovera's fee after Flutterwave's).
+ * What the payer pays: the amount plus Flutterwave's local charge on what is paid (1.4% capped at
+ * ₦2,000, plus 7.5% VAT on the fee: 1.505%, cap ₦2,150; SCHOOL_PAY_FEE_PERCENT and
+ * SCHOOL_PAY_FEE_CAP_NAIRA), rounded up to the whole naira. Ndovera's processing fee (1% of the
+ * amount, NDOVERA_PAY_PERCENT) comes out of the school's share: the school's subaccount gets the
+ * amount less that fee, Ndovera's main account keeps the rest. The payment still counts in full
+ * (fees, wallet, admission) — the school bears Ndovera's fee.
  */
 export function parentCharge(amountKobo: number, env: Record<string, any> = {}) {
   const percent = Number(env.SCHOOL_PAY_FEE_PERCENT || 1.505)
   const rate = Number.isFinite(percent) && percent >= 0 && percent < 20 ? percent / 100 : 0.01505
   const capNaira = Number(env.SCHOOL_PAY_FEE_CAP_NAIRA || 2150)
   const capKobo = Number.isFinite(capNaira) && capNaira >= 0 ? Math.round(capNaira * 100) : 215_000
-  const ownPercent = Number(env.NDOVERA_PAY_PERCENT ?? 0.5)
-  const platformKobo = Math.ceil(amountKobo * (Number.isFinite(ownPercent) && ownPercent >= 0 && ownPercent < 10 ? ownPercent : 0.5) / 100)
-  const base = amountKobo + platformKobo
-  let gross = Math.ceil(base / (1 - rate))
-  if (gross - base > capKobo) gross = base + capKobo
+  const ownPercent = Number(env.NDOVERA_PAY_PERCENT ?? 1)
+  const platformKobo = Math.ceil(amountKobo * (Number.isFinite(ownPercent) && ownPercent >= 0 && ownPercent < 10 ? ownPercent : 1) / 100)
+  let gross = Math.ceil(amountKobo / (1 - rate))
+  if (gross - amountKobo > capKobo) gross = amountKobo + capKobo
   gross = Math.ceil(gross / 100) * 100
-  return { amountKobo, platformKobo, flutterwaveKobo: gross - base, chargeKobo: gross - amountKobo, grossKobo: gross }
+  return { amountKobo, platformKobo, schoolGetsKobo: amountKobo - platformKobo, chargeKobo: gross - amountKobo, grossKobo: gross }
 }
 
 const ready = new WeakSet<object>()
@@ -232,13 +232,13 @@ export async function paymentById(db: D1Database, id: string) {
   return row ? mapPayment(row) : null
 }
 
-/** The body for Flutterwave's /payments: the parent pays gross, the school's subaccount gets the amount. */
+/** The body for Flutterwave's /payments: the parent pays gross, the school's subaccount gets the amount less Ndovera's fee. */
 export function flutterwaveCheckout(payment: SchoolPayment, input: { subaccountId: string, redirectUrl: string, schoolName: string, email: string, name: string, phone?: string }) {
   return {
     tx_ref: payment.id, amount: (payment.grossKobo / 100).toFixed(2), currency: 'NGN', redirect_url: input.redirectUrl,
     customer: { email: input.email || 'payments@ndovera.com', name: input.name || payment.payerName || 'Parent', ...(input.phone ? { phonenumber: input.phone } : {}) },
     customizations: { title: input.schoolName.slice(0, 60), description: `${payment.label}${payment.studentName ? ` — ${payment.studentName}` : ''}`.slice(0, 120) },
-    subaccounts: [{ id: input.subaccountId, transaction_charge_type: 'flat_subaccount', transaction_charge: payment.amountKobo / 100 }],
+    subaccounts: [{ id: input.subaccountId, transaction_charge_type: 'flat_subaccount', transaction_charge: (payment.amountKobo - payment.platformKobo) / 100 }],
     meta: { kind: 'school_payment', purpose: payment.purpose, paymentId: payment.id },
   }
 }

@@ -112,9 +112,8 @@ export default function PaySchoolPage() {
               )}
               {quote ? (
                 <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 rounded-2xl bg-slate-100 p-3 text-sm text-slate-900 dark:bg-slate-800 dark:text-slate-100">
-                  <dt>The school receives</dt><dd className="text-right font-bold">{naira(quote.amountKobo)}</dd>
-                  <dt>Payment charge (Flutterwave)</dt><dd className="text-right font-bold">{naira(quote.flutterwaveKobo)}</dd>
-                  <dt>Ndovera processing fee (0.5%)</dt><dd className="text-right font-bold">{naira(quote.platformKobo)}</dd>
+                  <dt>{purpose === 'fees' ? 'Paid towards fees' : 'Amount'}</dt><dd className="text-right font-bold">{naira(quote.amountKobo)}</dd>
+                  <dt>Payment charge (Flutterwave)</dt><dd className="text-right font-bold">{naira(quote.chargeKobo)}</dd>
                   <dt className="font-black">You pay</dt><dd className="text-right font-black">{naira(quote.grossKobo)}</dd>
                 </dl>
               ) : <p className={MUTED}>The smallest online payment is ₦100.</p>}

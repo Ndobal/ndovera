@@ -24,7 +24,7 @@ export default function AmiSchoolPayments() {
 
   return (
     <div className="space-y-4 text-slate-900 dark:text-slate-100">
-      <p className={MUTED}>Each school’s Flutterwave subaccount receives its parents’ online payments (fees, admission, wallets, price list). The payer pays Flutterwave’s charge and Ndovera’s 0.5% on top; the school receives the full amount, and Ndovera’s 0.5% stays in Ndovera’s main Flutterwave account. {schools ? `${ready} of ${schools.length} schools are set up.` : ''}</p>
+      <p className={MUTED}>Each school’s Flutterwave subaccount receives its parents’ online payments (fees, admission, wallets, price list). The payer pays Flutterwave’s charge on top. Ndovera’s 1% comes out of the school’s share and stays in Ndovera’s main Flutterwave account; the school’s subaccount gets the rest. {schools ? `${ready} of ${schools.length} schools are set up.` : ''}</p>
       {message ? <p role="status" className={NOTICE}>{message}</p> : null}
       {error ? <p role="alert" className={ALERT}>{error}</p> : null}
       <label className={LABEL}>Find a school<input className={FIELD} value={q} onChange={event => setQ(event.target.value)} /></label>

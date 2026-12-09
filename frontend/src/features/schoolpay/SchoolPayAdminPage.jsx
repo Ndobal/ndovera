@@ -46,7 +46,7 @@ function AccountSetup({ onSaved, changing }) {
       </label>
       {error ? <p role="alert" className={ALERT}>{error}</p> : null}
       <button type="submit" className={PRIMARY} disabled={busy}>{busy ? 'Setting up…' : changing ? 'Change the account' : 'Set up online payments'}</button>
-      <p className={MUTED}>Flutterwave checks the account and pays parents’ online payments into it. The school receives every payment in full: parents pay Flutterwave’s charge and Ndovera’s 0.5% processing fee on top. The school’s contact email is told whenever this changes.</p>
+      <p className={MUTED}>Flutterwave checks the account and pays parents’ online payments into it. Parents pay Flutterwave’s charge on top. Ndovera’s processing fee of 1% is taken from each payment, so the account receives 99% of it; the payment still counts in full on fees and wallets. The school’s contact email is told whenever this changes.</p>
     </form>
   );
 }
@@ -86,7 +86,9 @@ export default function SchoolPayAdminPage() {
     try { await retryPayment(payment.id); setMessage('Recorded.'); load(); } catch (err) { setMessage(err.message); }
   }
   const payments = (data?.payments || []).filter(payment => !purpose || payment.purpose === purpose);
-  const received = payments.filter(payment => payment.status === 'paid').reduce((sum, payment) => sum + payment.amountKobo, 0);
+  const paidRows = payments.filter(payment => payment.status === 'paid');
+  const received = paidRows.reduce((sum, payment) => sum + payment.amountKobo, 0);
+  const ndoveraFee = paidRows.reduce((sum, payment) => sum + (payment.platformKobo || 0), 0);
 
   return (
     <div className={PAGE}>
@@ -139,7 +141,7 @@ export default function SchoolPayAdminPage() {
                 </select>
               </label>
             </div>
-            <p className={MUTED}>{naira(received)} received in the last {payments.length} payments shown (latest 100).</p>
+            <p className={MUTED}>{naira(received)} paid in the last {payments.length} payments shown (latest 100){ndoveraFee ? `; ${naira(received - ndoveraFee)} to the school’s account after Ndovera’s 1% (${naira(ndoveraFee)})` : ''}.</p>
             {!payments.length ? <p className={MUTED}>No online payments yet.</p> : (
               <ul className="mt-2 divide-y divide-slate-200 dark:divide-white/10">
                 {payments.map(payment => {
@@ -148,7 +150,7 @@ export default function SchoolPayAdminPage() {
                     <li key={payment.id} className="py-2 text-sm">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span><span className="font-bold">{payment.label}</span>{payment.studentName ? ` · ${payment.studentName}` : ''} · {payment.payerName || 'Parent'}</span>
-                        <span className="flex items-center gap-2"><span className="font-bold">{naira(payment.amountKobo)}</span><span className={tone}>{label}</span></span>
+                        <span className="flex items-center gap-2"><span className="font-bold">{naira(payment.amountKobo)}</span>{payment.platformKobo ? <span className={MUTED}>({naira(payment.amountKobo - payment.platformKobo)} to the account)</span> : null}<span className={tone}>{label}</span></span>
                       </div>
                       <p className={MUTED}>{String(payment.paidAt || payment.createdAt).replace('T', ' ').slice(0, 16)} · ref {payment.id}{payment.note ? ` · ${payment.note}` : ''}</p>
                       {payment.status === 'paid' && !payment.applied ? (

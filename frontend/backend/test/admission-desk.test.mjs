@@ -150,7 +150,7 @@ test('the admission fee paid online goes to the school\'s own account and is con
   assert.equal((await pub('POST', `/api/public/admission/${token}/paid`, { payerName: 'Ngozi Obi' })).status, 400, 'the school takes this fee online only')
   const checkout = await pub('POST', `/api/public/admission/${token}/checkout`)
   assert.equal(checkout.status, 200, JSON.stringify(checkout.body))
-  assert.deepEqual(flw.sent[0].subaccounts, [{ id: 'RS_GENESIS123', transaction_charge_type: 'flat_subaccount', transaction_charge: 10000 }])
+  assert.deepEqual(flw.sent[0].subaccounts, [{ id: 'RS_GENESIS123', transaction_charge_type: 'flat_subaccount', transaction_charge: 9900 }])
   const txRef = checkout.body.txRef
   assert.equal(flw.sent[0].amount, (checkout.body.payment.grossKobo / 100).toFixed(2))
   flw.verify[txRef] = { status: 'successful', amount: checkout.body.payment.grossKobo / 100 }

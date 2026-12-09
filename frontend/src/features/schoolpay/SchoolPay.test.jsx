@@ -29,9 +29,9 @@ const at = (path, route, element) => {
 };
 
 test('the charge is the parent’s: the school receives the amount, the parent sees what they pay', () => {
-  expect(api.parentCharge(5_000_000)).toEqual({ amountKobo: 5_000_000, platformKobo: 25_000, flutterwaveKobo: 76_800, chargeKobo: 101_800, grossKobo: 5_101_800 });
-  expect(api.parentCharge(50_000_000).flutterwaveKobo).toBe(215_000);
-  expect(api.parentCharge(50_000_000).platformKobo).toBe(250_000);
+  expect(api.parentCharge(5_000_000)).toEqual({ amountKobo: 5_000_000, platformKobo: 50_000, schoolGetsKobo: 4_950_000, chargeKobo: 76_400, grossKobo: 5_076_400 });
+  expect(api.parentCharge(50_000_000).chargeKobo).toBe(215_000);
+  expect(api.parentCharge(50_000_000).platformKobo).toBe(500_000);
 });
 
 test('a parent pays school fees online and sees the charge before paying', async () => {
@@ -43,9 +43,8 @@ test('a parent pays school fees online and sees the charge before paying', async
   at('/roles/parent/pay-school', '/roles/:role/pay-school', <PaySchoolPage />);
   expect(await screen.findByText('Fees owed: ₦150,000')).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: '50000' } });
-  expect(screen.getByText('₦51,018')).toBeInTheDocument();
-  expect(screen.getByText('₦250')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Pay ₦51,018' }));
+  expect(screen.getByText('₦50,764')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Pay ₦50,764' }));
   await waitFor(() => expect(api.startCheckout).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'fees', studentId: 'ada', amount: '50000' })));
   await waitFor(() => expect(assign).toHaveBeenCalledWith('https://checkout.example/x'));
 });

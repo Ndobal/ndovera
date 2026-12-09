@@ -32,18 +32,17 @@ export function koboOf(value) {
   return Math.round(number * 100);
 }
 
-/** What the payer pays so the school receives the amount in full: Ndovera's 0.5% and Flutterwave's charge on top (same sum as the server's). */
+/** What the payer pays (the amount plus Flutterwave's charge), and Ndovera's 1% taken from the school's share (same sums as the server's). */
 export function parentCharge(amountKobo, fee = {}) {
   const percent = Number(fee.percent ?? 1.505);
   const rate = Number.isFinite(percent) && percent >= 0 && percent < 20 ? percent / 100 : 0.01505;
   const capKobo = Math.round(Number(fee.capNaira ?? 2150) * 100);
-  const own = Number(fee.ndoveraPercent ?? 0.5);
-  const platformKobo = Math.ceil(amountKobo * (Number.isFinite(own) && own >= 0 && own < 10 ? own : 0.5) / 100);
-  const base = amountKobo + platformKobo;
-  let gross = Math.ceil(base / (1 - rate));
-  if (gross - base > capKobo) gross = base + capKobo;
+  const own = Number(fee.ndoveraPercent ?? 1);
+  const platformKobo = Math.ceil(amountKobo * (Number.isFinite(own) && own >= 0 && own < 10 ? own : 1) / 100);
+  let gross = Math.ceil(amountKobo / (1 - rate));
+  if (gross - amountKobo > capKobo) gross = amountKobo + capKobo;
   gross = Math.ceil(gross / 100) * 100;
-  return { amountKobo, platformKobo, flutterwaveKobo: gross - base, chargeKobo: gross - amountKobo, grossKobo: gross };
+  return { amountKobo, platformKobo, schoolGetsKobo: amountKobo - platformKobo, chargeKobo: gross - amountKobo, grossKobo: gross };
 }
 
 // Parents and students.

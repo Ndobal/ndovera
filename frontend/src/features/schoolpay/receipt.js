@@ -38,7 +38,7 @@ export function receiptHtml(receipt) {
     <h1>${escapeHtml(receipt.schoolName)}</h1><h2>Payment receipt</h2>
     <table>${rows.map(([label, value]) => `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td></tr>`).join('')}
       <tr class="total"><td>Amount received</td><td>${money(receipt.amountKobo)}</td></tr>
-      ${charge > 0 ? `<tr><td>Charges: Flutterwave and Ndovera (paid by the payer)</td><td>${money(charge)}</td></tr><tr><td>Total paid</td><td>${money(Number(receipt.amountKobo || 0) + charge)}</td></tr>` : ''}
+      ${charge > 0 ? `<tr><td>Flutterwave charge (paid by the payer)</td><td>${money(charge)}</td></tr><tr><td>Total paid</td><td>${money(Number(receipt.amountKobo || 0) + charge)}</td></tr>` : ''}
     </table>
     <span class="paid">PAID</span>
     <p>Issued through Ndovera. Keep this receipt for your records.</p>

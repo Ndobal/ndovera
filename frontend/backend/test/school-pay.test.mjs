@@ -121,17 +121,17 @@ test('a parent pays fees online: they bear the charge, the school gets the amoun
   const started = await call('mum', 'POST', '/api/school-pay/checkout', { purpose: 'fees', studentId: 'ada', amount: '50,000' })
   assert.equal(started.status, 200, JSON.stringify(started.body))
   const { payment } = started.body
-  // Ndovera's 0.5% is ₦250; (₦50,000 + ₦250) / (1 − 1.505%) = ₦51,017.8 → ₦51,018: charges ₦1,018 (Flutterwave ₦768, Ndovera ₦250).
-  assert.deepEqual([payment.amountKobo, payment.chargeKobo, payment.grossKobo, payment.platformKobo], [5_000_000, 101_800, 5_101_800, 25_000])
+  // ₦50,000 / (1 − 1.505%) = ₦50,763.99 → ₦50,764: the parent's charge is ₦764. Ndovera's 1% (₦500) comes from the school's share.
+  assert.deepEqual([payment.amountKobo, payment.chargeKobo, payment.grossKobo, payment.platformKobo], [5_000_000, 76_400, 5_076_400, 50_000])
   const sent = flw.sent[0]
-  assert.equal(sent.amount, '51018.00')
-  assert.equal(sent.subaccounts[0].transaction_charge, 50000, 'the school still gets the full amount')
-  assert.deepEqual(sent.subaccounts, [{ id: 'RS_GENESIS123', transaction_charge_type: 'flat_subaccount', transaction_charge: 50000 }])
+  assert.equal(sent.amount, '50764.00')
+  assert.equal(sent.subaccounts[0].transaction_charge, 49500, 'the school’s account gets the amount less Ndovera’s 1%')
+  assert.deepEqual(sent.subaccounts, [{ id: 'RS_GENESIS123', transaction_charge_type: 'flat_subaccount', transaction_charge: 49500 }])
 
   // Short or unfinished: not paid.
   flw.verify[payment.id] = { status: 'successful', amount: 50000 }
   assert.equal((await call('mum', 'POST', '/api/school-pay/confirm', { txRef: payment.id })).body.paid, false)
-  flw.verify[payment.id] = { status: 'successful', amount: 51018 }
+  flw.verify[payment.id] = { status: 'successful', amount: 50764 }
   assert.equal((await hook(payment.id)).body.paid, true)
   assert.equal((await call('mum', 'POST', '/api/school-pay/confirm', { txRef: payment.id })).body.paid, true)
   assert.equal((await hook(payment.id)).body.paid, true)
@@ -156,8 +156,8 @@ test('price-list items and wallet top-ups go through the same checkout', async (
   // A student tops up their own wallet; the charge cap holds for a large amount.
   const top = await call('ada', 'POST', '/api/school-pay/checkout', { purpose: 'wallet', studentId: 'ada', amount: 500000 })
   assert.equal(top.status, 200, JSON.stringify(top.body))
-  assert.equal(top.body.payment.chargeKobo, 465_000, '₦2,150 Flutterwave cap plus Ndovera’s 0.5% (₦2,500)')
-  flw.verify[top.body.payment.id] = { status: 'successful', amount: 504650 }
+  assert.equal(top.body.payment.chargeKobo, 215_000, '₦2,150 cap')
+  flw.verify[top.body.payment.id] = { status: 'successful', amount: 502150 }
   await hook(top.body.payment.id)
   await hook(top.body.payment.id)
   const wallet = (await call('ada', 'GET', '/api/wallet/mine')).body.children[0]

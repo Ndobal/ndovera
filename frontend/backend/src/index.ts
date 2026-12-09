@@ -12908,7 +12908,7 @@ async function payerFor(c: any) {
   return { ...ctx, role, students }
 }
 
-const feeSettingsFor = (c: any) => ({ percent: Number(c.env.SCHOOL_PAY_FEE_PERCENT || 1.505), capNaira: Number(c.env.SCHOOL_PAY_FEE_CAP_NAIRA || 2150), ndoveraPercent: Number(c.env.NDOVERA_PAY_PERCENT ?? 0.5) })
+const feeSettingsFor = (c: any) => ({ percent: Number(c.env.SCHOOL_PAY_FEE_PERCENT || 1.505), capNaira: Number(c.env.SCHOOL_PAY_FEE_CAP_NAIRA || 2150), ndoveraPercent: Number(c.env.NDOVERA_PAY_PERCENT ?? 1) })
 
 async function bankDetailsFor(db: D1Database, tenantId: string) {
   const bank = await getFeesPaymentDetails(db, tenantId).catch(() => null) as Record<string, any> | null

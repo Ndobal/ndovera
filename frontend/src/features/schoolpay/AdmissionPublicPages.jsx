@@ -218,7 +218,7 @@ export function AdmissionTrackPage() {
                     <p className="mt-2">To accept, pay the acceptance fee of <span className="font-bold">{naira(app.offer.amountNaira * 100)}</span>. It counts towards the term’s school fees, and {app.studentName}’s account opens as soon as it is paid.</p>
                     {app.payOnline && offerQuote ? (
                       <div className="mt-2 space-y-2">
-                        <p className={MUTED}>Online: you pay {naira(offerQuote.grossKobo)} — the fee plus charges of {naira(offerQuote.chargeKobo)} (Flutterwave {naira(offerQuote.flutterwaveKobo)}, Ndovera 0.5% {naira(offerQuote.platformKobo)}). Enrolment is confirmed at once.</p>
+                        <p className={MUTED}>Online: you pay {naira(offerQuote.grossKobo)} — the fee plus Flutterwave’s charge of {naira(offerQuote.chargeKobo)}. Enrolment is confirmed at once.</p>
                         <button type="button" className={PRIMARY} disabled={busy} onClick={payAcceptance}>{busy ? 'Opening Flutterwave…' : `Pay ${naira(offerQuote.grossKobo)} online`}</button>
                       </div>
                     ) : null}
@@ -242,7 +242,7 @@ export function AdmissionTrackPage() {
                 <h2 className={SUBHEADING}>Pay the admission fee</h2>
                 {app.payOnline && quote ? (
                   <div className="mt-2 space-y-2">
-                    <p>Online (card, transfer or USSD): you pay {naira(quote.grossKobo)} — the fee of {naira(quote.amountKobo)} plus charges of {naira(quote.chargeKobo)} (Flutterwave {naira(quote.flutterwaveKobo)}, Ndovera 0.5% {naira(quote.platformKobo)}).</p>
+                    <p>Online (card, transfer or USSD): you pay {naira(quote.grossKobo)} — the fee of {naira(quote.amountKobo)} plus Flutterwave’s charge of {naira(quote.chargeKobo)}.</p>
                     <button type="button" className={PRIMARY} disabled={busy} onClick={payOnline}>{busy ? 'Opening Flutterwave…' : `Pay ${naira(quote.grossKobo)} online`}</button>
                   </div>
                 ) : null}

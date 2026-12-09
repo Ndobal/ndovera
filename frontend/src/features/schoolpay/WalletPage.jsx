@@ -76,7 +76,7 @@ function ChildWallet({ child, data, onChanged, flash }) {
         <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={payOnline}>
           <label className={LABEL}>Amount (₦)<input className={FIELD} inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} /></label>
           <button type="submit" className={PRIMARY} disabled={busy}>Continue</button>
-          <p className={`${MUTED} w-full`}>You see the charges (Flutterwave and Ndovera’s 0.5%) before paying; the wallet gets the full amount.</p>
+          <p className={`${MUTED} w-full`}>You see Flutterwave’s charge before paying; the wallet gets the full amount.</p>
         </form>
       ) : null}
       {mode === 'bank' ? (
