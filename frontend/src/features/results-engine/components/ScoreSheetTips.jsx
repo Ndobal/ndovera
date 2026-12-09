@@ -19,7 +19,7 @@ function buildTips(sheet) {
   const components = normalizeCaComponentDefinitions(sheet?.settings);
   const scoreModel = resolveResultScoreModel(sheet?.settings);
   const students = sheet?.students || [];
-  const status = sheet?.published ? 'Published' : sheet?.submitted ? 'Handed in' : 'Draft';
+  const status = sheet?.published ? 'Published' : sheet?.submitted ? 'Submitted' : 'Draft';
   return [
     {
       key: 'summary',
@@ -66,8 +66,8 @@ function buildTips(sheet) {
       body: (
         <ol className="list-decimal space-y-1 pl-5">
           <li><strong>Subject teachers</strong> enter scores and submit each subject to the class teacher.</li>
-          <li><strong>The class teacher</strong> (or assistant) checks and corrects, then hands the whole class in — now or at a scheduled time — once every student has every score.</li>
-          <li><strong>The HoS</strong> reviews and publishes. Students who join later are scored and handed in the same way.</li>
+          <li><strong>The class teacher</strong> (or assistant) checks and corrects, then submits the whole class — now or at a scheduled time — once every student has every C.A. and exam score.</li>
+          <li><strong>The HoS</strong> reviews and publishes. Students who join later are scored and submitted the same way.</li>
         </ol>
       ),
     },

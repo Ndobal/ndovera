@@ -1,4 +1,4 @@
-import { attendanceFigures, buildEntryPayload, findScoreEntryProblems, normalizeTeacherSheetResponse, scoreEntryProblem } from './resultEngineTransforms';
+import { attendanceFigures, buildEntryPayload, entryBlankParts, findScoreEntryProblems, normalizeTeacherSheetResponse, rowBlankParts, scoreEntryProblem } from './resultEngineTransforms';
 
 const settings = {
   gradingScale: [{ minScore: 70, grade: 'A' }, { minScore: 0, grade: 'F' }],
@@ -89,4 +89,15 @@ test('attendance figures: present ÷ times school opened × 100, the missing cou
   expect(attendanceFigures({ timesOpened: '60', daysPresent: '50', daysAbsent: '5' }).problem).toMatch(/add up to 55/);
   expect(attendanceFigures({ timesOpened: '0', daysPresent: '0' }).percent).toBeNull();
   expect(attendanceFigures({}).percent).toBeNull();
+});
+
+test('an empty C.A. or exam box is sent as empty, a typed 0 as entered, and old rows with a 0 exam count as empty', () => {
+  const settings = { metadata: { caComponents: [{ key: 'ca1', label: 'CA 1', maxScore: 20 }, { key: 'ca2', label: 'CA 2', maxScore: 20 }] } };
+  expect(entryBlankParts(null, ['ca1', 'ca2'])).toEqual(['ca1', 'ca2', 'exam']);
+  expect(entryBlankParts({ caScore: 30, caComponents: { ca1: 15, ca2: 15 }, examScore: 0 }, ['ca1', 'ca2'])).toEqual(['exam']);
+  expect(entryBlankParts({ caScore: 30, examScore: 0, blankParts: [] }, ['ca1', 'ca2'])).toEqual([]);
+  expect(rowBlankParts(['ca1', 'ca2', 'exam'], { ca1: '12', ca2: '0' })).toEqual(['exam']);
+  expect(rowBlankParts([], { exam: '' })).toEqual(['exam']);
+  const sheet = { settings, students: [{ id: 's1', rows: [{ subjectId: 'm', ca: 12, exam: 0, caComponents: { ca1: 12 }, blank: ['ca2', 'exam'], typed: { ca2: '0' } }] }] };
+  expect(buildEntryPayload(sheet)[0].blankParts).toEqual(['exam']);
 });

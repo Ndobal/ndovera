@@ -12,7 +12,7 @@ import {
   saveTeacherProfiles,
   saveTeacherScoreSheet,
 } from '../service/resultEngineService';
-import { findScoreEntryProblems, recomputeTeacherSheet } from '../utils/resultEngineTransforms';
+import { findScoreEntryProblems, recomputeTeacherSheet, rowBlankParts } from '../utils/resultEngineTransforms';
 import { downloadScoreSheetCsv, printScoreSheets } from '../utils/scoreSheetPrint';
 import BroadsheetTable from './BroadsheetTable';
 import SubjectRankings from './SubjectRankings';
@@ -59,15 +59,16 @@ function describeLockedRows(report) {
   if (!locked.length) return '';
   const subjects = Array.from(new Set(locked.map(row => row.subjectName).filter(Boolean)));
   const reasons = new Set(locked.map(row => row.reason));
-  const why = reasons.has('handed_in') ? 'the class has been handed in. Ask the HoS to reopen it if it needs correcting'
+  const why = reasons.has('handed_in') ? 'the class has been submitted. Ask the HoS to reopen it if it needs correcting'
     : [...reasons].every(reason => ['submitted', 'section_approved', 'approved'].includes(reason))
       ? 'those scores have been submitted. Ask the class teacher to return them, or the HoS if they were approved'
       : 'a higher override holds them. Ask the class teacher or HoS';
   return `${locked.length} row${locked.length === 1 ? ' was' : 's were'} not changed${subjects.length ? ` (${subjects.join(', ')})` : ''}: ${why}.`;
 }
 
-// A student is done when every subject they take has a saved score.
-const studentDone = student => student.rows.length > 0 && student.rows.every(row => !row.missing);
+// A student is done when every subject they take has a saved score, with no C.A. or exam box left empty.
+const studentDone = student => student.rows.length > 0
+  && student.rows.every(row => !row.missing && (row.editable === false || rowBlankParts(row.blank, row.typed).length === 0));
 
 /**
  * `fixedClassId` opens one class's sheet (HOS / Owner / ICT from Academics → a class):
@@ -342,15 +343,15 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
     if (!sheet) return;
     const leader = Boolean(sheet.permissions?.canApproveCa);
     const prompt = leader
-      ? `Send ${sheet.className || 'this class'}'s results back to the teachers to correct? The class goes back to draft, any approval is withdrawn, and the class teacher hands it in again when it is ready.`
-      : `Take back the hand-in for ${sheet.className || 'this class'}? The class goes back to draft so scores and remarks can be corrected; hand it in again when it is ready.`;
+      ? `Send ${sheet.className || 'this class'}'s results back to the teachers to correct? The class goes back to draft, any approval is withdrawn, and the class teacher submits it again when it is ready.`
+      : `Take back the submission for ${sheet.className || 'this class'}? The class goes back to draft so scores and remarks can be corrected; submit it again when it is ready.`;
     if (typeof window !== 'undefined' && !await askConfirm(prompt)) return;
     setSaving(true);
     setError('');
     setMessage('');
     try {
       setSheet(await reopenTeacherResults(sheet));
-      setMessage(leader ? 'Sent back to the teachers: the class is a draft again and can be corrected.' : 'The hand-in is taken back: correct the class and hand it in again.');
+      setMessage(leader ? 'Sent back to the teachers: the class is a draft again and can be corrected.' : 'The submission is taken back: correct the class and submit it again.');
     } catch (reopenError) {
       setError(reopenError.message || 'Unable to reopen this result batch.');
     } finally {
@@ -444,7 +445,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
   const currentIndex = Math.min(studentIndex, finishIndex);
   const currentStudent = visibleStudents[currentIndex] || null;
   const doneCount = visibleStudents.filter(studentDone).length;
-  const statusLabel = sheet?.published ? 'Published' : sheet?.submitted ? 'Handed in' : 'Draft';
+  const statusLabel = sheet?.published ? 'Published' : sheet?.submitted ? 'Submitted' : 'Draft';
 
   const picker = (
     <select value={groupId ? `group:${groupId}` : classId} onChange={event => pickSheet(event.target.value)} className={`${RESULT_INPUT} min-w-[220px]`} aria-label="Class or combined subject">
@@ -536,11 +537,11 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
           )}
           {sheet && !sheet.submitted && !sheet.published && (
             <button type="button" onClick={() => { setActiveTab('sheet'); goTo(finishIndex); }} disabled={saving} className={RESULT_BUTTON}>
-              {sheet.permissions?.canHandIn ? 'Hand in' : 'Submit'}
+              Submit
             </button>
           )}
           {(sheet?.submitted || practicePublished) && (sheet.permissions?.canHandIn || sheet.permissions?.canManageProfiles) && (
-            <button type="button" onClick={reopenBatch} disabled={saving} className={RESULT_SECONDARY_BUTTON}>{practicePublished ? 'Reopen draft' : sheet.permissions?.canApproveCa ? '↩ Send back to teachers to correct' : '↩ Take back hand-in to correct'}</button>
+            <button type="button" onClick={reopenBatch} disabled={saving} className={RESULT_SECONDARY_BUTTON}>{practicePublished ? 'Reopen draft' : sheet.permissions?.canApproveCa ? '↩ Send back to teachers to correct' : '↩ Take back submission to correct'}</button>
           )}
           {isPractice && sheet?.submitted && sheet?.permissions?.canPublish && (
             <button type="button" onClick={publishPractice} disabled={saving} className={RESULT_BUTTON}>Publish (practice)</button>
@@ -670,7 +671,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
             <section className={`${RESULT_SURFACE} space-y-4 p-4 sm:p-5`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className={`micro-label ${RESULT_LABEL}`}>Students · {doneCount} of {visibleStudents.length} complete</p>
-                {sheet.scheduledHandInAt && !sheet.submitted && <p className={`text-xs ${RESULT_BODY}`}>Hand-in scheduled for {new Date(sheet.scheduledHandInAt).toLocaleString()}</p>}
+                {sheet.scheduledHandInAt && !sheet.submitted && <p className={`text-xs ${RESULT_BODY}`}>Submission scheduled for {new Date(sheet.scheduledHandInAt).toLocaleString()}</p>}
               </div>
               <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Students">
                 {visibleStudents.map((student, index) => {
@@ -695,7 +696,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                   onClick={() => goTo(finishIndex)}
                   className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-bold ${currentIndex === finishIndex ? 'border-[#2447d8] bg-[#2447d8] text-white' : 'border-[#2447d8]/40 bg-white text-[#2447d8] dark:bg-slate-900'}`}
                 >
-                  🏁 {sheet.permissions?.canHandIn ? 'Hand in' : 'Submit'}
+                  🏁 Submit
                 </button>
               </div>
 
@@ -704,7 +705,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                   <div className="flex items-center justify-between gap-2">
                     <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving || currentIndex === 0} onClick={() => goTo(currentIndex - 1)} aria-label="Previous student">←</button>
                     <span className={`text-sm font-bold ${RESULT_BODY}`}>{currentStudent.name} · {currentIndex + 1} of {visibleStudents.length}</span>
-                    <button type="button" className={RESULT_BUTTON} disabled={saving} onClick={() => goTo(currentIndex + 1)} aria-label="Next student">{currentIndex === finishIndex - 1 ? 'Hand in →' : 'Next →'}</button>
+                    <button type="button" className={RESULT_BUTTON} disabled={saving} onClick={() => goTo(currentIndex + 1)} aria-label="Next student">{currentIndex === finishIndex - 1 ? 'Submit →' : 'Next →'}</button>
                   </div>
                   {currentStudent.late && <p className="rounded-xl bg-sky-100 px-3 py-2 text-sm font-semibold text-sky-900">New to the class since the hand-in: enter their scores, then hand them in from the last step.</p>}
                   <TeacherResultStudentCard
@@ -739,7 +740,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                         <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving} onClick={() => previewStudent(currentStudent.id)} aria-label="Preview result"><span aria-hidden="true" className="md:hidden">👁</span><span className="hidden md:inline">Preview result</span></button>
                         {!sheet.published && <button type="button" className={RESULT_SECONDARY_BUTTON} disabled={saving} onClick={() => saveDirty({ announce: true })}>{saving ? 'Saving…' : <>Save<span className="hidden sm:inline"> as draft</span></>}</button>}
                         <button type="button" className={RESULT_BUTTON} disabled={saving} onClick={() => goTo(currentIndex + 1)}>
-                          {saving ? 'Saving…' : currentIndex === finishIndex - 1 ? 'Hand in →' : 'Next →'}
+                          {saving ? 'Saving…' : currentIndex === finishIndex - 1 ? 'Submit →' : 'Next →'}
                         </button>
                       </div>
                     </div>
@@ -747,7 +748,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                 </>
               ) : entryProblems.length ? (
                 <div role="alert" className="space-y-2 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-400/40 dark:bg-rose-500/10 dark:text-rose-100">
-                  <p className="font-bold">These scores are not allowed, so the sheet cannot be {sheet.permissions?.canHandIn ? 'handed in' : 'submitted'} yet. Correct them first:</p>
+                  <p className="font-bold">These scores are not allowed, so the sheet cannot be submitted yet. Correct them first:</p>
                   <ul className="space-y-1">
                     {entryProblems.map(problem => (
                       <li key={`${problem.studentId}-${problem.subjectName}-${problem.label}`}>

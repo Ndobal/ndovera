@@ -17,6 +17,9 @@ const SUBJECT_STATUS = {
   returned: { label: 'Returned for correction', tone: 'bg-rose-100 text-rose-900' },
 };
 
+/** 'Ada (exam)' when only one part is missing, else the name. */
+const missingLabel = item => (item.parts?.length === 1 ? `${item.studentName} (${item.parts[0]})` : item.studentName);
+
 const fmt = value => {
   try { return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { return String(value || ''); }
 };
@@ -40,7 +43,7 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
   const isPractice = sheet.mode === 'practice';
   const lateStudents = (sheet.students || []).filter(student => student.late && student.rows.some(row => !row.missing));
   const canForce = Boolean(permissions.canApproveCa);
-  // The HoS or Owner approve rather than hand in: their press hands the class in and approves it.
+  // The HoS or Owner approve rather than submit: their press submits the class and approves it.
   const approver = Boolean(permissions.canApproveClass);
   const approveClass = async (approve = true) => {
     await approveClassResults({ classId: sheet.classId || sheet.batch?.classId, sessionName: sheet.batch?.sessionName || sheet.period?.sessionName, termName: sheet.batch?.termName || sheet.period?.termName, approve });
@@ -57,28 +60,28 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
   const missingFor = subjectId => missing.filter(item => item.subjectId === subjectId);
 
   async function handIn(force = false) {
-    if (force && !await askConfirm(`${missingCount} score${missingCount === 1 ? ' is' : 's are'} still missing. Hand the class in anyway?`)) return;
+    if (force && !await askConfirm(`${missingCount} score${missingCount === 1 ? ' is' : 's are'} still missing. Submit the class anyway?`)) return;
     if (approver) {
       run('handin', async () => { const next = await submitTeacherResults(sheet, { force }); return { ...(await approveClass(true)), ...next, classApprovedAt: new Date().toISOString(), classApprovedBy: 'you' }; }, 'Class results approved. Publish them from Results when you are ready.');
       return;
     }
-    run('handin', () => submitTeacherResults(sheet, { force }), isPractice ? 'Practice sheet handed in.' : 'Class results handed in for HoS approval.');
+    run('handin', () => submitTeacherResults(sheet, { force }), isPractice ? 'Practice sheet submitted.' : 'Class results submitted for HoS approval.');
   }
 
   function schedule() {
     const at = new Date(when);
     if (Number.isNaN(at.getTime())) { setError('Choose a date and time.'); return; }
-    run('schedule', () => scheduleClassHandIn(sheet, at.toISOString()), `Hand-in scheduled for ${fmt(at)}. If any score is still missing then, it will not go through and this sheet will say why.`);
+    run('schedule', () => scheduleClassHandIn(sheet, at.toISOString()), `Submission scheduled for ${fmt(at)}. If any score is still missing then, it will not go through and this sheet will say why.`);
   }
 
   return (
-    <section className={`${RESULT_SURFACE} space-y-4 p-5`} aria-label="Hand in">
+    <section className={`${RESULT_SURFACE} space-y-4 p-5`} aria-label="Submit">
       <div>
-        <p className={`micro-label ${RESULT_LABEL}`}>Hand in</p>
+        <p className={`micro-label ${RESULT_LABEL}`}>Submit</p>
         <p className={`mt-1 text-sm ${RESULT_BODY}`}>
           {permissions.canHandIn
-            ? 'Subject teachers submit their subjects to you. You can correct any score, return a subject to its teacher, and hand the whole class in once every student has every score.'
-            : 'Submit each of your subjects to the class teacher once every student has a score. The class teacher can correct them and hands the class in.'}
+            ? 'Subject teachers submit their subjects to you. You can correct any score, return a subject to its teacher, and submit the whole class once every student has every C.A. and exam score.'
+            : 'Submit each of your subjects to the class teacher once every student has every C.A. and exam score (type 0 for a real 0). The class teacher can correct them and submits the class.'}
         </p>
       </div>
 
@@ -96,7 +99,7 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
               <div className="min-w-0">
                 <p className={`text-sm font-black ${RESULT_HEADING}`}>{subject.name}</p>
                 <p className={`text-xs ${RESULT_BODY}`}>
-                  {subject.onResult === false ? 'Not printed on results (scores optional)' : subjectMissing.length ? `${subjectMissing.length} student${subjectMissing.length === 1 ? '' : 's'} without a score` : 'Every student has a score'}
+                  {subject.onResult === false ? 'Not printed on results (scores optional)' : subjectMissing.length ? `${subjectMissing.length} student${subjectMissing.length === 1 ? '' : 's'} without every C.A. and exam score` : 'Every student has every score'}
                   {submission?.teacherName ? ` · ${submission.teacherName}` : ''}
                   {submission?.submittedAt ? ` · ${fmt(submission.submittedAt)}` : ''}
                 </p>
@@ -107,7 +110,7 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
                   : <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">Not submitted</span>}
                 {canSubmit && (
                   <button type="button" disabled={Boolean(busy) || saving || subjectMissing.length > 0} className={RESULT_BUTTON}
-                    title={subjectMissing.length ? `Missing: ${subjectMissing.slice(0, 6).map(item => item.studentName).join(', ')}` : undefined}
+                    title={subjectMissing.length ? `Missing: ${subjectMissing.slice(0, 6).map(item => missingLabel(item)).join(', ')}` : undefined}
                     onClick={() => run(`s:${subject.id}`, () => submitSubjectToClassTeacher(sheet, subject.id), `${subject.name} submitted to the class teacher.`)}>
                     {busy === `s:${subject.id}` ? 'Submitting…' : submission ? 'Submit again' : 'Submit to class teacher'}
                   </button>
@@ -134,7 +137,7 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
               {sheet.classApprovedAt ? (
                 <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-200">Approved{sheet.classApprovedBy ? ` by ${sheet.classApprovedBy}` : ''}{sheet.classApprovedAt ? ` on ${fmt(sheet.classApprovedAt)}` : ''} — waiting to be published.</p>
               ) : (
-                <p className={`text-sm font-semibold ${RESULT_HEADING}`}>Handed in{sheet.submittedAt ? ` on ${fmt(sheet.submittedAt)}` : ''} — awaiting the HoS.</p>
+                <p className={`text-sm font-semibold ${RESULT_HEADING}`}>Submitted{sheet.submittedAt ? ` on ${fmt(sheet.submittedAt)}` : ''} — awaiting the HoS.</p>
               )}
               {approver && (
                 <div className="flex flex-wrap gap-2">
@@ -145,9 +148,9 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
               )}
               {lateStudents.length > 0 && (
                 <div className="space-y-2">
-                  <p className={`text-sm ${RESULT_BODY}`}>Scored since the hand-in: {lateStudents.map(student => student.name).join(', ')}.</p>
+                  <p className={`text-sm ${RESULT_BODY}`}>Scored since the class was submitted: {lateStudents.map(student => student.name).join(', ')}.</p>
                   <button type="button" disabled={Boolean(busy) || saving} className={RESULT_BUTTON} onClick={() => handIn(false)}>
-                    {busy === 'handin' ? 'Handing in…' : 'Hand in their scores'}
+                    {busy === 'handin' ? 'Submitting…' : 'Submit their scores'}
                   </button>
                 </div>
               )}
@@ -155,24 +158,24 @@ export default function ClassHandInPanel({ sheet, onSheet, onSaveDraft, saving =
           ) : (
             <>
               <p className={`text-sm font-semibold ${missingCount ? 'text-amber-800' : 'text-emerald-800'}`}>
-                {missingCount ? `${missingCount} score${missingCount === 1 ? ' is' : 's are'} still missing. Every student needs every score before the class is handed in.` : 'Every student has every score. Ready to hand in.'}
+                {missingCount ? `${missingCount} score${missingCount === 1 ? ' is' : 's are'} still missing. Every student needs every C.A. and exam score before the class is submitted (type 0 for a real 0).` : 'Every student has every score. Ready to submit.'}
               </p>
               {missingCount > 0 && (
                 <ul className={`max-h-40 list-disc overflow-y-auto pl-5 text-xs ${RESULT_BODY}`}>
-                  {missing.slice(0, 60).map(item => <li key={`${item.studentId}-${item.subjectId}`}>{item.studentName} — {item.subjectName}</li>)}
+                  {missing.slice(0, 60).map(item => <li key={`${item.studentId}-${item.subjectId}`}>{item.studentName} — {item.subjectName}{item.parts?.length === 1 ? ` ${item.parts[0]}` : ''}</li>)}
                 </ul>
               )}
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" disabled={Boolean(busy) || saving || missingCount > 0} className={RESULT_BUTTON} onClick={() => handIn(false)}>
-                  {busy === 'handin' ? (approver ? 'Approving…' : 'Handing in…') : (approver && !isPractice ? 'Approve' : 'Hand in')}
+                  {busy === 'handin' ? (approver ? 'Approving…' : 'Submitting…') : (approver && !isPractice ? 'Approve' : 'Submit')}
                 </button>
                 {onSaveDraft && <button type="button" disabled={Boolean(busy) || saving} className={RESULT_SECONDARY_BUTTON} onClick={onSaveDraft}>{saving ? 'Saving…' : 'Save as draft'}</button>}
-                {canForce && missingCount > 0 && <button type="button" disabled={Boolean(busy) || saving} className={RESULT_SECONDARY_BUTTON} onClick={() => handIn(true)}>{approver && !isPractice ? 'Approve anyway' : 'Hand in anyway'}</button>}
+                {canForce && missingCount > 0 && <button type="button" disabled={Boolean(busy) || saving} className={RESULT_SECONDARY_BUTTON} onClick={() => handIn(true)}>{approver && !isPractice ? 'Approve anyway' : 'Submit anyway'}</button>}
               </div>
               {!isPractice && (
                 <div className="flex flex-wrap items-end gap-2 border-t border-[#7cc4e8]/30 pt-3">
                   <label className="block">
-                    <span className={`micro-label ${RESULT_LABEL}`}>Schedule hand-in</span>
+                    <span className={`micro-label ${RESULT_LABEL}`}>Schedule submission</span>
                     <input type="datetime-local" value={when} onChange={event => setWhen(event.target.value)} className={`mt-1 ${RESULT_INPUT}`} />
                   </label>
                   <button type="button" disabled={Boolean(busy) || saving} className={RESULT_SECONDARY_BUTTON} onClick={schedule}>{busy === 'schedule' ? 'Scheduling…' : 'Schedule'}</button>

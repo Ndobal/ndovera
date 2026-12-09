@@ -10,7 +10,7 @@ import {
   getBatchTone,
 } from './resultSheetTheme';
 import { HeadCommentAssistant, TeacherCommentAssistant } from './CommentAssistants';
-import { attendanceFigures, normalizeCaComponentDefinitions, resolveResultScoreModel, scoreEntryProblem } from '../utils/resultEngineTransforms';
+import { attendanceFigures, normalizeCaComponentDefinitions, resolveResultScoreModel, rowBlankParts, scoreEntryProblem } from '../utils/resultEngineTransforms';
 
 // A score above the maximum stays as typed, outlined in red with the reason under it.
 const INVALID_INPUT = '!border-rose-500 ring-2 ring-rose-400/60';
@@ -18,6 +18,13 @@ const INVALID_NOTE = 'mt-1 block text-[11px] font-semibold text-rose-700 dark:te
 
 // The behaviour section (attendance, affective areas, ratings, remarks) folds away; the choice
 // is remembered on the device so it stays folded from student to student.
+/** 'Exam', 'CA 1, CA 2' … for the boxes still empty on a row ('' when every box has a score). */
+function blankLabel(row, components) {
+  return rowBlankParts(row.blank, row.typed)
+    .map(key => (key === 'exam' ? 'Exam' : key === 'ca' ? 'C.A.' : components.find(item => item.key === key)?.label || key))
+    .join(', ');
+}
+
 const BEHAVIOUR_OPEN_KEY = 'ndovera:ca-behaviour-open';
 function behaviourOpenSaved() {
   try { return localStorage.getItem(BEHAVIOUR_OPEN_KEY) !== '0'; } catch { return true; }
@@ -130,8 +137,11 @@ export default function TeacherResultStudentCard({
                   {row.missing && row.editable !== false && (
                     <span className="block text-[10px] font-semibold text-amber-800 dark:text-amber-300">Not entered yet</span>
                   )}
+                  {!row.missing && row.editable !== false && blankLabel(row, caComponentDefinitions) && (
+                    <span className="block text-[10px] font-semibold text-amber-800 dark:text-amber-300">{blankLabel(row, caComponentDefinitions)} not entered (type 0 for a real 0)</span>
+                  )}
                   {row.lockedByHandIn && (
-                    <span className={`block text-[10px] font-normal ${RESULT_BODY}`}>Handed in</span>
+                    <span className={`block text-[10px] font-normal ${RESULT_BODY}`}>Submitted</span>
                   )}
                   {row.editable === false && !row.heldAbove && !row.lockedByHandIn && (
                     <span className={`block text-[10px] font-normal ${RESULT_BODY}`}>View only</span>
@@ -160,10 +170,10 @@ export default function TeacherResultStudentCard({
                       max={component.maxScore}
                       aria-label={`${row.subjectName} ${component.label}`}
                       aria-invalid={problem ? true : undefined}
-                      value={row.typed?.[component.key] ?? row.caComponents?.[component.key] ?? ''}
+                      value={row.typed?.[component.key] ?? ((row.blank || []).includes(component.key) ? '' : row.caComponents?.[component.key] ?? '')}
                       onChange={event => onCaComponentChange(student.id, row.subjectId, component.key, event.target.value)}
                       disabled={row.editable === false || (row.frozenKeys || []).includes(component.key) || (row.frozenKeys || []).includes('all')}
-                      title={(row.frozenKeys || []).includes(component.key) || (row.frozenKeys || []).includes('all') ? 'Handed in — locked until it is returned' : undefined}
+                      title={(row.frozenKeys || []).includes(component.key) || (row.frozenKeys || []).includes('all') ? 'Submitted — locked until it is returned' : undefined}
                       className={`${RESULT_INPUT} disabled:cursor-not-allowed disabled:opacity-60 ${problem ? INVALID_INPUT : ''}`}
                     />
                     {problem && <span className={INVALID_NOTE}>{problem}</span>}
@@ -178,7 +188,7 @@ export default function TeacherResultStudentCard({
                     max={scoreModel.examMaxScore}
                     aria-label={`${row.subjectName} exam`}
                     aria-invalid={scoreEntryProblem(row.typed?.exam, scoreModel.examMaxScore) ? true : undefined}
-                    value={row.typed?.exam ?? row.exam}
+                    value={row.typed?.exam ?? ((row.blank || []).includes('exam') ? '' : row.exam)}
                     onChange={event => onScoreChange(student.id, row.subjectId, 'exam', event.target.value)}
                     disabled={row.editable === false}
                     className={`${RESULT_INPUT} disabled:cursor-not-allowed disabled:opacity-60 ${scoreEntryProblem(row.typed?.exam, scoreModel.examMaxScore) ? INVALID_INPUT : ''}`}

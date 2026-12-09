@@ -175,13 +175,13 @@ export const FEATURE_GUIDES = [
   // ── Results and attendance ───────────────────────────────────────────────
   {
     id: 'enter-scores', title: 'Enter C.A. and exam scores', roles: STAFF, category: 'Results', page: { teacher: 'scores', owner: 'academics', hos: 'academics' },
-    keywords: 'scores ca continuous assessment exam score sheet enter marks subject scores offline ca hand in does not take subject remove student from subject not offering subject put back',
+    keywords: 'scores ca continuous assessment exam score sheet enter marks subject scores offline ca hand in submit does not take subject remove student from subject not offering subject put back',
     steps: [
       'Teachers: open Subject Scores, choose the class and subject, and enter each student’s scores. They save as you go (Offline CA works without internet and sends when you are back online).',
-      'When a subject is complete, hand it in to the class teacher.',
-      'The class teacher hands the whole class in once every subject is in.',
+      'When a subject is complete (every C.A. and exam entered; type 0 for a real 0), submit it to the class teacher.',
+      'The class teacher submits the whole class once every subject is in. An empty C.A. or exam box stops Submit.',
     ],
-    tips: ['A student who does not take a subject: press ✕ Doesn’t take this subject under the subject on their score sheet. It comes off their sheet and result, nobody is asked for that score, and any score typed is kept. "Put back" under the table undoes it. The subject’s teacher, the class teacher, ICT, HoS or Owner can do it.', 'Handed in by mistake? The class teacher opens the class and presses ↩ Take back hand-in to correct; the HoS or Owner can also send it back.', 'The C.A. score sheet is the only source of results: change a score there, not on the report card.', 'Scores are never cut down automatically; a score above the maximum is shown so you can correct it.'],
+    tips: ['A student who does not take a subject: press ✕ Doesn’t take this subject under the subject on their score sheet. It comes off their sheet and result, nobody is asked for that score, and any score typed is kept. "Put back" under the table undoes it. The subject’s teacher, the class teacher, ICT, HoS or Owner can do it.', 'Submitted by mistake? The class teacher opens the class and presses ↩ Take back submission to correct; the HoS or Owner can also send it back.', 'The C.A. score sheet is the only source of results: change a score there, not on the report card.', 'Scores are never cut down automatically; a score above the maximum is shown so you can correct it.'],
   },
   {
     id: 'result-attendance', title: 'Enter attendance on report cards', roles: STAFF, category: 'Results', page: { teacher: 'class-report', owner: 'academics', hos: 'academics' },
@@ -208,11 +208,11 @@ export const FEATURE_GUIDES = [
     id: 'publish-results', title: 'Approve, publish and print results', roles: OWNER_HOS, category: 'Results', page: 'academics',
     keywords: 'publish results approve report cards print pdf zip download release results parents see results send back return reopen correct mistake owner hos',
     steps: [
-      'Once class teachers hand in their classes, open Results & Academics. Each class shows “Submitted — awaiting approval”; open it to check the scores.',
+      'Once class teachers submit their classes, open Results & Academics. Each class shows “Submitted — awaiting approval”; open it to check the scores.',
       'Check and approve each class, then press Publish for the approved ones. Parents and students see results only after publishing.',
       'Print report cards or download a ZIP with one PDF per student.',
     ],
-    tips: ['To return a class for corrections, open it and press ↩ Send back to teachers to correct: it becomes a draft again and the class teacher hands it in again.', 'To return one subject, open the class’s last step (Hand in) and press Return on that subject, with a note for its teacher.', 'Results are held when Ndovera’s invoice for the term is unpaid; paying releases them.'],
+    tips: ['To return a class for corrections, open it and press ↩ Send back to teachers to correct: it becomes a draft again and the class teacher submits it again.', 'To return one subject, open the class’s last step (Submit) and press Return on that subject, with a note for its teacher.', 'Results are held when Ndovera’s invoice for the term is unpaid; paying releases them.'],
   },
   {
     id: 'mark-attendance', title: 'Mark the daily register', roles: STAFF, category: 'Attendance', page: 'attendance',

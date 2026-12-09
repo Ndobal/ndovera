@@ -2094,26 +2094,44 @@ async function resolveResultClassAccess(db: D1Database, user: Record<string, any
 }
 
 /**
- * Every student × subject still without a score row. A student removed from a
- * subject (subject_exclusions) does not need one.
+ * Every student × subject whose C.A. or exam is still not entered. A row saved with parts left
+ * empty counts as missing; on rows saved before empty parts were kept, a 0 counts as not entered
+ * (the teacher types 0 to keep a real zero). A student removed from a subject does not need one.
  */
 function findMissingScores(students: Array<Record<string, any>>, subjectRows: Array<Record<string, any>>, entries: Array<Record<string, any>>, exclusions: Record<string, string[]>, offResult: Set<string> = new Set()) {
-  const have = new Set(entries.map(entry => `${entry.studentId}::${entry.subjectId}`))
-  const missing: Array<{ studentId: string, studentName: string, subjectId: string, subjectName: string }> = []
+  const byKey = new Map(entries.map(entry => [`${entry.studentId}::${entry.subjectId}`, entry]))
+  const missing: Array<{ studentId: string, studentName: string, subjectId: string, subjectName: string, parts: string[] }> = []
   for (const subject of subjectRows) {
     if (offResult.has(String(subject.id))) continue
     const excluded = new Set(exclusions[String(subject.id)] || [])
     for (const student of students) {
-      if (excluded.has(String(student.id)) || have.has(`${student.id}::${subject.id}`)) continue
-      missing.push({ studentId: String(student.id), studentName: String(student.name || ''), subjectId: String(subject.id), subjectName: String(subject.name || '') })
+      if (excluded.has(String(student.id))) continue
+      const parts = missingScoreParts(byKey.get(`${student.id}::${subject.id}`))
+      if (!parts.length) continue
+      missing.push({ studentId: String(student.id), studentName: String(student.name || ''), subjectId: String(subject.id), subjectName: String(subject.name || ''), parts })
     }
   }
   return missing
 }
 
+/** 'C.A.' and/or 'exam' when that part of a score row is not entered. */
+function missingScoreParts(entry: Record<string, any> | undefined): string[] {
+  if (!entry) return ['C.A.', 'exam']
+  const parts: string[] = []
+  if (Array.isArray(entry.blankParts)) {
+    if (entry.blankParts.some((part: string) => part !== 'exam')) parts.push('C.A.')
+    if (entry.blankParts.includes('exam')) parts.push('exam')
+    return parts
+  }
+  if (Number(entry.caScore || 0) === 0) parts.push('C.A.')
+  if (Number(entry.examScore || 0) === 0) parts.push('exam')
+  return parts
+}
+
 function describeMissingScores(missing: ReturnType<typeof findMissingScores>) {
   const byStudent = new Map<string, string[]>()
-  for (const item of missing) byStudent.set(item.studentName, [...(byStudent.get(item.studentName) || []), item.subjectName])
+  const label = (item: ReturnType<typeof findMissingScores>[number]) => item.parts.length === 1 ? `${item.subjectName} ${item.parts[0]}` : item.subjectName
+  for (const item of missing) byStudent.set(item.studentName, [...(byStudent.get(item.studentName) || []), label(item)])
   const names = [...byStudent.entries()].slice(0, 5).map(([name, subjects]) => `${name} (${subjects.slice(0, 3).join(', ')}${subjects.length > 3 ? '…' : ''})`)
   return `${missing.length} score${missing.length === 1 ? ' is' : 's are'} still missing: ${names.join('; ')}${byStudent.size > 5 ? ` and ${byStudent.size - 5} more student${byStudent.size - 5 === 1 ? '' : 's'}` : ''}.`
 }
@@ -31917,6 +31935,7 @@ app.post('/api/results/entries', authenticate, async (c) => {
         caScore: sumResultEntryCaComponents(componentScores, caComponents, scoreSettings.caMaxScore),
         examScore: clampResultScore(row.examScore, scoreSettings.examMaxScore),
         entered: Boolean(row.entered),
+        blankParts: Array.isArray(row.blankParts) ? row.blankParts : undefined,
       }
     })
     .filter(Boolean) as Array<Record<string, any>>
@@ -32120,7 +32139,7 @@ app.post('/api/results/batch-status', authenticate, async (c) => {
     const missing = findMissingScores(workspace.students, workspace.subjectRows, entries, exclusions, offResult)
     // The HoS or Owner may hand in with scores missing when they choose to.
     if (missing.length && !(body.force && RESULT_APPROVER_ROLES.includes(access.normalizedRole))) {
-      return c.json({ error: `Enter every student's scores before handing in. ${describeMissingScores(missing)}`, missing: missing.slice(0, 200) }, 400)
+      return c.json({ error: `Enter every student's C.A. and exam before submitting. ${describeMissingScores(missing)} Type 0 for a student who truly scored 0.`, missing: missing.slice(0, 200) }, 400)
     }
   }
 
@@ -32157,10 +32176,10 @@ app.post('/api/results/handin-schedule', authenticate, async (c) => {
   } catch (error) {
     return resultWorkspaceFailure(c, error)
   }
-  if (workspace.practice) return c.json({ error: 'Practice sheets are handed in straight away.' }, 400)
+  if (workspace.practice) return c.json({ error: 'Practice sheets are submitted straight away.' }, 400)
   const { period } = workspace
   const batch = await getResultBatch(c.env.APP_DB, access.tenantId, classId, period.sessionName, period.termName)
-  if (batch.status !== 'draft') return c.json({ error: 'This class has already been handed in.' }, 409)
+  if (batch.status !== 'draft') return c.json({ error: 'This class has already been submitted.' }, 409)
   let at: string | null = null
   if (body.at) {
     const when = new Date(String(body.at))
@@ -32188,7 +32207,7 @@ async function runDueScheduledHandIns(db: D1Database) {
       if (String(row.status) !== 'draft') { await setHandInNote(db, String(row.id), ''); continue }
       await ensureClassesTable(db)
       const classRow = await db.prepare(`SELECT * FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first() as Record<string, any> | null
-      if (!classRow) { await setHandInNote(db, String(row.id), 'The scheduled hand-in did not go through: the class was not found.'); continue }
+      if (!classRow) { await setHandInNote(db, String(row.id), 'The scheduled submission did not go through: the class was not found.'); continue }
       const subjectRows = ((await db.prepare(`SELECT id, name, teacherId FROM subjects WHERE tenantId = ? AND classId = ? ORDER BY name COLLATE NOCASE`).bind(tenantId, classId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
       const [students, entries, exclusions] = await Promise.all([
         listResultClassStudents(db, tenantId, classRow),
@@ -32197,7 +32216,7 @@ async function runDueScheduledHandIns(db: D1Database) {
       ])
       const missing = findMissingScores(students, subjectRows, entries, exclusions, await offResultSubjectIds(db, tenantId, classId))
       if (missing.length) {
-        await setHandInNote(db, String(row.id), `The scheduled hand-in did not go through. ${describeMissingScores(missing)} Enter them, then hand in.`)
+        await setHandInNote(db, String(row.id), `The scheduled submission did not go through. ${describeMissingScores(missing)} Enter them, then submit.`)
         continue
       }
       const storedSettings = await getResultSettings(db, tenantId, classSectionValue(classRow))
@@ -32207,7 +32226,7 @@ async function runDueScheduledHandIns(db: D1Database) {
       await addAudit(db, tenantId, { action: 'classResultsHandedIn', data: { classId, className: `${classRow.name}${classRow.arm ? ` ${classRow.arm}` : ''}`, by: String(row.scheduled_handin_name || ''), scheduled: true, session: row.session_name, term: row.term_name } }).catch(() => null)
     } catch (error) {
       console.error('Scheduled hand-in failed', row.id, error)
-      await setHandInNote(db, String(row.id), 'The scheduled hand-in did not go through. Please hand in from the score sheet.').catch(() => null)
+      await setHandInNote(db, String(row.id), 'The scheduled submission did not go through. Please submit from the score sheet.').catch(() => null)
     }
   }
 }
@@ -32238,18 +32257,26 @@ app.post('/api/results/ca-submissions', authenticate, async (c) => {
   // A subject is submitted to the class teacher once, with all its scores.
   const componentKey = String(body.componentKey || 'all').trim()
   const component = componentKey === 'all' ? { key: 'all', label: 'All scores' } : components.find(item => item.key === componentKey)
-  if (!component) return c.json({ error: 'Choose which C.A. you are handing in.' }, 400)
+  if (!component) return c.json({ error: 'Choose which C.A. you are submitting.' }, 400)
 
-  // Every student who takes the subject needs a score row before it can be handed in.
+  // Every student who takes the subject needs the C.A. and the exam entered before it is submitted.
   const { period } = workspace
   const batch = await getResultBatch(c.env.APP_DB, access.tenantId, classId, period.sessionName, period.termName)
   const entries = (await listResultEntries(c.env.APP_DB, batch.id)).filter(entry => entry.subjectId === String(subject.id))
-  const excluded = new Set((await listClassSubjectExclusions(c.env.APP_DB, access.tenantId, classId))[String(subject.id)] || [])
-  const missing = workspace.students.filter(student => !excluded.has(String(student.id)) && !entries.some(entry => entry.studentId === String(student.id)))
-  if (missing.length) return c.json({ error: `Enter scores for every student first. Missing: ${missing.slice(0, 6).map(student => student.name).join(', ')}${missing.length > 6 ? '…' : ''}.` }, 400)
-  const keys = component.key === 'all' ? components.map(item => item.key) : [component.key]
-  if (entries.length && entries.every(entry => keys.every(key => Number(entry.caComponents?.[key] || 0) === 0) && (component.key !== 'all' || Number(entry.examScore || 0) === 0))) {
-    return c.json({ error: `Every score for ${subject.name} is zero. Enter the scores before submitting them.` }, 400)
+  const exclusions = await listClassSubjectExclusions(c.env.APP_DB, access.tenantId, classId)
+  const missing = component.key === 'all'
+    ? findMissingScores(workspace.students, [subject], entries, exclusions)
+    : workspace.students
+      .filter(student => !(exclusions[String(subject.id)] || []).includes(String(student.id)))
+      .filter(student => {
+        const entry = entries.find(item => item.studentId === String(student.id))
+        if (!entry) return true
+        return Array.isArray(entry.blankParts) ? entry.blankParts.includes(component.key) : Number(entry.caComponents?.[component.key] || 0) === 0
+      })
+      .map(student => ({ studentName: String(student.name || ''), parts: [component.label] }))
+  if (missing.length) {
+    const names = missing.slice(0, 6).map(item => item.parts.length === 1 ? `${item.studentName} (${item.parts[0]})` : item.studentName)
+    return c.json({ error: `Enter every student's C.A. and exam before submitting. Missing: ${names.join(', ')}${missing.length > 6 ? '…' : ''}. Type 0 for a student who truly scored 0.` }, 400)
   }
   try {
     const submission = await submitCaComponent(c.env.APP_DB, {
@@ -32259,7 +32286,7 @@ app.post('/api/results/ca-submissions', authenticate, async (c) => {
     })
     return c.json({ success: true, submission }, 201)
   } catch (error) {
-    return c.json({ error: error instanceof Error ? error.message : 'Could not hand in these scores.' }, 409)
+    return c.json({ error: error instanceof Error ? error.message : 'Could not submit these scores.' }, 409)
   }
 })
 
@@ -32507,6 +32534,7 @@ app.post('/api/results/group-entries', authenticate, async (c) => {
           studentId: String(row.studentId), subjectId, subjectName: String(member.subject.name || ''), teacherId: subjectTeacherId || actor.actorId, ownSubject,
           caComponents: componentScores, caScore: sumResultEntryCaComponents(componentScores, caComponents, scoreSettings.caMaxScore),
           examScore: clampResultScore(row.examScore, scoreSettings.examMaxScore), entered: Boolean(row.entered),
+          blankParts: Array.isArray(row.blankParts) ? row.blankParts : undefined,
         }
       })
     if (!normalizedRows.length) continue
@@ -32543,14 +32571,14 @@ app.post('/api/results/group-submit', authenticate, async (c) => {
     const classId = String(member.classRow.id)
     const subjectId = String(member.subject.id)
     const batch = await getResultBatch(db, actor.tenantId, classId, period.sessionName, period.termName)
-    if (batch.status !== 'draft') { report.push({ className: member.className, status: 'skipped', message: 'The class has already been handed in.' }); continue }
+    if (batch.status !== 'draft') { report.push({ className: member.className, status: 'skipped', message: 'The class has already been submitted.' }); continue }
     const submissions = await listCaSubmissions(db, batch.id)
     if (submissions.some(item => item.subjectId === subjectId && item.componentKey === 'all' && item.status !== 'returned')) {
       report.push({ className: member.className, status: 'skipped', message: 'Already submitted to the class teacher.' }); continue
     }
     const [entries, exclusions, offResult] = await Promise.all([listResultEntries(db, batch.id), listClassSubjectExclusions(db, actor.tenantId, classId), offResultSubjectIds(db, actor.tenantId, classId)])
     const missing = findMissingScores(studentsByClass.get(classId) || [], [member.subject], entries, exclusions, offResult)
-    if (missing.length) { report.push({ className: member.className, status: 'missing', message: `Missing: ${missing.slice(0, 6).map(item => item.studentName).join(', ')}${missing.length > 6 ? '…' : ''}` }); continue }
+    if (missing.length) { report.push({ className: member.className, status: 'missing', message: `Missing: ${missing.slice(0, 6).map(item => item.parts.length === 1 ? `${item.studentName} (${item.parts[0]})` : item.studentName).join(', ')}${missing.length > 6 ? '…' : ''}` }); continue }
     ready.push({ member, batchId: batch.id })
   }
   if (report.some(item => item.status === 'missing')) {

@@ -667,7 +667,7 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
                 <span className={`self-center text-xs font-semibold ${RESULT_BODY}`}>Approved{selectedBatch.approvedBy ? ` by ${selectedBatch.approvedBy}` : ''} · {new Date(selectedBatch.approvedAt).toLocaleString()}</span>
               )}
               {data?.canPublish && String(selectedBatch.status || '') === 'draft' && (
-                <span className={`self-center text-xs font-semibold ${RESULT_BODY}`}>Not handed in yet: the class teacher hands in before you can approve.</span>
+                <span className={`self-center text-xs font-semibold ${RESULT_BODY}`}>Not submitted yet: the class teacher submits before you can approve.</span>
               )}
               {data?.canPublish && String(selectedBatch.status || '') !== 'published' && (
                 <button

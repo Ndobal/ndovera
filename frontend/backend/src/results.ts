@@ -267,6 +267,8 @@ export async function ensureResultsTables(db: D1Database) {
   try { await db.exec('ALTER TABLE result_ca_entries ADD COLUMN override_name TEXT') } catch {}
   try { await db.exec('ALTER TABLE result_ca_entries ADD COLUMN override_role TEXT') } catch {}
   try { await db.exec('ALTER TABLE result_ca_entries ADD COLUMN override_at TEXT') } catch {}
+  // Parts left empty ('exam', 'ca' or a C.A. component key) as JSON; NULL on older rows, where a 0 counts as not entered.
+  try { await db.exec('ALTER TABLE result_ca_entries ADD COLUMN blank_parts TEXT') } catch {}
   await db.prepare(RESULT_STUDENT_PROFILES_DDL).run()
   // Report-card extras: physical development, attendance figures and page-2 answers.
   try { await db.exec('ALTER TABLE result_student_profiles ADD COLUMN extra_json TEXT') } catch {}
@@ -446,6 +448,26 @@ type ResultEntryWriter = {
   reason?: string,
 }
 
+/**
+ * The parts of a score row still empty, as sent by the sheet. Only a part that is still 0 can be
+ * empty. Undefined (an exam posting or older client) stores NULL: a 0 then counts as not entered.
+ */
+export function cleanBlankParts(row: Record<string, any>): string[] | null {
+  if (!Array.isArray(row.blankParts)) return null
+  const components = normalizeEntryCaComponents(row.caComponents)
+  const parts = row.blankParts.map((part: unknown) => String(part || '').trim()).filter(Boolean).slice(0, 20)
+  return [...new Set(parts)].filter(part => part === 'exam' ? Number(row.examScore || 0) === 0
+    : part === 'ca' ? Number(row.caScore || 0) === 0
+    : Number(components[part] || 0) === 0)
+}
+
+function sameBlankParts(before: Record<string, any>, row: Record<string, any>) {
+  const next = cleanBlankParts(row)
+  if (next === null) return true
+  const prev = Array.isArray(before.blankParts) ? before.blankParts : null
+  return prev !== null && prev.length === next.length && next.every(part => prev.includes(part))
+}
+
 function sameEntryScores(left: Record<string, any>, right: Record<string, any>) {
   if (Number(left.caScore || 0) !== Number(right.caScore || 0)) return false
   if (Number(left.examScore || 0) !== Number(right.examScore || 0)) return false
@@ -520,7 +542,7 @@ export async function writeResultEntries(db: D1Database, params: {
     }
     if (writer) {
       // A row the teacher typed into is kept even when every score is zero (an absent student).
-      if (before ? sameEntryScores(before, row) : (isBlankEntry(row) && !row.entered)) continue
+      if (before ? (sameEntryScores(before, row) && sameBlankParts(before, row)) : (isBlankEntry(row) && !row.entered)) continue
       const heldRank = Number(before?.overrideRank || 0)
       if (heldRank > writer.rank) {
         locked.push({ studentId, subjectId, subjectName: String(row.subjectName || before?.subjectName || ''), overrideName: String(before?.overrideName || ''), overrideRole: String(before?.overrideRole || ''), reason: 'override' })
@@ -536,7 +558,7 @@ export async function writeResultEntries(db: D1Database, params: {
             locked.push({ studentId, subjectId, subjectName: String(row.subjectName || before?.subjectName || ''), overrideName: '', overrideRole: '', reason: frozen.status })
             continue
           }
-          if (!String(writer.reason || '').trim()) throw new Error('These C.A. scores have been handed in or approved. Give a reason for changing them.')
+          if (!String(writer.reason || '').trim()) throw new Error('These C.A. scores have been submitted or approved. Give a reason for changing them.')
           override = { rank: Math.max(writer.rank, 2), by: params.actorId, name: writer.name, role: writer.role }
         }
       }
@@ -545,11 +567,12 @@ export async function writeResultEntries(db: D1Database, params: {
     const caComponentsJson = JSON.stringify(normalizeEntryCaComponents(row.caComponents))
     await db.prepare(
       `INSERT INTO result_ca_entries
-       (id, batch_id, tenant_id, class_id, session_name, term_name, student_id, subject_id, subject_name, teacher_id, ca_components_json, ca_score, exam_score, updated_by, updated_at, override_rank, override_by, override_name, override_role, override_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (id, batch_id, tenant_id, class_id, session_name, term_name, student_id, subject_id, subject_name, teacher_id, ca_components_json, ca_score, exam_score, updated_by, updated_at, override_rank, override_by, override_name, override_role, override_at, blank_parts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          subject_name = excluded.subject_name, teacher_id = excluded.teacher_id, ca_components_json = excluded.ca_components_json,
          ca_score = excluded.ca_score, exam_score = excluded.exam_score, updated_by = excluded.updated_by, updated_at = excluded.updated_at,
+         blank_parts = excluded.blank_parts,
          override_rank = CASE WHEN excluded.override_by IS NOT NULL THEN excluded.override_rank ELSE override_rank END,
          override_by = COALESCE(excluded.override_by, override_by),
          override_name = COALESCE(excluded.override_name, override_name),
@@ -576,6 +599,7 @@ export async function writeResultEntries(db: D1Database, params: {
       override ? override.name : null,
       override ? override.role : null,
       override ? now : null,
+      (() => { const blank = cleanBlankParts(row); return blank === null ? null : JSON.stringify(blank) })(),
     ).run()
     saved += 1
 
@@ -694,6 +718,8 @@ export async function listResultEntries(db: D1Database, batchId: string) {
     overrideName: String(row.override_name || ''),
     overrideRole: String(row.override_role || ''),
     overrideAt: row.override_at || null,
+    // null on rows saved before blank parts were kept.
+    blankParts: row.blank_parts == null ? null : parseJsonField(row.blank_parts, [] as string[]),
   }))
 }
 
@@ -777,7 +803,7 @@ export async function setResultBatchApproval(db: D1Database, params: { tenantId:
     .bind(params.tenantId, params.classId, params.sessionName, params.termName).first() as Record<string, any> | null
   const status = String(row?.status || 'draft')
   if (status === 'published') throw new ResultApprovalError('These results are already published.')
-  if (status !== 'submitted') throw new ResultApprovalError('The class teacher has not handed in these results yet.')
+  if (status !== 'submitted') throw new ResultApprovalError('The class teacher has not submitted these results yet.')
   const now = new Date().toISOString()
   await db.prepare('UPDATE result_batches SET approved_by = ?, approved_by_id = ?, approved_at = ?, updated_at = ? WHERE tenant_id = ? AND class_id = ? AND session_name = ? AND term_name = ?')
     .bind(params.approve ? params.actorId : null, params.approve ? (params.approverUserId || null) : null, params.approve ? now : null, now, params.tenantId, params.classId, params.sessionName, params.termName).run()
@@ -1002,8 +1028,8 @@ export async function submitCaComponent(db: D1Database, params: {
   await ensureResultsTables(db)
   const existing = (await listCaSubmissions(db, params.batchId)).filter(item => item.subjectId === params.subjectId)
   const same = existing.find(item => item.componentKey === params.componentKey)
-  if (same && same.status !== 'returned') throw new Error(`${params.componentLabel} for ${params.subjectName} has already been handed in.`)
-  if (params.componentKey !== 'all' && existing.some(item => item.componentKey === 'all' && item.status !== 'returned')) throw new Error(`All C.A. for ${params.subjectName} has already been handed in.`)
+  if (same && same.status !== 'returned') throw new Error(`${params.componentLabel} for ${params.subjectName} has already been submitted.`)
+  if (params.componentKey !== 'all' && existing.some(item => item.componentKey === 'all' && item.status !== 'returned')) throw new Error(`All C.A. for ${params.subjectName} has already been submitted.`)
   const now = new Date().toISOString()
   const history = [...(same?.history || []), { at: now, by: params.teacher.name, action: same ? 'resubmitted' : 'submitted' }]
   const id = same?.id || `casub_${normalizeKeyPart(params.batchId)}_${normalizeKeyPart(params.subjectId)}_${normalizeKeyPart(params.componentKey)}`

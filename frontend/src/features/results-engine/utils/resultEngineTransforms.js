@@ -56,6 +56,25 @@ export function normalizeCaComponentDefinitions(settings = {}) {
     .filter(component => component.label);
 }
 
+/**
+ * The parts of a saved score still empty ('exam' and C.A. component keys). Rows saved before
+ * empty parts were kept say nothing, so there a 0 counts as not entered (type 0 to keep a real 0).
+ */
+export function entryBlankParts(entry, componentKeys = []) {
+  const caKeys = componentKeys.length ? componentKeys : ['ca'];
+  if (!entry || entry.placeholder) return [...caKeys, 'exam'];
+  if (Array.isArray(entry.blankParts)) return entry.blankParts.map(String);
+  const caZero = Number(entry.caScore || 0) === 0 && Object.values(entry.caComponents || {}).every(value => Number(value || 0) === 0);
+  return [...(caZero ? caKeys : []), ...(Number(entry.examScore || 0) === 0 ? ['exam'] : [])];
+}
+
+/** The parts still empty once what was typed is counted: a typed box (even 0) is entered; a cleared box is empty. */
+export function rowBlankParts(blank = [], typed = {}) {
+  const typedKeys = Object.keys(typed || {});
+  return [...new Set([...(blank || []), ...typedKeys])]
+    .filter(key => (typedKeys.includes(key) ? String(typed[key] ?? '').trim() === '' : true));
+}
+
 function normalizeCaComponentScores(value = {}, definitions = [], fallbackCa = 0, caMaxScore = 40) {
   if (!definitions.length) return {};
 
@@ -219,8 +238,10 @@ function buildSubjectRows(entries = [], gradingScale = [], settings = {}, contex
         remark: computeRemark(total, gradingScale),
         editable: editableIds.has(subjectId) && !heldAbove,
         heldAbove,
-        // No saved score yet: still to be entered (and never frozen by a hand-in).
+        // No saved score yet: still to be entered (and never frozen by a submission).
         missing: Boolean(entry?.placeholder),
+        // Boxes left empty: shown empty, and the sheet cannot be submitted until they are filled.
+        blank: entryBlankParts(entry, caComponentDefinitions.map(component => component.key)),
         override: overrideRank > 0 ? {
           rank: overrideRank,
           name: String(entry?.overrideName || ''),
@@ -352,6 +373,7 @@ export function buildEntryPayload(sheet = {}, { studentIds = null, touched = nul
         caScore: clampNumber(row.ca, 0, scoreModel.caMaxScore),
         examScore: clampNumber(row.exam, 0, scoreModel.examMaxScore),
         entered: Boolean(touched && touched.has(`${student.id}::${row.subjectId}`)) || undefined,
+        blankParts: rowBlankParts(row.blank, row.typed),
       }))
     );
 }

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getGroupScoreSheet, saveGroupScores, submitGroupScores } from '../../school/services/schoolApi';
-import { computeGrade, normalizeCaComponentDefinitions, resolveResultScoreModel, scoreEntryProblem } from '../utils/resultEngineTransforms';
+import { computeGrade, entryBlankParts, normalizeCaComponentDefinitions, resolveResultScoreModel, rowBlankParts, scoreEntryProblem } from '../utils/resultEngineTransforms';
 import { RESULT_BODY, RESULT_BUTTON, RESULT_HEADING, RESULT_INNER_SURFACE, RESULT_INPUT, RESULT_LABEL, RESULT_SECONDARY_BUTTON, RESULT_SURFACE, RESULT_TABLE_HEAD } from './resultSheetTheme';
 
 // A combined subject (one subject taught to students of several classes): every
@@ -30,7 +30,8 @@ export default function CombinedSubjectSheet({ groupId }) {
   const load = useCallback(async () => {
     const next = await getGroupScoreSheet(groupId);
     const map = {};
-    for (const entry of next.entries || []) map[keyOf(entry.classId, entry.studentId)] = { caComponents: entry.caComponents || {}, examScore: Number(entry.examScore || 0), saved: true };
+    const componentKeys = normalizeCaComponentDefinitions(next.settings).map(component => component.key);
+    for (const entry of next.entries || []) map[keyOf(entry.classId, entry.studentId)] = { caComponents: entry.caComponents || {}, examScore: Number(entry.examScore || 0), saved: true, blank: entryBlankParts(entry, componentKeys) };
     setData(next);
     setScores(map);
     dirtyRef.current = new Set();
@@ -50,7 +51,11 @@ export default function CombinedSubjectSheet({ groupId }) {
   const classById = new Map(classes.map(item => [item.classId, item]));
   const finishIndex = students.length;
   const current = students[Math.min(index, finishIndex)] || null;
-  const missing = students.filter(student => !scores[keyOf(student.classId, student.id)]?.saved);
+  // Not saved yet, or saved with a C.A. or exam box left empty.
+  const missing = students.filter(student => {
+    const value = scores[keyOf(student.classId, student.id)];
+    return !value?.saved || rowBlankParts(value.blank, value.typed).length > 0;
+  });
 
   const locked = student => {
     const cls = classById.get(student.classId);
@@ -103,7 +108,8 @@ export default function CombinedSubjectSheet({ groupId }) {
       const rows = pending.map(key => {
         const [classId, studentId] = key.split('::');
         const value = scores[key] || {};
-        return { classId, studentId, caComponents: value.caComponents || {}, examScore: value.examScore || 0, entered: true };
+        const blank = value.blank || entryBlankParts(null, components.map(component => component.key));
+        return { classId, studentId, caComponents: value.caComponents || {}, examScore: value.examScore || 0, entered: true, blankParts: rowBlankParts(blank, value.typed) };
       });
       const sentValues = new Map(pending.map(key => [key, scores[key]]));
       const result = await saveGroupScores({ groupId, rows });
@@ -215,7 +221,7 @@ export default function CombinedSubjectSheet({ groupId }) {
                       {components.map(component => (
                         <td key={component.key} className="px-3 py-2">
                           <input type="number" min={0} max={component.maxScore} disabled={isLocked} aria-label={component.label} aria-invalid={fieldProblem(component.key) ? true : undefined}
-                            value={value.typed?.[component.key] ?? value.caComponents?.[component.key] ?? ''} onChange={event => change(current, 'ca', event.target.value, component.key)}
+                            value={value.typed?.[component.key] ?? ((value.blank || (value.saved ? [] : ['exam', ...components.map(item => item.key)])).includes(component.key) ? '' : value.caComponents?.[component.key] ?? '')} onChange={event => change(current, 'ca', event.target.value, component.key)}
                             className={`${RESULT_INPUT} disabled:opacity-60 ${fieldProblem(component.key) ? INVALID_INPUT : ''}`} />
                           {fieldProblem(component.key) && <span className={INVALID_NOTE}>{fieldProblem(component.key)}</span>}
                         </td>
@@ -223,7 +229,7 @@ export default function CombinedSubjectSheet({ groupId }) {
                       <td className={`px-3 py-2 font-semibold ${RESULT_BODY}`}>{caTotal}</td>
                       <td className="px-3 py-2">
                         <input type="number" min={0} max={scoreModel.examMaxScore} disabled={isLocked} aria-label="Exam" aria-invalid={fieldProblem('exam') ? true : undefined}
-                          value={value.typed?.exam ?? value.examScore ?? ''} onChange={event => change(current, 'exam', event.target.value)} className={`${RESULT_INPUT} disabled:opacity-60 ${fieldProblem('exam') ? INVALID_INPUT : ''}`} />
+                          value={value.typed?.exam ?? ((value.blank || (value.saved ? [] : ['exam'])).includes('exam') ? '' : value.examScore ?? '')} onChange={event => change(current, 'exam', event.target.value)} className={`${RESULT_INPUT} disabled:opacity-60 ${fieldProblem('exam') ? INVALID_INPUT : ''}`} />
                         {fieldProblem('exam') && <span className={INVALID_NOTE}>{fieldProblem('exam')}</span>}
                       </td>
                       <td className={`px-3 py-2 font-semibold ${RESULT_BODY}`}>{total}</td>
@@ -249,7 +255,7 @@ export default function CombinedSubjectSheet({ groupId }) {
                 <div key={item.classId} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
                   <span className={`font-bold ${RESULT_HEADING}`}>{item.className}</span>
                   <span className={RESULT_BODY}>
-                    {item.batchStatus !== 'draft' ? 'Class handed in' : item.submission?.status === 'returned' ? `Returned: “${item.submission.returnNote}”` : item.submission ? 'Submitted to the class teacher' : 'Not submitted'}
+                    {item.batchStatus !== 'draft' ? 'Class submitted' : item.submission?.status === 'returned' ? `Returned: “${item.submission.returnNote}”` : item.submission ? 'Submitted to the class teacher' : 'Not submitted'}
                   </span>
                 </div>
               ))}
@@ -266,7 +272,7 @@ export default function CombinedSubjectSheet({ groupId }) {
                 </ul>
               </div>
             )}
-            {missing.length > 0 && <p className="text-sm font-semibold text-amber-800">Still without a score: {missing.map(student => `${student.name} (${student.className})`).join(', ')}.</p>}
+            {missing.length > 0 && <p className="text-sm font-semibold text-amber-800">Still without every C.A. and exam score (type 0 for a real 0): {missing.map(student => `${student.name} (${student.className})`).join(', ')}.</p>}
             {report && (
               <ul className={`list-disc pl-5 text-sm ${RESULT_BODY}`}>
                 {report.map(item => <li key={item.className}><strong>{item.className}</strong>: {item.message}</li>)}

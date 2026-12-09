@@ -16,7 +16,7 @@ test('the HoS approves instead of handing in: one press hands in and approves', 
   api.approveClassResults.mockResolvedValue({ success: true });
   let current = sheet;
   const { rerender } = render(<ClassHandInPanel sheet={current} onSheet={next => { current = next; }} />);
-  expect(screen.queryByRole('button', { name: 'Hand in' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   await waitFor(() => expect(api.approveClassResults).toHaveBeenCalledWith({ classId: 'c1', sessionName: '2026/2027', termName: 'First Term', approve: true }));
   await screen.findByText(/Class results approved/);
@@ -35,4 +35,13 @@ test('the class teacher sees that the HoS approved, not "awaiting"', () => {
 test('before approval the teacher still sees "awaiting the HoS"', () => {
   render(<ClassHandInPanel sheet={{ ...base, permissions: { canHandIn: true }, submitted: true, submittedAt: '2026-12-08T10:00:00Z' }} onSheet={() => {}} />);
   expect(screen.getByText(/awaiting the HoS/)).toBeInTheDocument();
+});
+
+test('Submit is off while a C.A. or exam is missing, and says which part', () => {
+  const missingScores = [{ studentId: 's2', studentName: 'Bola', subjectId: 'm1', subjectName: 'Mathematics', parts: ['exam'] }];
+  render(<ClassHandInPanel sheet={{ ...base, permissions: { canHandIn: true, canSubmitSubjects: true }, subjects: [{ id: 'm1', name: 'Mathematics', ownSubject: true }], missingScores, missingCount: 1 }} onSheet={() => {}} />);
+  expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Submit to class teacher' })).toBeDisabled();
+  expect(screen.getByText('Bola — Mathematics exam')).toBeInTheDocument();
+  expect(screen.getByText(/without every C.A. and exam score/)).toBeInTheDocument();
 });

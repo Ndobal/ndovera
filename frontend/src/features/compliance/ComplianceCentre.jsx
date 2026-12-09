@@ -366,7 +366,7 @@ function RuleForm({ rule, config, onSaved, onCancel }) {
       {form.kind === 'ca_scores' && (
         <label>Which C.A.
           <select value={form.caComponent} onChange={event => set({ caComponent: event.target.value })} className={`${INPUT} mt-1 w-full`}>
-            <option value="all">All C.A. (hand in once)</option>
+            <option value="all">All C.A. (submit once)</option>
             {(config.caComponents || []).map(component => <option key={component.key} value={component.key}>{component.label}</option>)}
           </select>
         </label>

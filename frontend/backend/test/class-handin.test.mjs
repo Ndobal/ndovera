@@ -88,7 +88,8 @@ async function call(db, person, method, path, body) {
   return { status: response.status, body: await response.json().catch(() => ({})) }
 }
 
-const scores = (subjectId, rows, extra = {}) => ({ classId: 'jss1', rows: rows.map(([studentId, ca1, ca2 = 0, exam = 0, entered]) => ({ studentId, subjectId, caComponents: { ca1, ca2 }, examScore: exam, entered })), ...extra })
+// A row typed into (entered) has no empty parts, as the score sheet sends it; `blank` lists parts left empty.
+const scores = (subjectId, rows, extra = {}) => ({ classId: 'jss1', rows: rows.map(([studentId, ca1, ca2 = 0, exam = 0, entered, blank]) => ({ studentId, subjectId, caComponents: { ca1, ca2 }, examScore: exam, entered, ...(blank ? { blankParts: blank } : entered ? { blankParts: [] } : {}) })), ...extra })
 
 test('subjects go to the class teacher; the class is handed in once, complete; late students can still be scored', async () => {
   const db = await setup()
@@ -148,6 +149,30 @@ test('subjects go to the class teacher; the class is handed in once, complete; l
   assert.match(stillMissing.body.error, /Chidi \(English\)/)
   await call(db, 'english', 'POST', '/api/results/entries', scores('e1', [['s-3', 10, 10, 30]]))
   assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+})
+
+test('a C.A. or exam left empty blocks Submit; a typed 0 does not', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  // Bola's exam box was left empty.
+  await call(db, 'maths', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50, true], ['s-2', 12, 8, 0, true, ['exam']]]))
+  const sheet = await call(db, 'maths', 'GET', '/api/results/sheet?classId=jss1')
+  assert.deepEqual(sheet.body.entries.find(entry => entry.studentId === 's-2').blankParts, ['exam'])
+  const blocked = await call(db, 'maths', 'POST', '/api/results/ca-submissions', { classId: 'jss1', subjectId: 'm1' })
+  assert.equal(blocked.status, 400)
+  assert.match(blocked.body.error, /Bola \(exam\)/)
+  // A score saved before empty parts were kept, with exam 0, also counts as not entered.
+  await db.prepare("UPDATE result_ca_entries SET blank_parts = NULL WHERE student_id = 's-2'").run()
+  assert.equal((await call(db, 'maths', 'POST', '/api/results/ca-submissions', { classId: 'jss1', subjectId: 'm1' })).status, 400)
+  // Typing 0 (the student truly scored 0) clears it, even though the score itself does not change.
+  const typedZero = await call(db, 'maths', 'POST', '/api/results/entries', scores('m1', [['s-2', 12, 8, 0, true]]))
+  assert.equal(typedZero.body.savedRows, 1)
+  assert.equal((await call(db, 'maths', 'POST', '/api/results/ca-submissions', { classId: 'jss1', subjectId: 'm1' })).status, 201)
+  // The class Submit names the subject and the part missing.
+  await call(db, 'english', 'POST', '/api/results/entries', scores('e1', [['s-1', 10, 10, 40, true], ['s-2', 0, 0, 30, true, ['ca1', 'ca2']]]))
+  const classSubmit = await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })
+  assert.equal(classSubmit.status, 400)
+  assert.match(classSubmit.body.error, /Bola \(English C\.A\.\)/)
 })
 
 test('the class teacher returns a subject, and a scheduled hand-in goes through when it falls due', async () => {
