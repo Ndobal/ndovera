@@ -1,4 +1,4 @@
-import { attendanceFigures, buildEntryPayload, entryBlankParts, findScoreEntryProblems, normalizeTeacherSheetResponse, rowBlankParts, scoreEntryProblem } from './resultEngineTransforms';
+import { attendanceFigures, buildEntryPayload, entryBlankParts, findScoreEntryProblems, normalizeTeacherSheetResponse, rowBlankParts, scoreEntryProblem, termPromotes } from './resultEngineTransforms';
 
 const settings = {
   gradingScale: [{ minScore: 70, grade: 'A' }, { minScore: 0, grade: 'F' }],
@@ -100,4 +100,9 @@ test('an empty C.A. or exam box is sent as empty, a typed 0 as entered, and old 
   expect(rowBlankParts([], { exam: '' })).toEqual(['exam']);
   const sheet = { settings, students: [{ id: 's1', rows: [{ subjectId: 'm', ca: 12, exam: 0, caComponents: { ca1: 12 }, blank: ['ca2', 'exam'], typed: { ca2: '0' } }] }] };
   expect(buildEntryPayload(sheet)[0].blankParts).toEqual(['exam']);
+});
+
+test('only the last term of the session shows promotion', () => {
+  expect(['First Term', '1st term', 'Second Term', 'Term 2'].map(termPromotes)).toEqual([false, false, false, false]);
+  expect(['Third Term', '3rd Term', 'Term 3'].map(termPromotes)).toEqual([true, true, true]);
 });

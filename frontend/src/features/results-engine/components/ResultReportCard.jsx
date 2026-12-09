@@ -2,6 +2,7 @@ import React from 'react';
 import SchoolNameLine from './SchoolNameLine';
 import SignatureLine from './SignatureLine';
 import ResultPaperBackdrop from './ResultPaperBackdrop';
+import { termPromotes } from '../utils/resultEngineTransforms';
 
 // The report card itself, exactly as students and parents see it (and as the preview shows it):
 // letterhead with logo, student details, statistics, subjects, behaviour rated 5–1 with a key,
@@ -108,7 +109,8 @@ export default function ResultReportCard({ record, branding, scoreModel, qrDataU
   const details = [
     ['Name', student.name], ['Admission no.', student.displayId], ['Class', student.className],
     ['Term', record.termName], ['Session', record.sessionName], ['Subjects', summary.subjectsTaken || record.subjects.length],
-    ['Promotion', summary.promotionStatus],
+    // Only the last term of the session promotes (first and second term results never show it).
+    ['Promotion', termPromotes(record.termName) ? summary.promotionStatus : null],
   ].filter(([, value]) => value !== undefined && value !== null && value !== '');
 
   return (

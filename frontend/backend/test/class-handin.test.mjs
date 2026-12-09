@@ -316,6 +316,8 @@ test('rankings from the score sheet: subjects for their teachers, class position
   const payload = preview.body.publications[0].payload
   assert.deepEqual([payload.templateKey, payload.templateLayout.level, payload.summary.position], ['secondary-report-term', 'secondary', 2])
   assert.deepEqual(payload.summary.subjectBadges, [{ subjectName: 'Mathematics', place: 1 }, { subjectName: 'English', place: 2 }])
+  // First term: no promotion on the result (only the last term of the session promotes).
+  assert.equal(payload.summary.promotionStatus, '')
 
   // Positions for analysis only: off the result, still in the rankings.
   assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', { ...RESULT_SETTINGS, metadata: { ...RESULT_SETTINGS.metadata, positionsOnResult: false } })).status, 200)

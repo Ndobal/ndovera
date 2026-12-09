@@ -175,6 +175,15 @@ export function recomputeTeacherSheet(sheet = {}) {
   };
 }
 
+/**
+ * Promotion belongs on the last term's result only: false for a first or second term,
+ * true for the third (and for a term whose name says neither).
+ */
+export function termPromotes(termName) {
+  const text = String(termName || '').toLowerCase();
+  return !(/\b(first|1st|second|2nd)\b|term\s*[12]\b|\b[12]\s*term/.test(text));
+}
+
 export function normalizePublication(publication) {
   const payload = publication?.payload && typeof publication.payload === 'object' ? publication.payload : null;
   const summary = payload?.summary && typeof payload.summary === 'object' ? payload.summary : {};

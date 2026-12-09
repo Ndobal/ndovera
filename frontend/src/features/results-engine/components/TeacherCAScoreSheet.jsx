@@ -12,7 +12,7 @@ import {
   saveTeacherProfiles,
   saveTeacherScoreSheet,
 } from '../service/resultEngineService';
-import { findScoreEntryProblems, recomputeTeacherSheet, rowBlankParts } from '../utils/resultEngineTransforms';
+import { findScoreEntryProblems, recomputeTeacherSheet, rowBlankParts, termPromotes } from '../utils/resultEngineTransforms';
 import { downloadScoreSheetCsv, printScoreSheets } from '../utils/scoreSheetPrint';
 import BroadsheetTable from './BroadsheetTable';
 import SubjectRankings from './SubjectRankings';
@@ -713,6 +713,7 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
                     index={currentIndex}
                     student={currentStudent}
                     settings={sheet.settings}
+                    promotes={termPromotes(sheet.period?.termName || sheet.batch?.termName)}
                     permissions={sheet.permissions}
                     profileLocked={sheet.published || sheet.submitted}
                     onCaComponentChange={handleCaComponentChange}

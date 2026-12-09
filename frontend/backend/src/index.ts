@@ -453,7 +453,7 @@ import { nationalDaysBetween } from './nationalCalendar'
 import { CALENDAR_PROMPT, IMPORT_TYPES, TIMETABLE_PROMPT, calendarEventsFrom, ensureImportTable, mapImport, parseJsonArray, timetableEntriesFrom } from './schoolImports'
 import { FORTNIGHT_DAYS, buildStandings, ensureFinanceReportTables, standingsEmailHtml } from './financeReport'
 import { normalizeCommentBands, previousTermAverages, saveHeadRemark } from './resultComments'
-import { PROGRESS_TEMPLATES, attendanceRateFrom, defaultTemplateFor, loadEarlierTermTotals, normalizePage2, normalizeProfileExtra, normalizeTermTemplates, page2For, progressTemplate, templateForTerm } from './resultTemplates'
+import { PROGRESS_TEMPLATES, attendanceRateFrom, defaultTemplateFor, loadEarlierTermTotals, normalizePage2, normalizeProfileExtra, normalizeTermTemplates, page2For, progressTemplate, templateForTerm, termSlotOf } from './resultTemplates'
 import type { ClubActor } from './clubs'
 import {
   EXAMS, EXAM_KEYS, EXAM_MIN_STOCK, JAMB_ENGLISH_KEY, JAMB_MOCK, PassError, SCHOOL_DISCOUNT, bundleList, canOpen, checkDevice, clearDevices, countPack, chooseFreeSubject, freeSubjectFor,
@@ -2458,7 +2458,8 @@ function buildPublishedResultPayloads(params: {
           classSize: params.students.length,
           // Times present ÷ times school opened × 100, else the percentage saved on the sheet.
           attendanceRate: attendanceRateFrom(extra) ?? Number((profile as any)?.attendanceRate || 0),
-          promotionStatus: String((profile as any)?.promotionStatus || (average >= 50 ? 'Promoted' : 'Review')).trim(),
+          // Only the last term of the session promotes: a first- or second-term result carries none.
+          promotionStatus: ['first', 'second'].includes(termSlotOf(params.batch?.termName)) ? '' : String((profile as any)?.promotionStatus || (average >= 50 ? 'Promoted' : 'Review')).trim(),
           teacherRemark: String((profile as any)?.teacherRemark || '').trim(),
           principalRemark: String((profile as any)?.principalRemark || '').trim(),
         },
@@ -3645,10 +3646,10 @@ function renderPublicResultVerificationHtml(options: {
             <p class="label">Term</p>
             <p class="detail-value">${termName}</p>
           </article>
-          <article class="detail">
+          ${['first', 'second'].includes(termSlotOf(result.termName)) ? '' : `<article class="detail">
             <p class="label">Promotion status</p>
             <p class="detail-value">${promotionStatus}</p>
-          </article>
+          </article>`}
           <article class="detail">
             <p class="label">Approved by</p>
             <p class="detail-value">${approvedBy}</p>

@@ -48,6 +48,8 @@ export default function TeacherResultStudentCard({
   // { canChange(subjectId), onRemove(student, row), onRestore(student, subject) }: take a student off
   // a subject they do not take (its teacher, the class teacher, ICT, HoS or Owner), or put them back.
   subjectChoice = null,
+  // False on a first- or second-term sheet: only the last term of the session promotes.
+  promotes = true,
 }) {
   const [behaviourOpen, setBehaviourOpen] = useState(behaviourOpenSaved);
   // Attendance: three counts in, the percentage worked out (present ÷ opened × 100).
@@ -96,10 +98,12 @@ export default function TeacherResultStudentCard({
           <p className={`micro-label ${RESULT_LABEL}`}>Attendance</p>
           <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{attendance.percent ?? student.profile?.attendanceRate ?? 0}%{attendance.opened ? ` (${attendance.present ?? '—'} of ${attendance.opened})` : ''}</p>
         </div>
-        <div>
-          <p className={`micro-label ${RESULT_LABEL}`}>Promotion</p>
-          <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{student.profile?.promotionStatus || '—'}</p>
-        </div>
+        {promotes && (
+          <div>
+            <p className={`micro-label ${RESULT_LABEL}`}>Promotion</p>
+            <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{student.profile?.promotionStatus || '—'}</p>
+          </div>
+        )}
         <div>
           <p className={`micro-label ${RESULT_LABEL}`}>Result Status</p>
           <p className={`mt-2 text-sm font-semibold ${RESULT_BODY}`}>{student.status || 'active'}</p>
@@ -257,7 +261,7 @@ export default function TeacherResultStudentCard({
             </div>
             {attendance.problem ? <p role="alert" className={INVALID_NOTE}>{attendance.problem}</p> : null}
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {promotes && <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <label className="block">
               <span className={`micro-label ${RESULT_LABEL}`}>Promotion Status</span>
               <input
@@ -267,7 +271,7 @@ export default function TeacherResultStudentCard({
                 className={`mt-2 ${RESULT_INPUT}`}
               />
             </label>
-          </div>
+          </div>}
 
           {affectiveDomains.length > 0 && (
             <div>
