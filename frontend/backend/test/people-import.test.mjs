@@ -168,3 +168,71 @@ test('every cron run stays inside the 50 queries Workers Free allows, even in a 
   const morning = await run('*/2 * * * *', Date.parse('2026-12-04T06:30:00Z'))
   assert.ok(morning <= 45, `the morning import run used ${morning} queries`)
 })
+
+test('new classes from the sheet, students with their fee and what they paid, staff with subjects and a class; existing emails are reported', async () => {
+  const academic = await import('./build/academicSessions.mjs')
+  const { db, call } = await setup()
+  academic.resetAcademicTablesCache()
+  const today = new Date().toISOString().slice(0, 10)
+  const day = n => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
+  const calendar = await academic.createSession(db, { tenantId: 'school-a', name: '2026/2027', startDate: day(-30), endDate: day(300), resumptionDate: day(-30),
+    terms: [{ sequence: 1, name: 'First Term', startDate: day(-30), endDate: day(60), resumptionDate: day(70) }, { sequence: 2, name: 'Second Term', startDate: day(70), endDate: day(160), resumptionDate: day(170) }, { sequence: 3, name: 'Third Term', startDate: day(170), endDate: day(290), resumptionDate: day(300) }] })
+  await academic.activateSession(db, { tenantId: 'school-a', sessionId: calendar.session.id })
+  db.db.exec(`INSERT INTO users (id, email, name, role, tenantId, status) VALUES ('x1', 'taken@b.test', 'Other School Person', 'teacher', 'school-b', 'active');
+    INSERT INTO settings (studentId, payload) VALUES ('taken@b.test', '{"name":"Other School Person","tenantId":"school-b","schoolId":"school-b","role":"teacher"}');`)
+  db.limit = 50
+
+  // A class written differently only in capitals or spacing is the school's own; the rest are made.
+  const classes = await call('POST', '/api/people/import-classes', { names: ['grade 2', 'JSS 1A', 'JSS 1 A'] })
+  assert.equal(classes.status, 200, JSON.stringify(classes.body))
+  assert.deepEqual(classes.body.created.map(item => item.name), ['JSS 1A'])
+  assert.deepEqual(classes.body.existing.map(item => item.name), ['grade 2', 'JSS 1 A'])
+
+  // The page warns before upload about emails that already have an account.
+  const check = await call('POST', '/api/people/check-emails', { emails: ['own@a.test', 'taken@b.test', 'new@a.test'] })
+  assert.deepEqual(check.body.found.sort((a, b) => a.email.localeCompare(b.email)), [{ email: 'own@a.test', here: true }, { email: 'taken@b.test', here: false }])
+
+  const rows = [
+    { ...ROW('Ada Obi', 'ada.obi@a.test', 'JSS 1A', { name: 'Ngozi Obi', phone: '08031234567', email: 'ngozi@p.test' }), fee: '₦150,000', amountPaid: '50000' },
+    { ...ROW('Bola Ade', '', 'jss 1a', { name: 'Kemi Ade', phone: '08039876543' }), fee: '120000', amountPaid: '20000' },
+    { name: 'Mr Musa', email: 'musa@a.test', roles: ['teacher', 'hod'], subjects: 'Mathematics: JSS 1A, Grade 2; English: JSS 1A', classTeacherOf: 'JSS 1A' },
+    { name: 'Owner', email: 'own@a.test', roles: ['teacher'] },
+    { name: 'Someone', email: 'taken@b.test', roles: ['teacher'] },
+  ]
+  const sent = await call('POST', '/api/people/bulk-upload', { rows })
+  assert.equal(sent.status, 201, JSON.stringify(sent.body))
+  let job = null
+  for (let step = 0; step < 30; step += 1) {
+    // A school that never opened Fees: its fee tables are made along the way (a request may run short and is simply stepped again).
+    job = (await call('POST', `/api/people/bulk-jobs/${sent.body.jobId}/step`)).body.job || job
+    if (job.status === 'done') break
+  }
+  assert.equal(job.status, 'done', JSON.stringify(job))
+  assert.deepEqual([job.created, job.skipped, job.failed], [3, 1, 1], JSON.stringify(job.errors))
+  assert.ok(job.errors.some(entry => entry.email === 'own@a.test' && /user already exists/.test(entry.error)), JSON.stringify(job.errors))
+  assert.ok(job.errors.some(entry => entry.email === 'taken@b.test' && /email already in use/.test(entry.error)), JSON.stringify(job.errors))
+
+  // Fee accounts: the sheet's fee, less what was already paid.
+  const idOf = email => db.db.prepare('SELECT id FROM users WHERE email = ?').get(email).id
+  const owed = studentId => db.db.prepare(`SELECT SUM(amount) AS fee, SUM(balance) AS balance FROM fee_obligations WHERE student_id = ? AND status != 'cancelled'`).get(studentId)
+  assert.deepEqual({ ...owed(idOf('ada.obi@a.test')) }, { fee: 150000, balance: 100000 })
+  // No email on the sheet: a school email is made once, even though the row ran several times.
+  const bola = db.db.prepare(`SELECT id, email FROM users WHERE name = 'Bola Ade'`).all()
+  assert.equal(bola.length, 1)
+  assert.deepEqual({ ...owed(bola[0].id) }, { fee: 120000, balance: 100000 })
+  const parent = db.db.prepare(`SELECT id FROM users WHERE email = 'ngozi@p.test'`).get()
+  assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM parent_student_links WHERE parent_id = ? AND student_id = ?').get(parent.id, idOf('ada.obi@a.test')).n, 1)
+
+  // Staff: subjects made in each class and given to the teacher; class teacher of JSS 1A; both roles.
+  const musa = idOf('musa@a.test')
+  const jss1a = classes.body.created[0].id
+  assert.deepEqual(db.db.prepare(`SELECT name, classId FROM subjects WHERE teacherId = ? ORDER BY name, classId`).all(musa).map(row => `${row.name}@${row.classId}`), ['English@' + jss1a, 'Mathematics@' + jss1a, 'Mathematics@g2'].sort())
+  assert.equal(db.db.prepare('SELECT classTeacherId FROM classes WHERE id = ?').get(jss1a).classTeacherId, musa)
+  const musaSettings = JSON.parse(db.db.prepare(`SELECT payload FROM settings WHERE studentId = 'musa@a.test'`).get().payload)
+  assert.deepEqual([musaSettings.role, [...musaSettings.roles].sort()], ['teacher', ['hod', 'teacher']])
+
+  // Uploading the same sheet again adds nothing twice.
+  const again = await call('POST', '/api/people/bulk-upload', { rows: rows.slice(0, 1) })
+  for (let step = 0; step < 10; step += 1) { if ((await call('POST', `/api/people/bulk-jobs/${again.body.jobId}/step`)).body.job.status === 'done') break }
+  assert.deepEqual({ ...owed(idOf('ada.obi@a.test')) }, { fee: 150000, balance: 100000 })
+})

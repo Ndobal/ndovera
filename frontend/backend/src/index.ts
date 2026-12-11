@@ -363,7 +363,7 @@ import {
   summarizeAiAccess,
 } from './aiTutor'
 import {
-  FinanceError, addAdjustment, cancelObligation, ensureFinanceTables, financeDashboard, money, getObligationHistory, getStructure, getStudentAccount,
+  FinanceError, addAdjustment, auditStatement as financeAuditStatement, cancelObligation, deriveObligation, ensureFinanceTables, financeDashboard, money, getObligationHistory, getStructure, getStudentAccount,
   issueBills, listFinanceAudit, listStructures, listStudentCharges, mapClaim, previewCopy, recordPayment, reversePayment, reviewClaim,
   saveStructure, searchArchives, setOptIns, setStructureStatus, submitClaim, type Actor,
 } from './finance'
@@ -25156,15 +25156,33 @@ const sameNameMessage = (found: Record<string, any>) => `${found.name} (${found.
 
 // Create or skip a person, and create/link the parent. Skips re-creating an
 // existing person but still ensures the parent link (second-upload behaviour).
-async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, schoolClasses: SchoolClass[]): Promise<{ created: boolean; linked: boolean; placed?: boolean; classWarning?: string; parentNext?: boolean }> {
+async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, schoolClasses: SchoolClass[], resuming = false): Promise<{ created: boolean; linked: boolean; placed?: boolean; classWarning?: string; parentNext?: boolean; exists?: string }> {
   const name = tidyPersonName(row?.name)
-  const email = String(row?.email || '').trim().toLowerCase()
-  if (!name || !email) throw new Error('name and email are required')
-  const normalizedRole = normalizeRole(String(row?.role || 'student').trim() || 'student')
+  // The staff sheet gives only a list of roles ("teacher; hod"): the first is the main one.
+  const listedRoles = parseRoleList(Array.isArray(row?.roles) ? row.roles : String(row?.roles || '').split(/[;,|]/)).filter(role => role !== 'owner' && !PLATFORM_ONLY_ROLES.has(role))
+  const normalizedRole = normalizeRole(String(row?.role || listedRoles[0] || 'student').trim() || 'student')
+  let email = String(row?.email || '').trim().toLowerCase()
+  // A student with no email gets a school email. Names are unique in a school, so when this row
+  // runs again (its parent or fee next) the student it already made is found by name, not made twice.
+  if (!email && name && normalizedRole === 'student') {
+    const already = await findSameNamedPerson(env.APP_DB, tenantId, name)
+    email = already && normalizeRole(already.role) === 'student'
+      ? String(already.email || '').toLowerCase()
+      : await freeStudentEmail(env.APP_DB, name, await studentEmailDomain(env.APP_DB, await getTenantById(env.APP_DB, tenantId)))
+  }
+  if (!name || !email) throw new Error(name ? 'not added — staff need an email address' : 'name is required')
   if (normalizedRole === 'owner') throw new Error('owner cannot be imported')
 
   const existingSettings = await getSettings(env.APP_DB, email).catch(() => null)
+  // An email another school's account uses is never taken over.
+  const ownerTenant = String(existingSettings?.tenantId || existingSettings?.schoolId || '')
+  if (existingSettings && ownerTenant && ownerTenant !== String(tenantId)) throw new Error(`not added — email already in use: ${email} belongs to another account. Use a different email.`)
   const isNew = !existingSettings
+  // Fees (students) and subjects/class-teacher duties (staff) follow in the next request.
+  const fee = importMoney(row?.fee)
+  const paid = importMoney(row?.amountPaid)
+  const hasFee = normalizedRole === 'student' && (fee > 0 || paid > 0)
+  const hasDuties = normalizedRole !== 'student' && Boolean(String(row?.subjects || '').trim() || String(row?.classTeacherOf || '').trim())
   let actualUserId = ''
   // The sheet's class, however it is written. Unmatched classes are reported, never dropped in silence.
   let selectedClass: SchoolClass | null = null
@@ -25185,7 +25203,7 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
     const sameName = await findSameNamedPerson(env.APP_DB, tenantId, name, email)
     if (sameName) throw new Error(`not added — ${sameNameMessage(sameName)}`)
     const userId = createUserId()
-    const mergedRoles = parseRoleList(undefined, row?.roles, normalizedRole)
+    const mergedRoles = parseRoleList(normalizedRole, listedRoles)
     const primaryRole = mergedRoles[0] || normalizedRole
     const displayId = await generateDisplayId(env.APP_DB, getDisplayIdConfig(primaryRole))
     const userSettings = await withHashedPassword({
@@ -25216,7 +25234,21 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
 
   let linked = false
   const notes: string[] = classWarning ? [classWarning] : []
-  const finish = () => ({ created: isNew, linked, placed, ...(notes.length ? { classWarning: notes.join(' ') } : {}) })
+  const exists = !isNew && !resuming ? `${name} (${email}): user already exists — not added again${placed ? '; placed in the sheet\'s class' : ''}.` : ''
+  const finish = () => ({ created: isNew, linked, placed, ...(exists ? { exists } : {}), ...(notes.length ? { classWarning: notes.join(' ') } : {}) })
+  if (isNew && (hasFee || hasDuties)) return { ...finish(), parentNext: true }
+  // After the parent: the student's fee account, or the staff member's subjects and class.
+  const extras = async (parentAddedNow: boolean) => {
+    if (!actualUserId || (!hasFee && !hasDuties)) return finish()
+    if (parentAddedNow) return { ...finish(), parentNext: true }
+    if (hasFee) {
+      const result = await importStudentFee(env.APP_DB, tenantId, { studentId: actualUserId, studentName: name, classId: String(selectedClass?.id || existingSettings?.classId || ''), className: String(selectedClass ? [selectedClass.name, selectedClass.arm].filter(Boolean).join(' ') : existingSettings?.className || '') }, fee, paid)
+      notes.push(...result.notes)
+      if (result.more) return { ...finish(), parentNext: true }
+    }
+    if (hasDuties) notes.push(...await importStaffDuties(env.APP_DB, tenantId, actualUserId, name, row, schoolClasses))
+    return finish()
+  }
   const rawParentEmail = String(row?.parentEmail || '').trim().toLowerCase()
   const parentName = tidyPersonName(row?.parentName)
   // Parents sign in by phone too, so an email is not needed. A column that is not an email
@@ -25225,10 +25257,10 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
   // "0807 782 0316 / 0703 113 4277": the first number that is a real phone number signs them in.
   const parentPhone = String(row?.parentPhone || '').split(/[\/,;]|\bor\b/i).map(part => normalizeLoginPhone(part.trim())).find(Boolean) || ''
   const parentGiven = Boolean(parentName || rawParentEmail || row?.parentPhone)
-  if (normalizedRole !== 'student' || !parentGiven || !actualUserId) return finish()
+  if (normalizedRole !== 'student' || !parentGiven || !actualUserId) return extras(false)
   if (!parentEmailOk && !parentPhone) {
     notes.push(`${name}: added; parent not added — no email address or phone number that works (${[row?.parentEmail, row?.parentPhone].filter(Boolean).map(value => `"${value}"`).join(', ') || 'none given'}). Add the parent from the student's page.`)
-    return finish()
+    return extras(false)
   }
   if (rawParentEmail && !parentEmailOk) notes.push(`${name}: parent's email "${row?.parentEmail}" is not an email, so it was skipped — the parent signs in with ${parentPhone}. Add the email later if needed.`)
   await ensureParentStudentLinksTable(env.APP_DB)
@@ -25241,14 +25273,16 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
   // A new student and a new parent do not both fit in one request's 50 queries: the parent
   // is added in the next request (the row runs again; the student is then already here).
   if (!parentId && isNew) return { ...finish(), parentNext: true }
+  let parentAdded = false
   if (!parentId) {
     const accountEmail = parentEmailOk ? rawParentEmail : placeholderEmail('parent')
     const shownName = parentName || 'Parent'
     const sameName = parentName ? await findSameNamedPerson(env.APP_DB, tenantId, parentName, accountEmail) : null
     if (sameName) {
       notes.push(`${name}: added; parent not added — ${sameNameMessage(sameName)}`)
-      return finish()
+      return extras(false)
     }
+    parentAdded = true
     const parentUserId = createUserId()
     const existingParentSettings = parentEmailOk ? await getSettings(env.APP_DB, accountEmail).catch(() => null) : null
     const parentDisplayId = existingParentSettings?.displayId || await generateDisplayId(env.APP_DB, getDisplayIdConfig('parent'))
@@ -25278,7 +25312,102 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
       .bind(`link_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, parentId, actualUserId, tenantId, new Date().toISOString(), parentId, actualUserId).run()
     linked = true
   }
-  return finish()
+  return extras(parentAdded)
+}
+
+/** "₦150,000", "150000.50", "150 000" → 150000; anything else 0. */
+function importMoney(value: unknown) {
+  const text = String(value ?? '').replace(/[₦,\s]|NGN|naira/gi, '')
+  const amount = Number(text)
+  return Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : 0
+}
+
+/**
+ * An imported student's fee account for the running term: the sheet's fee becomes their term
+ * fee (a charge marked as billed, so the class's standard fee is not billed on top of it), and
+ * what they paid before Ndovera is recorded as a payment, so the balance is the difference.
+ * Two light steps, one a request (a fresh Worker copy spends most of its 50 queries creating
+ * tables): the charge, then the payment. Each happens once per student and term, so a row run
+ * again or a sheet uploaded again adds nothing. `more` asks for the next request.
+ */
+async function importStudentFee(db: D1Database, tenantId: string, student: Enrollment, fee: number, paid: number): Promise<{ notes: string[], more: boolean }> {
+  try {
+    const row = await db.prepare(`SELECT t.id, t.name, t.start_date, t.end_date, s.id AS session_id, s.name AS session_name FROM academic_terms t JOIN academic_sessions s ON s.id = t.session_id
+      WHERE t.tenant_id = ? AND t.status = 'active' LIMIT 1`).bind(tenantId).first().catch(() => null) as Record<string, any> | null
+    if (!row) return { notes: [`${student.studentName}: added; fee not set — open a term in Academic Sessions first, then add the fee on Fees.`], more: false }
+    const term: TermRef = { id: String(row.id), name: String(row.name || ''), sessionId: String(row.session_id), sessionName: String(row.session_name || ''), startDate: String(row.start_date || ''), endDate: String(row.end_date || '') }
+    const actor = { id: 'people-import', name: 'People import' }
+    if (fee > 0) {
+      const billed = await db.prepare(`SELECT id FROM fee_obligations WHERE tenant_id = ? AND student_id = ? AND term_id = ? AND status != 'cancelled' LIMIT 1`).bind(tenantId, student.studentId, term.id).first().catch(() => null)
+      if (!billed) {
+        // The row addStudentCharge writes, written here without its table set-up (a cold Worker
+        // copy would spend ~55 queries on CREATE TABLE IF NOT EXISTS): the tables exist once a
+        // school has a term. structure_id 'people-import' marks it billed for the term.
+        const id = `feeob-${crypto.randomUUID()}`
+        const derived = deriveObligation(fee, 0, false, 0, false)
+        const now = new Date().toISOString()
+        await db.batch([
+          db.prepare(`INSERT INTO fee_obligations (id, tenant_id, student_id, student_name, class_id, class_name, session_id, session_name, term_id, term_name, structure_id, item_id, fee_item, frequency, bill_key, amount, adjustments_total, waived, net_amount, amount_paid, balance, status, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'people-import', NULL, 'School fees', 'once', ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?)`).bind(
+            id, tenantId, student.studentId, student.studentName || null, student.classId || null, student.className || null,
+            term.sessionId, term.sessionName, term.id, term.name, `${student.studentId}|import|${term.id}`, fee, derived.net, derived.balance, derived.status, actor.name, now, now),
+          financeAuditStatement(db, tenantId, { actor, action: 'charge_added', studentId: student.studentId, sessionId: term.sessionId, termId: term.id, obligationId: id, newValue: { description: 'School fees', amount: fee }, reason: 'Fee from the people import' }),
+        ])
+        return { notes: [], more: paid > 0 }
+      }
+    }
+    if (paid > 0) {
+      const result = await recordPayment(db, {
+        tenantId, actor, studentId: student.studentId, studentName: student.studentName, amount: paid, method: 'cash',
+        reference: 'Paid before Ndovera (people import)', paidOn: new Date().toISOString().slice(0, 10), note: 'Amount already paid, from the people import',
+        idempotencyKey: `people-import:${student.studentId}:${term.id}`, payOldestFirst: true, period: { sessionName: term.sessionName, termName: term.name },
+      })
+      if (!result.duplicate) await mirrorPaymentToLegacyLedger(db, { tenantId, studentId: student.studentId, studentName: student.studentName, amount: paid }).catch(() => null)
+    }
+    return { notes: [], more: false }
+  } catch (error) {
+    if (error instanceof Error && QUERY_LIMIT_ERROR.test(error.message)) throw error
+    // A school that has never opened Fees has no fee tables yet: made now, the fee goes in next request.
+    if (error instanceof Error && /no such table/i.test(error.message)) {
+      await ensureFeeEngineTables(db)
+      return { notes: [], more: true }
+    }
+    return { notes: [`${student.studentName}: added; fee not recorded — ${error instanceof Error ? error.message : 'could not open the fee account'}. Add it on Fees.`], more: false }
+  }
+}
+
+/**
+ * "Mathematics: JSS 1A, JSS 1B; English: JSS 2" → each subject in each class, taught by this
+ * person (made when the class has no such subject yet); "JSS 1A" in classTeacherOf makes them
+ * its class teacher. At most 12 subject–class pairs and 3 classes a person (query budget).
+ */
+async function importStaffDuties(db: D1Database, tenantId: string, userId: string, name: string, row: any, schoolClasses: SchoolClass[]): Promise<string[]> {
+  const notes: string[] = []
+  const pairs: Array<{ subject: string, className: string }> = []
+  for (const part of String(row?.subjects || '').split(/[;\n]/)) {
+    const [subjectText, classText = ''] = part.split(':')
+    const subject = tidyPersonName(subjectText)
+    if (!subject) continue
+    const classes = classText.split(/[,|/]/).map(text => tidyPersonName(text)).filter(Boolean)
+    if (!classes.length) notes.push(`${name}: ${subject} not assigned — write the classes after a colon, e.g. "${subject}: JSS 1A, JSS 1B".`)
+    for (const className of classes) pairs.push({ subject, className })
+  }
+  if (pairs.length > 12) notes.push(`${name}: only the first 12 subject–class pairs were assigned; assign the rest on the class page.`)
+  for (const pair of pairs.slice(0, 12)) {
+    const match = matchClass(schoolClasses, { className: pair.className })
+    if (!match.klass) { notes.push(`${name}: ${pair.subject} not assigned in "${pair.className}" — ${match.reason}.`); continue }
+    const existing = await db.prepare(`SELECT id FROM subjects WHERE tenantId = ? AND classId = ? AND lower(name) = lower(?) LIMIT 1`).bind(tenantId, match.klass.id, pair.subject).first() as Record<string, any> | null
+    if (existing) await db.prepare(`UPDATE subjects SET teacherId = ? WHERE id = ? AND tenantId = ?`).bind(userId, existing.id, tenantId).run()
+    else await db.prepare(`INSERT INTO subjects (id, tenantId, name, classId, teacherId, createdAt) VALUES (?, ?, ?, ?, ?, ?)`).bind(`sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, tenantId, pair.subject, match.klass.id, userId, new Date().toISOString()).run()
+  }
+  const teacherOf = String(row?.classTeacherOf || '').split(/[;,|/]/).map(text => tidyPersonName(text)).filter(Boolean)
+  for (const className of teacherOf.slice(0, 3)) {
+    const match = matchClass(schoolClasses, { className })
+    if (!match.klass) { notes.push(`${name}: not made class teacher of "${className}" — ${match.reason}.`); continue }
+    await db.prepare(`UPDATE classes SET classTeacherId = ? WHERE id = ? AND tenantId = ?`).bind(userId, match.klass.id, tenantId).run()
+    await syncTeacherClassAssignment(db, tenantId, { id: match.klass.id, name: match.klass.name, arm: match.klass.arm || '', classTeacherId: userId })
+  }
+  return notes
 }
 
 // Process one chunk of a job; returns the updated job row.
@@ -25308,13 +25437,14 @@ async function runBulkPeopleJobChunk(env: Bindings, job: any): Promise<any> {
   let resumeRow: number | null = job.resume_row === null || job.resume_row === undefined ? null : Number(job.resume_row)
   for (let i = start; i < end; i += 1) {
     try {
-      const r = await processBulkPeopleRow(env, tenantId, rows[i], schoolClasses)
-      // The student went in now and the parent follows next request: count the student once, as added.
-      if (r.parentNext) { created += 1; resumeRow = i; reached = i; break }
+      const r = await processBulkPeopleRow(env, tenantId, rows[i], schoolClasses, resumeRow === i)
+      // The person went in now and their parent, fee or duties follow next request: count them once, as added.
+      if (r.parentNext) { if (resumeRow !== i) created += 1; resumeRow = i; reached = i; break }
       if (resumeRow === i) resumeRow = null
       else if (r.created) created += 1; else skipped += 1
       if (r.linked) linked += 1
       if (r.placed) placedExisting += 1
+      if (r.exists && errors.length < 200) errors.push({ row: i, email: rows[i]?.email || '', error: r.exists, warning: true, exists: true })
       if (r.classWarning) { withoutClass += 1; if (errors.length < 200) errors.push({ row: i, email: rows[i]?.email || '', error: r.classWarning, warning: true }) }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'error'
@@ -25328,7 +25458,7 @@ async function runBulkPeopleJobChunk(env: Bindings, job: any): Promise<any> {
   const done = reached >= rows.length
   const status = done ? 'done' : 'processing'
   const message = done
-    ? `Import complete: ${created} added, ${skipped} already here (those without a class were placed in the sheet's class), ${linked} parents linked, ${failed} failed.${withoutClass ? ` ${withoutClass} student(s) have no class — their class on the sheet did not match; assign them in Settings → Class Register.` : ''}`
+    ? `Import complete: ${created} added, ${skipped} already exist (user already exists — not added again; those without a class were placed in the sheet's class), ${linked} parents linked, ${failed} failed.${withoutClass ? ` ${withoutClass} row(s) have notes — see the list.` : ''}`
     : `Importing… ${reached}/${rows.length}`
   await env.APP_DB.prepare(`UPDATE bulk_people_jobs SET status=?, cursor=?, created_count=?, skipped_count=?, linked_count=?, failed_count=?, errors_json=?, message=?, resume_row=?, updated_at=? WHERE id=?`)
     .bind(status, reached, created, skipped, linked, failed, JSON.stringify(errors.slice(0, 200)), message, resumeRow, new Date().toISOString(), job.id).run()
@@ -25377,6 +25507,55 @@ app.post('/api/people/bulk-upload', authenticate, async (c) => {
     .bind(jobId, tenantId, key, rows.length, String(c.var.user?.name || ''), now, now).run()
   // The People page steps through it (one row a request); the cron carries on if the page closes.
   return c.json({ success: true, jobId, total: rows.length, message: 'Upload received. People are being added in the background — you can leave this page.' }, 201)
+})
+
+/**
+ * Before a people sheet is uploaded: the classes it names that the school does not have are
+ * made (the page asks first, unless the school has no classes yet). A name that differs from an
+ * existing class only in capitals or spacing is that class, never a new one. At most 20 a request.
+ */
+app.post('/api/people/import-classes', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'ict', 'ict_manager'])) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = String(c.var.user?.tenantId || '')
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const names = [...new Set((Array.isArray(body.names) ? body.names : []).map((name: unknown) => tidyPersonName(name).slice(0, 60)).filter(Boolean))] as string[]
+  if (!names.length) return c.json({ error: 'No classes given.' }, 400)
+  if (names.length > 20) return c.json({ error: 'At most 20 classes a request.' }, 400)
+  await ensureClassesTable(c.env.APP_DB)
+  const rows = ((await c.env.APP_DB.prepare(`SELECT id, name, arm FROM classes WHERE tenantId = ?`).bind(tenantId).all()).results || []) as Record<string, any>[]
+  const key = (text: unknown) => String(text || '').toLowerCase().replace(/\s+/g, '')
+  const have = new Map<string, string>()
+  for (const row of rows) { have.set(key(row.name), String(row.id)); have.set(key(`${row.name}${row.arm || ''}`), String(row.id)) }
+  const created: Array<{ id: string, name: string }> = []
+  const existing: Array<{ id: string, name: string }> = []
+  for (const name of names) {
+    const found = have.get(key(name))
+    if (found) { existing.push({ id: found, name }); continue }
+    const id = `class_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    await c.env.APP_DB.prepare(`INSERT INTO classes (id, tenantId, name, arm, classTeacherId, section, createdAt) VALUES (?, ?, ?, '', NULL, ?, ?)`).bind(id, tenantId, name, deriveClassSection(name), new Date().toISOString()).run()
+    have.set(key(name), id)
+    created.push({ id, name })
+  }
+  if (created.length) await addAudit(c.env.APP_DB, tenantId, { action: 'classesCreatedByImport', data: { by: c.var.user?.name || '', classes: created.map(item => item.name) } }).catch(() => null)
+  return c.json({ success: true, created, existing })
+})
+
+/** Before upload: which of the sheet's emails already have an account (here, or in another school). 300 at most a request. */
+app.post('/api/people/check-emails', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'ict', 'ict_manager'])) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = String(c.var.user?.tenantId || '')
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const emails = [...new Set((Array.isArray(body.emails) ? body.emails : []).map((email: unknown) => String(email || '').trim().toLowerCase()).filter((email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))].slice(0, 300) as string[]
+  const found: Array<{ email: string, here: boolean }> = []
+  // users.email is unique (its own index): 90 a query, at most 4 queries.
+  for (let i = 0; i < emails.length; i += 90) {
+    const part = emails.slice(i, i + 90)
+    const rows = ((await c.env.APP_DB.prepare(`SELECT email, tenantId FROM users WHERE email IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results || []) as Record<string, any>[]
+    for (const row of rows) found.push({ email: String(row.email), here: String(row.tenantId || '') === tenantId })
+  }
+  return c.json({ success: true, found })
 })
 
 app.get('/api/people/bulk-jobs', authenticate, async (c) => {

@@ -168,6 +168,10 @@ export const getOwnerSchools = () => req('/api/owner/schools');
 export const addPerson = (data) => req('/api/people', { method: 'POST', body: data });
 export const bulkImportPeople = (rows) => req('/api/people/bulk', { method: 'POST', body: { rows } });
 export const uploadBulkPeople = (rows) => req('/api/people/bulk-upload', { method: 'POST', body: { rows } });
+/** Make the classes a people sheet names that the school does not have yet (20 at most a call). */
+export const importPeopleClasses = (names) => req('/api/people/import-classes', { method: 'POST', body: { names } });
+/** Which of these emails already have an account: { found: [{ email, here }] } (here = this school). 300 at most a call. */
+export const checkPeopleEmails = (emails) => req('/api/people/check-emails', { method: 'POST', body: { emails } });
 export const getBulkPeopleJobs = () => req('/api/people/bulk-jobs');
 export const retryBulkPeopleJob = (id) => req(`/api/people/bulk-jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
 export const stepBulkPeopleJob = (id) => req(`/api/people/bulk-jobs/${encodeURIComponent(id)}/step`, { method: 'POST' });

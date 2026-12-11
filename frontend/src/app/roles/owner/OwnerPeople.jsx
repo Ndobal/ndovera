@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import {
   getPeople, addPerson, deactivatePerson, setPersonRoles, changePersonEmail, getSchoolEmailFor, getContactChanges, buyContactChanges, confirmContactChanges, getPastStudents, restorePerson,
   getClasses, getChildNameChange, getParents, getUserProfile, updateUserProfile, linkParentStudent, getMyTenant,
-  resetPassword, uploadBulkPeople, getBulkPeopleJobs, retryBulkPeopleJob, stepBulkPeopleJob, deletePastStudents, removePastStudents, getPastParents,
+  resetPassword, uploadBulkPeople, importPeopleClasses, checkPeopleEmails, getBulkPeopleJobs, retryBulkPeopleJob, stepBulkPeopleJob, deletePastStudents, removePastStudents, getPastParents,
   getQuestionBankAccess, setQuestionBankAccess,
 } from '../../../features/school/services/schoolApi';
 import StudentProfilePage from '../../../features/students/components/StudentProfilePage';
@@ -12,7 +12,7 @@ import LinkStudentsPanel from '../../../features/school/components/LinkStudentsP
 import FamilyTablePanel from '../../../features/school/components/FamilyTablePanel';
 import { askChoice, askConfirm } from '../../../shared/components/AppDialog';
 import { getAccount, naira, writeOffStudentFees } from '../../../features/finance/simple/simpleFeesApi';
-import { parseCsv } from './peopleCsv';
+import { classKey, parseCsv, roleList, sheetClassNames } from './peopleCsv';
 import SignatureCard from '../../../features/school/components/SignatureCard';
 
 const FILTER_TO_ROLE = { Teachers: 'teacher', Admin: 'admin', Students: 'student', Parents: 'parent' };
@@ -653,42 +653,84 @@ function AddPersonModal({ onClose, onAdd }) {
 
 const DEFAULT_PASSWORD = 'abcABC@123';
 
-// ─── CSV template columns ─────────────────────────────────────────────────────
-const CSV_HEADERS = ['name', 'email', 'role', 'password', 'className', 'parentName', 'parentPhone', 'parentEmail'];
-const CSV_EXAMPLE_ROWS = [
-  ['John Doe', 'john.doe@school.com', 'teacher', '', '', '', '', ''],
-  ['Jane Smith', 'jane.smith@school.com', 'student', '', 'JSS 1A', 'Mary Smith', '08012345678', 'mary.smith@mail.com'],
-  ['Mark Brown', 'mark.brown@school.com', 'parent', '', '', '', '', ''],
-];
+// ─── Import templates: one for students, one for staff ──────────────────────
+const STUDENT_HEADERS = ['name', 'email', 'className', 'parentName', 'parentPhone', 'parentEmail', 'fee', 'amountPaid', 'password'];
+const STAFF_HEADERS = ['name', 'email', 'roles', 'subjects', 'classTeacherOf', 'password'];
+// Every role but student (and owner, which is never imported), so a school only deletes what a person is not.
+const STAFF_ROLES = ROLES.filter(role => role !== 'student');
+const TEMPLATES = {
+  students: {
+    file: 'ndovera_students_template.csv',
+    headers: STUDENT_HEADERS,
+    rows: [
+      ['Jane Smith', '', 'JSS 1A', 'Mary Smith', '08012345678', 'mary.smith@mail.com', '150000', '50000', ''],
+      ['Tunde Bello', 'tunde.bello@school.com', 'Primary 3', 'Kunle Bello', '08098765432', '', '95000', '', ''],
+    ],
+  },
+  staff: {
+    file: 'ndovera_staff_template.csv',
+    headers: STAFF_HEADERS,
+    rows: [
+      ['John Doe', 'john.doe@school.com', STAFF_ROLES.join('; '), 'Mathematics: JSS 1A, JSS 1B; Basic Science: JSS 2A', 'JSS 1A', ''],
+      ['Grace Okafor', 'grace.okafor@school.com', STAFF_ROLES.join('; '), 'English Language: Primary 3', 'Primary 3', ''],
+    ],
+  },
+};
+const csvCell = value => (/[",\n;]/.test(String(value)) ? `"${String(value).replace(/"/g, '""')}"` : String(value));
 
-function downloadCsvTemplate() {
-  const rows = [CSV_HEADERS.join(','), ...CSV_EXAMPLE_ROWS.map(r => r.join(','))];
+function downloadTemplate(kind) {
+  const template = TEMPLATES[kind];
+  const rows = [template.headers.join(','), ...template.rows.map(r => r.map(csvCell).join(','))];
   const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'ndovera_users_template.csv';
+  a.download = template.file;
   a.click();
   URL.revokeObjectURL(a.href);
 }
 
-function BulkImportModal({ onClose, onDone }) {
+/** A staff sheet has a roles column and no student classes; anything else is read as students. */
+const isStaffSheet = rows => rows.some(row => row.roles || row.subjects || row.classTeacherOf) && !rows.some(row => row.className);
+
+export function BulkImportModal({ onClose, onDone }) {
   const fileRef = useRef(null);
   const [rows, setRows] = useState([]);
   const [parseError, setParseError] = useState('');
-  const [importing, setImporting] = useState(false);
+  const [importing, setImporting] = useState('');
   const [results, setResults] = useState(null);
+  const staff = isStaffSheet(rows);
+  const headers = staff ? STAFF_HEADERS : STUDENT_HEADERS;
+
+  // Emails that already have an account are shown before anything is sent.
+  async function markExisting(parsed) {
+    const emails = [...new Set(parsed.map(row => String(row.email || '').trim().toLowerCase()).filter(Boolean))];
+    if (!emails.length) return parsed;
+    const found = new Map();
+    for (let i = 0; i < emails.length; i += 300) {
+      const data = await checkPeopleEmails(emails.slice(i, i + 300)).catch(() => ({ found: [] }));
+      (data.found || []).forEach(item => found.set(item.email, item.here));
+    }
+    return parsed.map(row => {
+      const here = found.get(String(row.email || '').trim().toLowerCase());
+      if (here === undefined) return row;
+      return here
+        ? { ...row, problems: [...row.problems, 'user already exists — not added again (a missing class or parent is still added)'] }
+        : { ...row, problems: [...row.problems, 'email already in use by another account — left out'], skip: true };
+    });
+  }
 
   function handleFile(e) {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = ev => {
+    reader.onload = async ev => {
       try {
         const parsed = parseCsv(ev.target.result);
         if (!parsed.length) { setParseError('No valid rows found. Check the file format.'); setRows([]); return; }
         setParseError('');
-        setRows(parsed);
         setResults(null);
+        setRows(parsed);
+        setRows(await markExisting(parsed));
       } catch {
         setParseError('Could not parse file.');
       }
@@ -696,77 +738,101 @@ function BulkImportModal({ onClose, onDone }) {
     reader.readAsText(file);
   }
 
+  // Classes the sheet names that the school does not have: made automatically when the school
+  // has none, otherwise only if the school says yes. "jss 1a" is the school's "JSS 1A".
+  async function prepareClasses(sendable) {
+    const wanted = sheetClassNames(sendable);
+    if (!wanted.length) return '';
+    const existing = (await getClasses().catch(() => ({ classes: [] })))?.classes || [];
+    const have = new Set(existing.flatMap(klass => [classKey(klass.name), classKey(`${klass.name || ''}${klass.arm || ''}`)]));
+    const missing = wanted.filter(name => !have.has(classKey(name)));
+    if (!missing.length) return '';
+    if (existing.length && !await askConfirm(`These classes in the sheet are not in the school yet:\n\n${missing.join(', ')}\n\nCreate them? Choose Cancel to import without them — rows in those classes are then reported.`, { title: 'New classes', okLabel: `Create ${missing.length} class${missing.length === 1 ? '' : 'es'}` })) return '';
+    for (let i = 0; i < missing.length; i += 20) {
+      setImporting(`Creating classes… ${Math.min(i + 20, missing.length)} of ${missing.length}`);
+      await importPeopleClasses(missing.slice(i, i + 20));
+    }
+    return ` ${missing.length} new class${missing.length === 1 ? ' was' : 'es were'} created.`;
+  }
+
   async function handleImport() {
     if (!rows.length) return;
-    setImporting(true);
+    setImporting('Checking classes…');
     try {
       // Repeated rows are left out here; the rest go up with only the template's columns.
-      const sendable = rows.filter(row => !row.skip).map(({ line, problems, skip, ...row }) => row);
+      const sendable = rows.filter(row => !row.skip).map(({ line, problems, skip, ...row }) => (row.roles ? { ...row, roles: roleList(row.roles) } : row));
+      const madeClasses = await prepareClasses(sendable);
+      setImporting('Uploading…');
       const data = await uploadBulkPeople(sendable);
       window.dispatchEvent(new Event('ndovera:bulk-jobs'));
-      setResults({ background: true, total: data.total || sendable.length, message: data.message || 'People are being added in the background.' });
+      setResults({ background: true, total: data.total || sendable.length, message: `${data.message || 'People are being added in the background.'}${madeClasses}` });
       onDone();
     } catch (err) {
       setParseError(err.message);
     } finally {
-      setImporting(false);
+      setImporting('');
     }
   }
 
+  const ready = rows.filter(r => !r.skip).length;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="w-full max-w-lg rounded-3xl p-6 bg-[#b5e3f4] dark:bg-slate-900 border border-[#c9a96e]/40 dark:border-white/10 shadow-xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+      <div className="w-full max-w-2xl rounded-3xl p-6 bg-[#b5e3f4] dark:bg-slate-900 border border-[#c9a96e]/40 dark:border-white/10 shadow-xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-[#800000] dark:text-slate-100">Bulk Import Users</h2>
-          <button onClick={onClose} className="text-[#800020] dark:text-slate-400 text-xl font-bold hover:text-red-600">✕</button>
+          <button onClick={onClose} aria-label="Close" className="text-[#800020] dark:text-slate-400 text-xl font-bold hover:text-red-600">✕</button>
         </div>
 
         <div className="space-y-4">
-          {/* Template download */}
-          <div className="rounded-2xl bg-[#ade1f4] dark:bg-slate-800 p-4 flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold text-[#800000] dark:text-slate-100 uppercase">Step 1: Download Template</p>
-              <p className="text-xs text-[#191970] dark:text-slate-300 mt-0.5">Fill in name, email, role, optional password, className (as the class is named in Ndovera) and the parent's name, phone and email. Each person needs a different name. {CONTACT_WARNING}</p>
+          {/* Two templates: students and staff */}
+          <div className="rounded-2xl bg-[#ade1f4] dark:bg-slate-800 p-4 space-y-3">
+            <p className="text-xs font-bold text-[#800000] dark:text-slate-100 uppercase">Step 1: Download a template</p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <p className="min-w-0 flex-1 text-xs text-[#191970] dark:text-slate-300"><strong>Students:</strong> name, email (optional — a school email is made), class, the parent's name, phone and email, this term's <strong>fee</strong> and the <strong>amount already paid</strong> (the balance is worked out). Classes the school does not have are created; students are put in them and their parents linked.</p>
+              <button type="button" onClick={() => downloadTemplate('students')} className="shrink-0 bg-[#191970] hover:bg-[#111450] text-[#b5e3f4] font-bold text-xs px-4 py-2 rounded-xl transition-colors">📥 Students template</button>
             </div>
-            <button onClick={downloadCsvTemplate} className="shrink-0 bg-[#191970] hover:bg-[#111450] text-[#b5e3f4] font-bold text-xs px-4 py-2 rounded-xl transition-colors">
-              📥 Template
-            </button>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <p className="min-w-0 flex-1 text-xs text-[#191970] dark:text-slate-300"><strong>Staff:</strong> every role is filled in — delete the roles a person does not have (the first left is their main role). Subjects as <em>Mathematics: JSS 1A, JSS 1B; English: JSS 2A</em> — each subject is added to each class and given to them. <em>classTeacherOf</em> makes them that class's class teacher.</p>
+              <button type="button" onClick={() => downloadTemplate('staff')} className="shrink-0 bg-[#191970] hover:bg-[#111450] text-[#b5e3f4] font-bold text-xs px-4 py-2 rounded-xl transition-colors">📥 Staff template</button>
+            </div>
+            <p className="text-xs text-[#191970] dark:text-slate-300">Each person needs a different name. An email that already has an account is shown as <strong>user already exists</strong> or <strong>email already in use</strong>. {CONTACT_WARNING}</p>
           </div>
 
           {/* File upload */}
           <div>
-            <p className="text-xs font-bold text-[#800020] dark:text-slate-400 uppercase mb-1">Step 2: Upload CSV</p>
+            <p className="text-xs font-bold text-[#800020] dark:text-slate-400 uppercase mb-1">Step 2: Upload the filled template (CSV)</p>
             <input
               ref={fileRef}
               type="file"
               accept=".csv,text/csv"
               onChange={handleFile}
+              aria-label="Upload CSV"
               className="block w-full text-sm text-[#191970] dark:text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-[#800020] file:text-[#b5e3f4] file:font-bold file:text-xs cursor-pointer"
             />
-            {parseError && <p className="mt-1 text-red-600 text-xs">{parseError}</p>}
+            {parseError && <p className="mt-1 text-red-700 dark:text-rose-300 text-xs">{parseError}</p>}
           </div>
 
           {/* Preview */}
           {rows.length > 0 && !results && (
             <div>
-              <p className="text-xs font-bold text-[#800020] dark:text-slate-300 uppercase mb-2">{rows.filter(r => !r.skip).length} row{rows.filter(r => !r.skip).length !== 1 ? 's' : ''} ready to import{rows.some(r => r.skip) ? ` · ${rows.filter(r => r.skip).length} repeated row(s) left out` : ''}</p>
+              <p className="text-xs font-bold text-[#800020] dark:text-slate-300 uppercase mb-2">{staff ? 'Staff' : 'Students'}: {ready} row{ready !== 1 ? 's' : ''} ready to import{rows.some(r => r.skip) ? ` · ${rows.filter(r => r.skip).length} row(s) left out` : ''}</p>
               <div className="overflow-x-auto rounded-xl border border-[#c9a96e]/40">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-[#ade1f4] dark:bg-slate-800">
-                      {CSV_HEADERS.map(h => <th key={h} className="px-3 py-1.5 text-left text-[#800020] dark:text-slate-200 font-bold uppercase">{h}</th>)}
+                      {headers.map(h => <th key={h} className="px-3 py-1.5 text-left text-[#800020] dark:text-slate-200 font-bold uppercase">{h}</th>)}
                       <th className="px-3 py-1.5 text-left text-[#800020] dark:text-slate-200 font-bold uppercase">Check</th>
                     </tr>
                   </thead>
                   <tbody>
                     {[...rows.filter(r => r.problems.length), ...rows.filter(r => !r.problems.length)].slice(0, 15).map(r => (
                       <tr key={r.line} className={`border-t border-[#c9a96e]/20 ${r.skip ? 'opacity-60' : ''}`}>
-                        {CSV_HEADERS.map(h => <td key={h} className="px-3 py-1.5 text-[#191970] dark:text-slate-300 truncate max-w-[120px]">{r[h] || '—'}</td>)}
+                        {headers.map(h => <td key={h} className="px-3 py-1.5 text-[#191970] dark:text-slate-300 truncate max-w-[120px]">{r[h] || '—'}</td>)}
                         <td className="px-3 py-1.5 text-[#800000] dark:text-rose-300">{r.problems.length ? `Row ${r.line}: ${r.problems.join('; ')}` : '✓'}</td>
                       </tr>
                     ))}
                     {rows.length > 15 && (
-                      <tr><td colSpan={CSV_HEADERS.length + 1} className="px-3 py-1.5 text-[#800020] dark:text-slate-300 text-center italic">…and {rows.length - 15} more</td></tr>
+                      <tr><td colSpan={headers.length + 1} className="px-3 py-1.5 text-[#800020] dark:text-slate-300 text-center italic">…and {rows.length - 15} more</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -777,20 +843,21 @@ function BulkImportModal({ onClose, onDone }) {
           {/* Results */}
           {results && (
             <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 p-4">
-              <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">✓ {results.total} rows uploaded</p>
+              <p className="text-sm font-bold text-emerald-800 dark:text-emerald-300">✓ {results.total} rows uploaded</p>
               <p className="mt-1 text-xs text-[#191970] dark:text-slate-300">{results.message} You can close this and leave the page — a progress banner on the People page will show when it's done, and any failed rows can be retried.</p>
             </div>
           )}
 
+          {importing && <p role="status" className="text-xs font-semibold text-[#191970] dark:text-slate-200">{importing}</p>}
           <div className="flex gap-3 pt-1">
-            <button onClick={onClose} className="flex-1 border border-[#c9a96e]/40 text-[#800020] px-4 py-2 rounded-2xl text-sm font-semibold">{results ? 'Close' : 'Cancel'}</button>
+            <button onClick={onClose} className="flex-1 border border-[#c9a96e]/40 text-[#800020] dark:text-slate-200 px-4 py-2 rounded-2xl text-sm font-semibold">{results ? 'Close' : 'Cancel'}</button>
             {!results && (
               <button
                 onClick={handleImport}
-                disabled={importing || !rows.some(r => !r.skip)}
+                disabled={Boolean(importing) || !ready}
                 className="flex-1 bg-[#1a5c38] hover:bg-[#154a2e] text-[#b5e3f4] font-bold px-4 py-2 rounded-2xl text-sm transition-colors disabled:opacity-60"
               >
-                {importing ? 'Importing…' : `Import ${rows.filter(r => !r.skip).length} row${rows.filter(r => !r.skip).length !== 1 ? 's' : ''}`}
+                {importing ? 'Importing…' : `Import ${ready} row${ready !== 1 ? 's' : ''}`}
               </button>
             )}
           </div>

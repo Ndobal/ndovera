@@ -1,4 +1,4 @@
-import { parseCsv, nameKey } from './peopleCsv';
+import { classKey, nameKey, parseCsv, roleList, sheetClassNames } from './peopleCsv';
 
 // From Cotter's Academy's sheet (Dec 2026): every column must reach the import, and repeats are caught before upload.
 const SHEET = [
@@ -32,4 +32,15 @@ test('repeated rows and same names are left out before upload, and bad parent em
   expect(rows[2].problems[0]).toMatch(/not an email — skipped; the parent signs in with their phone/);
   expect(nameKey('ENEOJO SAMUEL')).toBe(nameKey('Eneojo  Samuel'));
   expect(nameKey('Prince-Amber Samuel')).toBe(nameKey('Prince Amber Samuel'));
+});
+
+test('the students sheet reads the fee and what was paid; the staff sheet its roles, subjects and class', () => {
+  const [student] = parseCsv('name,email,className,fee,Amount Paid\nAda Obi,,JSS 1A,"₦150,000",50000');
+  expect(student).toMatchObject({ name: 'Ada Obi', className: 'JSS 1A', fee: '₦150,000', amountPaid: '50000' });
+  const [teacher] = parseCsv('name,email,roles,subjects,Class Teacher Of\nMr Musa,musa@a.test,"teacher; hod","Mathematics: JSS 1A, Grade 2; English: jss 1 a",JSS 1A');
+  expect(roleList(teacher.roles)).toEqual(['teacher', 'hod']);
+  expect(teacher.classTeacherOf).toBe('JSS 1A');
+  // Every class named, once: "jss 1 a" is "JSS 1A".
+  expect(sheetClassNames([student, teacher])).toEqual(['JSS 1A', 'Grade 2']);
+  expect(classKey('jss 1 a')).toBe(classKey('JSS 1A'));
 });

@@ -6,7 +6,35 @@ const HEADER_ALIASES = {
   name: 'name', fullname: 'name', studentname: 'name', email: 'email', emailaddress: 'email', role: 'role', password: 'password',
   classname: 'className', class: 'className', classid: 'classId', parentname: 'parentName', parent: 'parentName', guardianname: 'parentName',
   parentphone: 'parentPhone', phone: 'parentPhone', parentphonenumber: 'parentPhone', parentemail: 'parentEmail', guardianemail: 'parentEmail', roles: 'roles',
+  // Students: this term's fee and what was already paid (the balance is the difference).
+  fee: 'fee', fees: 'fee', schoolfee: 'fee', schoolfees: 'fee', termfee: 'fee', termfees: 'fee',
+  amountpaid: 'amountPaid', paid: 'amountPaid', alreadypaid: 'amountPaid', amountalreadypaid: 'amountPaid',
+  // Staff: subjects and the classes they teach them in, and the class they are class teacher of.
+  subjects: 'subjects', subject: 'subjects', subjectsandclasses: 'subjects', subjectstaught: 'subjects',
+  classteacher: 'classTeacherOf', classteacherof: 'classTeacherOf',
 };
+
+/** "teacher; hod" (or commas, or bars) → ['teacher', 'hod']. */
+export const roleList = text => String(text || '').split(/[;,|]/).map(role => role.trim().toLowerCase().replace(/\s+/g, '')).filter(Boolean);
+
+/** Case and spacing do not make a different class: "jss 1a" is "JSS 1A". */
+export const classKey = name => String(name || '').toLowerCase().replace(/\s+/g, '');
+
+/** Every class a sheet names: students' classes, staff subjects' classes and the classes they are class teacher of. */
+export function sheetClassNames(rows = []) {
+  const names = new Map();
+  const add = name => { const clean = String(name || '').replace(/\s+/g, ' ').trim(); if (clean && !names.has(classKey(clean))) names.set(classKey(clean), clean); };
+  for (const row of rows) {
+    if (row.skip) continue;
+    add(row.className);
+    for (const part of String(row.subjects || '').split(/[;\n]/)) {
+      const classes = part.split(':')[1] || '';
+      classes.split(/[,|/]/).forEach(add);
+    }
+    String(row.classTeacherOf || '').split(/[;,|/]/).forEach(add);
+  }
+  return [...names.values()];
+}
 const headerKey = header => HEADER_ALIASES[String(header || '').replace(/^\uFEFF/, '').toLowerCase().replace(/[^a-z]/g, '')] || '';
 
 /** One CSV line → its cells, honouring quotes ("Smith, John") and doubled quotes. */
