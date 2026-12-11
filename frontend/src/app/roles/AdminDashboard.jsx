@@ -2,11 +2,6 @@ import React from 'react';
 import { Link, Navigate } from 'react-router-dom';
 
 const ADMIN_ROLE_META = {
-  accountant: {
-    label: 'Accountant',
-    path: '/roles/accountant',
-    description: 'Manage fees, payroll, reconciliation, and finance records.',
-  },
   librarian: {
     label: 'Librarian',
     path: '/roles/librarian',

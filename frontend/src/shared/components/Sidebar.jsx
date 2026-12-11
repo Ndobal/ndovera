@@ -74,6 +74,7 @@ const defaultSidebarItems = [
 const staffAiEligibleRoles = new Set([
   'hos',
   'accountant',
+  'bursar',
   'teacher',
   'librarian',
   'sanitation',
@@ -335,23 +336,34 @@ function buildRoleSidebarItems(roleKey) {
 
   if (roleKey === 'accountant') {
     return [
+      // Financial records only; managing fees is the bursar's (a school can give one person both roles).
       { name: 'Overview', path: '/roles/accountant' },
-      { name: 'Fees & Billing', path: '/roles/accountant/billing' },
-      { name: 'Practice Passes', path: '/roles/accountant/practice-passes' },
-      { name: 'Parent Notifications', path: '/roles/accountant/communications' },
-      { name: 'Fees', path: '/roles/accountant/fees' },
-      { name: 'Online Payments', path: '/roles/accountant/school-pay' },
-      { name: 'Student Wallets', path: '/roles/accountant/wallet' },
+      { name: 'Fee Records', path: '/roles/accountant/fee-records' },
       { name: 'Receipts', path: '/roles/accountant/receipts' },
       { name: 'Expenses', path: '/roles/accountant/expenses' },
       { name: 'Payroll', path: '/roles/accountant/payroll' },
-      { name: 'My Staff File', path: '/roles/accountant/staff/me' },
       { name: 'Reconciliation', path: '/roles/accountant/reconciliation' },
       { name: 'Tuck Shop', path: '/roles/accountant/tuck-shop' },
-      { name: 'Auras', path: '/roles/accountant/auras' },
       { name: 'Reports', path: '/roles/accountant/reports' },
       { name: 'Financial Report', path: '/roles/accountant/finance-report' },
+      { name: 'My Staff File', path: '/roles/accountant/staff/me' },
       { name: 'Settings', path: '/roles/accountant/settings' },
+      libEntry,
+    ];
+  }
+
+  if (roleKey === 'bursar') {
+    return [
+      { name: 'Fees & Billing', path: '/roles/bursar' },
+      { name: 'Fee Management', path: '/roles/bursar/fees' },
+      { name: 'Receipts', path: '/roles/bursar/receipts' },
+      { name: 'Online Payments', path: '/roles/bursar/school-pay' },
+      { name: 'Student Wallets', path: '/roles/bursar/wallet' },
+      { name: 'Practice Passes', path: '/roles/bursar/practice-passes' },
+      { name: 'Parent Notifications', path: '/roles/bursar/communications' },
+      { name: 'Financial Report', path: '/roles/bursar/finance-report' },
+      { name: 'My Staff File', path: '/roles/bursar/staff/me' },
+      { name: 'Settings', path: '/roles/bursar/settings' },
       libEntry,
     ];
   }
@@ -772,6 +784,7 @@ export default function Sidebar({ auth = null, mobileOpen = false, onClose = noo
     'teacher',
     'hos',
     'accountant',
+    'bursar',
     'owner',
     'librarian',
     'sanitation',

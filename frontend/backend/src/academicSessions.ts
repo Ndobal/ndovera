@@ -49,7 +49,8 @@ export const DEFAULT_TERM_NAMES = ['First Term', 'Second Term', 'Third Term']
 // activate sessions or move students.
 export const SESSION_ADMIN_ROLES = ['owner', 'hos', 'ict', 'admin']
 export const PROMOTION_ADMIN_ROLES = ['owner', 'hos', 'ict', 'admin']
-export const FEE_ADMIN_ROLES = ['owner', 'hos', 'accountant']
+// Fee management: the Owner, Head of School and bursar. The accountant sees the records only.
+export const FEE_ADMIN_ROLES = ['owner', 'hos', 'bursar']
 
 const ACADEMIC_SESSIONS_DDL = `CREATE TABLE IF NOT EXISTS academic_sessions (
   id TEXT PRIMARY KEY,

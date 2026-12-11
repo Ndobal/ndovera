@@ -15,7 +15,7 @@ async function setup() {
   const db = new D1Shim()
   createLegacySchema(db)
   const people = {
-    owner: ['own', 'owner@a', 'owner', 'school-a'], hos: ['hos', 'hos@a', 'hos', 'school-a'], bursar: ['bursar', 'bursar@a', 'accountant', 'school-a'],
+    owner: ['own', 'owner@a', 'owner', 'school-a'], hos: ['hos', 'hos@a', 'hos', 'school-a'], bursar: ['bursar', 'bursar@a', 'bursar', 'school-a'],
     teacher: ['tee', 'tee@a', 'teacher', 'school-a'], ada: ['ada', 'ada@a', 'student', 'school-a'], bola: ['bola', 'bola@a', 'student', 'school-a'],
     mum: ['mum', 'mum@a', 'parent', 'school-a'], otherOwner: ['own-b', 'owner@b', 'owner', 'school-b'],
   }

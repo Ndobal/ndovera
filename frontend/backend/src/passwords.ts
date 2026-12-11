@@ -162,7 +162,8 @@ const ROLE_CAPABILITIES: Record<string, string[]> = {
   nurseryhead: ['manage_admissions', 'teach_subjects', 'assign_classes', 'approve_results', 'manage_users'],
   hod: ['teach_subjects', 'assign_classes', 'approve_results'],
   hodassistant: ['teach_subjects', 'assign_classes'],
-  accountant: ['manage_payroll', 'manage_fees'],
+  accountant: ['manage_payroll'],
+  bursar: ['manage_fees'],
   // One ICT role: teaches like a teacher, and keeps everything both former ICT roles could do.
   ict: ['teach_subjects', 'manage_users', 'assign_classes', 'approve_results'],
   examofficer: ['approve_results'],
@@ -275,7 +276,7 @@ export function deriveEmploymentCategory(
   const roles = getUserRoles(userRole, extraRoles)
   if (roles.includes('contract')) return 'contract'
   if (canTeach(userRole, extraRoles)) return 'academic'
-  if (roles.some(role => ['owner', 'hos', 'admin', 'principal', 'viceprincipal', 'headteacher', 'nurseryhead', 'hod', 'hodassistant', 'accountant', 'ict', 'examofficer'].includes(role))) {
+  if (roles.some(role => ['owner', 'hos', 'admin', 'principal', 'viceprincipal', 'headteacher', 'nurseryhead', 'hod', 'hodassistant', 'accountant', 'bursar', 'ict', 'examofficer'].includes(role))) {
     return 'administrative'
   }
   return 'support'

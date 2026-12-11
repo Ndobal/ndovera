@@ -27,8 +27,9 @@ export type Enrollment = { studentId: string, studentName: string, classId: stri
 export const FEE_EDIT_MODES: Record<string, string[]> = {
   owner_only: ['owner'],
   owner_hos: ['owner', 'hos'],
-  owner_accountant: ['owner', 'accountant'],
-  all: ['owner', 'hos', 'accountant'],
+  // The stored key keeps its old name; fee work moved from the accountant to the bursar.
+  owner_accountant: ['owner', 'bursar'],
+  all: ['owner', 'hos', 'bursar'],
 }
 
 let _ready = false

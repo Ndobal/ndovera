@@ -23,7 +23,7 @@ async function setup() {
   db.db.prepare(`INSERT INTO tenants (id, school_name, school_slug, owner_name, owner_email, plan_key, requested_subdomain, website_domain, status, approval_status, payment_status, website_status, setup_fee_cents, student_fee_cents, discount_code, created_at, updated_at)
     VALUES ('school-a', 'Genesis School', 'genesis', 'Owner', 'owner@a', 'growth', 'genesis', 'genesis.ndovera.com', 'active', 'approved', 'paid', 'active', 0, 0, NULL, ?, ?)`).run(now, now)
   const people = {
-    owner: ['own', 'owner@a', ['owner'], 'school-a'], hos: ['hos', 'hos@a', ['hos'], 'school-a'], bursar: ['bursar', 'bursar@a', ['accountant'], 'school-a'],
+    owner: ['own', 'owner@a', ['owner'], 'school-a'], hos: ['hos', 'hos@a', ['hos'], 'school-a'], bursar: ['bursar', 'bursar@a', ['bursar'], 'school-a'],
     store: ['store', 'store@a', ['tuckshopmanager'], 'school-a'], teacher: ['teach', 'teach@a', ['teacher'], 'school-a'],
     ada: ['ada', 'ada@a', ['student'], 'school-a'], bola: ['bola', 'bola@a', ['student'], 'school-a'], mum: ['mum', 'mum@a', ['parent'], 'school-a'],
     ami: ['ami', 'ami@ndovera', ['ami'], ''],

@@ -2548,7 +2548,8 @@ const FEES_CONFIG_DDL = `CREATE TABLE IF NOT EXISTS fees_config (id TEXT PRIMARY
 const FEES_PAYMENT_RECEIPTS_DDL = `CREATE TABLE IF NOT EXISTS fees_payment_receipts (id TEXT PRIMARY KEY, receipt_no TEXT, tenant_id TEXT, student_id TEXT, student_display_id TEXT, student_name TEXT, class_id TEXT, class_name TEXT, amount REAL, payment_type TEXT, payment_reference TEXT, fee_amount REAL, amount_paid_after REAL, balance_after REAL, status_after TEXT, recorded_by TEXT, verification_url TEXT, school_name TEXT, school_logo_url TEXT, session_name TEXT, term_name TEXT, receipt_kind TEXT, reissued_from_receipt_no TEXT, recorded_at TEXT)`
 const FEES_PAYMENT_CLAIMS_DDL = `CREATE TABLE IF NOT EXISTS fees_payment_claims (id TEXT PRIMARY KEY, tenant_id TEXT, student_id TEXT, student_name TEXT, class_id TEXT, class_name TEXT, claimant_user_id TEXT, claimant_name TEXT, claimant_role TEXT, amount REAL, payment_method TEXT, payer_name TEXT, payment_reference TEXT, payment_note TEXT, paid_at TEXT, status TEXT, account_name TEXT, account_number TEXT, bank_name TEXT, verified_by TEXT, verified_at TEXT, verification_note TEXT, receipt_id TEXT, receipt_no TEXT, created_at TEXT, updated_at TEXT)`
 const WEB_PUSH_SUBSCRIPTIONS_DDL = `CREATE TABLE IF NOT EXISTS web_push_subscriptions (id TEXT PRIMARY KEY, tenant_id TEXT, user_id TEXT, user_email TEXT, role_key TEXT, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT, auth_secret TEXT, subscription_json TEXT, device_label TEXT, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT)`
-const FEE_PAYMENT_APPROVER_ROLES = ['owner', 'hos', 'accountant']
+// Recording and approving fee payments: the Owner, Head of School and bursar.
+const FEE_PAYMENT_APPROVER_ROLES = ['owner', 'hos', 'bursar']
 
 async function ensureFeesLedgerTable(db: D1Database) {
   if (_initializedTables.has('fees_ledger')) return
@@ -3874,7 +3875,7 @@ async function listTenantActiveStudents(db: D1Database, tenantId: string) {
   }))
 }
 
-const FEE_VIEWER_ROLES = ['owner', 'hos', 'accountant', 'admin', 'parent', 'student']
+const FEE_VIEWER_ROLES = ['owner', 'hos', 'bursar', 'accountant', 'admin', 'parent', 'student']
 
 /**
  * Who is asking, and for which school — without loading anything they might ask
@@ -3932,7 +3933,7 @@ async function listVisibleFeeLedgerEntries(db: D1Database, currentUser: Record<s
   }
 
   let students: Array<Record<string, any>> = []
-  if (['owner', 'hos', 'accountant', 'admin'].includes(role)) {
+  if (['owner', 'hos', 'bursar', 'accountant', 'admin'].includes(role)) {
     students = await listTenantActiveStudents(db, tenantId)
   } else if (role === 'parent') {
     // Fees, receipts and fee notices are for parents; students do not see them.
@@ -4133,7 +4134,7 @@ async function listVisibleFeePaymentClaims(
 
   // Staff see every claim in the school, so the query needs the tenant and
   // nothing else — deliberately without building the fee view.
-  if ([...FEE_PAYMENT_APPROVER_ROLES, 'admin'].includes(viewer.role)) {
+  if ([...FEE_PAYMENT_APPROVER_ROLES, 'accountant', 'admin'].includes(viewer.role)) {
     const rows = await db.prepare(
       `SELECT * FROM fees_payment_claims WHERE tenant_id = ? ORDER BY updated_at DESC, created_at DESC LIMIT 200`
     ).bind(viewer.tenantId).all().catch(() => ({ results: [] }))
@@ -4208,7 +4209,7 @@ async function buildFeePaymentClaimNotificationItems(
 
   const claims = claimView.claims.slice(0, 8)
 
-  if ([...FEE_PAYMENT_APPROVER_ROLES, 'admin'].includes(actorRole)) {
+  if (FEE_PAYMENT_APPROVER_ROLES.includes(actorRole)) {
     return claims
       .filter(claim => claim.status === 'pending')
       .map(claim => ({
@@ -5794,8 +5795,8 @@ function normalizeRole(value: unknown) {
   return canonicalRole(value)
 }
 
+// The accountant is not here: they sign in straight to their own dashboard.
 const MERGED_ADMIN_ROLE_KEYS = new Set([
-  'accountant',
   'librarian',
   'sanitation',
   'tuckshopmanager',
@@ -13000,7 +13001,7 @@ app.post('/api/school-pay/confirm', authenticate, async (c) => {
 async function payStaff(c: any, roles = PAY_VIEWERS) {
   const ctx = await resolveFinanceActor(c)
   const role = normalizeRole(String(ctx.role || ''))
-  const effective = ctx.role === 'accountant' ? 'accountant' : role
+  const effective = role
   if (!ctx.tenantId || !roles.includes(effective)) throw new SchoolPayError(roles === PAY_ACCOUNT_OWNERS ? 'Only the school’s Owner can do this.' : 'Only the Owner, Head of School or bursar can do this.', 403)
   return { ...ctx, role: effective }
 }
@@ -13201,8 +13202,7 @@ async function walletStaff(c: any, roles = WALLET_COUNTER) {
   const user = c.var.user || {}
   const role = normalizeRole(getActiveRole(user))
   const tenantId = String(user.tenantId || '')
-  const finance = role === 'admin' ? await resolveFinanceActor(c).catch(() => null) : null
-  const effective = finance?.role === 'accountant' ? 'accountant' : role
+  const effective = role
   if (!tenantId || !roles.includes(effective)) throw new WalletError(roles === WALLET_MANAGERS ? 'Only the Owner, Head of School or bursar can do this.' : 'Only the bursary and the canteen use wallets here.', 403)
   if (!(await isModuleOn(c.env.APP_DB, tenantId, 'wallet'))) throw new WalletError('The school has wallets turned off (Settings → Features).', 409)
   return { tenantId, role: effective, manager: WALLET_MANAGERS.includes(effective), name: String(user.name || role) }
@@ -20412,7 +20412,7 @@ app.delete('/api/ami/mock-papers/:id', authenticate, async (c) => {
 
 // ─── Buying practice passes (practicePasses.ts) ───
 
-const PASS_SCHOOL_BUYERS = ['owner', 'hos', 'accountant']
+const PASS_SCHOOL_BUYERS = ['owner', 'hos', 'bursar', 'accountant']
 
 /** Who a purchase is for: the student themself, a parent's child, or (school) a whole class. */
 async function passBuyer(c: any, body: Record<string, any>) {
@@ -21041,7 +21041,7 @@ app.get('/api/practice-arena/family', authenticate, async (c) => {
 app.get('/api/practice-arena/school', authenticate, async (c) => {
   try {
     const actor = await resolveSchoolAttendanceActor(c.env.APP_DB, c.var.user || {})
-    if (!hasRequiredRole(actor.role, PASS_SCHOOL_BUYERS)) throw new PassError('For the Owner, Head of School and Accountant.', 403)
+    if (!hasRequiredRole(actor.role, PASS_SCHOOL_BUYERS)) throw new PassError('For the Owner, Head of School, bursar and accountant.', 403)
     const db = c.env.APP_DB
     const stock = await examStock(db)
     const country = await examCountry(db, actor.tenantId)
@@ -21060,7 +21060,7 @@ app.get('/api/practice-arena/school', authenticate, async (c) => {
 app.get('/api/practice-arena/school/subjects', authenticate, async (c) => {
   try {
     const actor = await resolveSchoolAttendanceActor(c.env.APP_DB, c.var.user || {})
-    if (!hasRequiredRole(actor.role, PASS_SCHOOL_BUYERS)) throw new PassError('For the Owner, Head of School and Accountant.', 403)
+    if (!hasRequiredRole(actor.role, PASS_SCHOOL_BUYERS)) throw new PassError('For the Owner, Head of School, bursar and accountant.', 403)
     const db = c.env.APP_DB
     const student = await practiceStudent(db, { tenantId: actor.tenantId, studentId: '', studentName: '', classId: String(c.req.query('classId') || '') })
     if (student.section !== 'senior') return c.json({ success: true, subjects: [] })
@@ -23823,7 +23823,7 @@ app.get('/api/people', authenticate, async (c) => {
 
     // Build role condition at SQL level so we never pull the full table into memory
     const SQL_ADMIN_ROLES = [
-      'owner', 'hos', 'accountant', 'principal', 'viceprincipal', 'hod', 'hodassistant',
+      'owner', 'hos', 'accountant', 'bursar', 'principal', 'viceprincipal', 'hod', 'hodassistant',
       'headteacher', 'nurseryhead', 'storekeeper', 'tuckshopmanager', 'transport', 'hostel',
       'cafeteria', 'clinic', 'ict', 'ict_manager', 'examofficer', 'sportsmaster', 'sanitation',
       'librarian', 'admin', 'classteacher',
@@ -25317,9 +25317,9 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
   return extras(parentAdded)
 }
 
-/** "₦150,000", "150000.50", "150 000" → 150000; anything else 0. */
+/** "₦150,000", "150000.50", "150 000", "?62,600" (a ₦ the spreadsheet could not save) → the amount; anything else 0. */
 function importMoney(value: unknown) {
-  const text = String(value ?? '').replace(/[₦,\s]|NGN|naira/gi, '')
+  const text = String(value ?? '').replace(/NGN|naira/gi, '').replace(/[^0-9.]/g, '')
   const amount = Number(text)
   return Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : 0
 }
@@ -25543,6 +25543,28 @@ app.post('/api/people/bulk-upload', authenticate, async (c) => {
  * made (the page asks first, unless the school has no classes yet). A name that differs from an
  * existing class only in capitals or spacing is that class, never a new one. At most 20 a request.
  */
+/**
+ * Fees on a student sheet go into the running term. Before uploading, the page asks which term
+ * that is: the running one, or (when there is none) a session waiting to be opened, or nothing,
+ * in which case it offers to create the session and term and open it. Two indexed reads.
+ */
+app.get('/api/people/import-term', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'ict', 'ict_manager'])) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = String(c.var.user?.tenantId || '')
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  const term = await c.env.APP_DB.prepare(`SELECT t.name, s.name AS session_name FROM academic_terms t JOIN academic_sessions s ON s.id = t.session_id
+    WHERE t.tenant_id = ? AND t.status = 'active' LIMIT 1`).bind(tenantId).first().catch(() => null) as Record<string, any> | null
+  if (term) return c.json({ success: true, term: { name: String(term.name || ''), sessionName: String(term.session_name || '') }, waiting: [], activeSession: null })
+  const sessions = ((await c.env.APP_DB.prepare(`SELECT id, name, status, start_date, end_date FROM academic_sessions WHERE tenant_id = ? AND status IN ('active', 'upcoming') ORDER BY start_date DESC LIMIT 5`)
+    .bind(tenantId).all().catch(() => ({ results: [] }))).results || []) as Record<string, any>[]
+  const active = sessions.find(row => row.status === 'active')
+  return c.json({
+    success: true, term: null,
+    activeSession: active ? { id: String(active.id), name: String(active.name || '') } : null,
+    waiting: sessions.filter(row => row.status === 'upcoming').map(row => ({ id: String(row.id), name: String(row.name || ''), startDate: row.start_date || '', endDate: row.end_date || '' })),
+  })
+})
+
 app.post('/api/people/import-classes', authenticate, async (c) => {
   if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'ict', 'ict_manager'])) return c.json({ error: 'forbidden' }, 403)
   const tenantId = String(c.var.user?.tenantId || '')
@@ -33560,7 +33582,7 @@ app.get('/api/results/records', authenticate, async (c) => {
 
 // ─── Student 360° profile (results, assignments, attendance, records, AI report) ─────────────
 const STUDENT_RECORD_CATEGORIES = ALL_STUDENT_RECORD_CATEGORIES
-const STUDENT_PROFILE_MANAGER_ROLES = ['owner', 'hos', 'ict', 'ict_manager', 'admin', 'teacher', 'classteacher', 'accountant', 'principal', 'viceprincipal', 'headteacher', 'nurseryhead', 'examofficer', 'hod', 'hodassistant']
+const STUDENT_PROFILE_MANAGER_ROLES = ['owner', 'hos', 'ict', 'ict_manager', 'admin', 'teacher', 'classteacher', 'accountant', 'bursar', 'principal', 'viceprincipal', 'headteacher', 'nurseryhead', 'examofficer', 'hod', 'hodassistant']
 
 async function ensureStudentRecordsTable(db: D1Database) {
   if (_initializedTables.has('student_records')) return
@@ -34388,7 +34410,7 @@ app.get('/api/school/fees-config', authenticate, async (c) => {
 })
 
 app.post('/api/school/fees-config', authenticate, async (c) => {
-  if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'accountant'])) return c.json({ error: 'forbidden' }, 403)
+  if (!hasRequiredRole(c.var.user.role, FEE_ADMIN_ROLES)) return c.json({ error: 'forbidden' }, 403)
   const tenantId = c.var.user?.tenantId
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
   const { feeType, classId, studentId, amount, session, term, sortOrder } = await c.req.json()
@@ -34404,7 +34426,7 @@ app.post('/api/school/fees-config', authenticate, async (c) => {
 })
 
 app.put('/api/school/fees-config/snapshot', authenticate, async (c) => {
-  if (!hasRequiredRole(c.var.user.role, ['owner', 'hos', 'accountant'])) return c.json({ error: 'forbidden' }, 403)
+  if (!hasRequiredRole(c.var.user.role, FEE_ADMIN_ROLES)) return c.json({ error: 'forbidden' }, 403)
   const tenantId = c.var.user?.tenantId
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
 
@@ -34455,15 +34477,15 @@ app.get('/api/school/fees/payment-details', authenticate, async (c) => {
   const tenantId = String(resolvedUser.settings?.tenantId || resolvedUser.settings?.schoolId || resolvedUser.userRow?.tenantId || currentUser.tenantId || '').trim()
 
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
-  if (![...FEE_PAYMENT_APPROVER_ROLES, 'admin', 'parent'].includes(role)) return c.json({ error: 'forbidden' }, 403)
+  if (![...FEE_PAYMENT_APPROVER_ROLES, 'accountant', 'admin', 'parent'].includes(role)) return c.json({ error: 'forbidden' }, 403)
 
   const paymentDetails = await getFeesPaymentDetails(c.env.APP_DB, tenantId)
-  return c.json({ success: true, paymentDetails, canEdit: [...FEE_PAYMENT_APPROVER_ROLES, 'admin'].includes(role) })
+  return c.json({ success: true, paymentDetails, canEdit: FEE_PAYMENT_APPROVER_ROLES.includes(role) })
 })
 
 app.post('/api/school/fees/payment-details', authenticate, async (c) => {
   const detailsActor = await resolveCalendarManager(c.env.APP_DB, c.var.user || {})
-  if (!hasRequiredRole(detailsActor.role, [...FEE_PAYMENT_APPROVER_ROLES, 'admin'])) return c.json({ error: 'forbidden' }, 403)
+  if (!FEE_PAYMENT_APPROVER_ROLES.includes(normalizeRole(detailsActor.role))) return c.json({ error: 'forbidden' }, 403)
   const tenantId = c.var.user?.tenantId
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
 
@@ -34482,7 +34504,7 @@ app.get('/api/school/fees/payment-claims', authenticate, async (c) => {
     const claimView = await listVisibleFeePaymentClaims(c.env.APP_DB, c.var.user || {})
     if (!claimView.tenantId) return c.json({ error: 'No tenant.' }, 400)
     if (!claimView.allowed) return c.json({ error: 'forbidden' }, 403)
-    return c.json({ success: true, claims: claimView.claims, canReview: [...FEE_PAYMENT_APPROVER_ROLES, 'admin'].includes(claimView.role) })
+    return c.json({ success: true, claims: claimView.claims, canReview: FEE_PAYMENT_APPROVER_ROLES.includes(claimView.role) })
   } catch {
     return c.json({ success: true, claims: [], canReview: false })
   }
@@ -34586,7 +34608,7 @@ app.post('/api/school/fees/payment-claims', authenticate, async (c) => {
 })
 
 app.post('/api/school/fees/payment-claims/:claimId/approve', authenticate, async (c) => {
-  if (!hasRequiredRole((await resolveCalendarManager(c.env.APP_DB, c.var.user || {})).role, [...FEE_PAYMENT_APPROVER_ROLES, 'admin'])) return c.json({ error: 'forbidden' }, 403)
+  if (!FEE_PAYMENT_APPROVER_ROLES.includes(normalizeRole((await resolveCalendarManager(c.env.APP_DB, c.var.user || {})).role))) return c.json({ error: 'forbidden' }, 403)
   const tenantId = c.var.user?.tenantId
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
 
@@ -34669,7 +34691,7 @@ app.post('/api/school/fees/payment-claims/:claimId/approve', authenticate, async
 })
 
 app.post('/api/school/fees/payment-claims/:claimId/reject', authenticate, async (c) => {
-  if (!hasRequiredRole((await resolveCalendarManager(c.env.APP_DB, c.var.user || {})).role, [...FEE_PAYMENT_APPROVER_ROLES, 'admin'])) return c.json({ error: 'forbidden' }, 403)
+  if (!FEE_PAYMENT_APPROVER_ROLES.includes(normalizeRole((await resolveCalendarManager(c.env.APP_DB, c.var.user || {})).role))) return c.json({ error: 'forbidden' }, 403)
   const tenantId = c.var.user?.tenantId
   if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
 
@@ -39190,7 +39212,7 @@ function loginScript() {
           if (data.user?.classId) localStorage.setItem('classroomId', data.user.classId);
           if (data.user?.id) localStorage.setItem('userId', data.user.id);
           const role = data.user?.role || 'student';
-          const roleMap = { owner: '/roles/owner', hos: '/roles/hos', teacher: '/roles/teacher', student: '/roles/student', parent: '/roles/parent', accountant: '/roles/accountant', ami: '/roles/ami', ict: '/roles/ict' };
+          const roleMap = { owner: '/roles/owner', hos: '/roles/hos', teacher: '/roles/teacher', student: '/roles/student', parent: '/roles/parent', accountant: '/roles/accountant', bursar: '/roles/bursar', ami: '/roles/ami', ict: '/roles/ict' };
           // Stay on the same school subdomain; the dashboard is served here too.
           window.location.href = window.location.origin + (roleMap[role] || '/roles/student');
         } catch(err) {
@@ -41994,13 +42016,13 @@ app.post('/api/ami/school-closures/:id/acknowledge', authenticate, async (c) => 
 // caller's school. Bills raised by the earlier assessment system stay put and
 // show on the same ledger.
 
-const FINANCE_VIEW_ROLES = ['owner', 'hos', 'accountant', 'admin']
+// Seeing the school's financial records. Managing fees is FEE_ADMIN_ROLES / FEE_PAYMENT_APPROVER_ROLES.
+const FINANCE_VIEW_ROLES = ['owner', 'hos', 'bursar', 'accountant', 'admin']
 
 async function resolveFinanceActor(c: any) {
   const actor = await resolveCalendarManager(c.env.APP_DB, c.var.user || {})
-  // The accountant sits inside the merged Admin role; for fees they act as accountant.
-  let role = actor.role
-  if (role === 'admin' && buildRoleContext(actor.resolvedUser?.settings || {}, actor.resolvedUser?.userRow?.role).rawRoles.includes('accountant')) role = 'accountant'
+  // The accountant and bursar sign in as themselves (not under Admin), so the active role is used as it is.
+  const role = normalizeRole(actor.role)
   return {
     tenantId: actor.tenantId,
     role,
@@ -42244,7 +42266,7 @@ app.get('/api/school/finance/archives', authenticate, async (c) => {
 app.get('/api/school/finance/audit', authenticate, async (c) => {
   try {
     const ctx = await resolveFinanceActor(c)
-    if (!hasRequiredRole(ctx.role, ['owner', 'hos', 'accountant'])) return c.json({ success: false, message: 'forbidden' }, 403)
+    if (!hasRequiredRole(ctx.role, ['owner', 'hos', 'bursar', 'accountant'])) return c.json({ success: false, message: 'forbidden' }, 403)
     return c.json({ success: true, entries: await listFinanceAudit(c.env.APP_DB, ctx.tenantId, { studentId: c.req.query('studentId') || undefined, limit: Number(c.req.query('limit') || 200) }) })
   } catch (error) {
     return financeFailure(c, error, 'Could not load the finance audit trail.')
@@ -42356,7 +42378,7 @@ app.post('/api/school/finance/students/:studentId/payments', authenticate, async
 app.post('/api/school/finance/payments/:id/reverse', authenticate, async (c) => {
   try {
     const ctx = await resolveFinanceActor(c)
-    if (!['owner', 'hos', 'accountant'].includes(ctx.role)) return c.json({ success: false, message: 'forbidden' }, 403)
+    if (!FEE_PAYMENT_APPROVER_ROLES.includes(ctx.role)) return c.json({ success: false, message: 'forbidden' }, 403)
     const body = await c.req.json().catch(() => ({})) as Record<string, any>
     return c.json({ success: true, ...(await reversePayment(c.env.APP_DB, { tenantId: ctx.tenantId, paymentId: c.req.param('id'), reason: body.reason, actor: ctx.actor })) })
   } catch (error) {
@@ -42747,7 +42769,7 @@ app.put('/api/school/finance/simple/grid', authenticate, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({})) as Record<string, any>
     const context = await simpleFeeContext(c, body.termId)
-    if (!context.canEditFees) return c.json({ success: false, message: `Only ${context.settings.editors.map(role => ({ owner: 'the Owner', hos: 'the Head of School', accountant: 'the Accountant' } as Record<string, string>)[role]).join(', ')} can change fees.` }, 403)
+    if (!context.canEditFees) return c.json({ success: false, message: `Only ${context.settings.editors.map(role => ({ owner: 'the Owner', hos: 'the Head of School', bursar: 'the Bursar' } as Record<string, string>)[role]).join(', ')} can change fees.` }, 403)
     const term = requireTerm(context.term)
     // Save as draft: kept exactly as entered; no account changes until it is published.
     if (body.action === 'draft') {
@@ -43380,7 +43402,7 @@ async function buildFeeReminders(context: Awaited<ReturnType<typeof simpleFeeCon
   const bank = await getFeesPaymentDetails(context.db, context.tenantId)
   const { recipients } = await resolveRecipients(context.db, context.tenantId, { kind: 'students', studentIds: enrollments.map(item => item.studentId) }, { ...DEFAULT_COMM_SETTINGS, tenantId: context.tenantId, guardianMode: 'all' } as any)
   const termLabel = [term.name, term.sessionName].filter(Boolean).join(', ')
-  const senderTitle = context.role === 'accountant' ? 'The Accounts Office' : context.role === 'owner' ? 'The Proprietor' : 'The Head of School'
+  const senderTitle = context.role === 'bursar' ? 'The Bursary' : context.role === 'accountant' ? 'The Accounts Office' : context.role === 'owner' ? 'The Proprietor' : 'The Head of School'
   // A parent who turned email off (WhatsApp only) is never emailed a reminder.
   const consents = await commConsentsFor(context.db, context.tenantId, recipients.map(recipient => recipient.guardianId)).catch(() => new Map<string, Record<string, string>>())
   const template = await templateFor(context.db, context.tenantId, 'fee_reminder')
@@ -43506,7 +43528,7 @@ function emailFailure(c: any, error: unknown, fallback: string) {
   return financeFailure(c, error, fallback)
 }
 
-const EMAIL_TEMPLATE_ROLES = ['owner', 'hos', 'accountant']
+const EMAIL_TEMPLATE_ROLES = ['owner', 'hos', 'bursar']
 
 app.get('/api/school/email-templates', authenticate, async (c) => {
   try {
@@ -43539,7 +43561,7 @@ app.delete('/api/school/email-templates/:kind', authenticate, async (c) => {
 const RECEIPT_BATCH = 8
 const RECEIPT_PENDING_CAP = 200
 const PARENT_RESENDS_PER_DAY = 3
-const RECEIPT_EMAIL_ROLES = ['owner', 'hos', 'accountant', 'admin']
+const RECEIPT_EMAIL_ROLES = ['owner', 'hos', 'bursar', 'accountant', 'admin']
 
 async function ensureReceiptSends(db: D1Database) {
   await ensureFinanceTables(db)
@@ -43631,7 +43653,7 @@ async function emailReceipts(env: Bindings, tenantId: string, receipts: ReceiptL
   return out
 }
 
-const senderTitleFor = (role: string) => (role === 'accountant' ? 'The Accounts Office' : role === 'owner' ? 'The Proprietor' : 'The Head of School')
+const senderTitleFor = (role: string) => (role === 'bursar' ? 'The Bursary' : role === 'accountant' ? 'The Accounts Office' : role === 'owner' ? 'The Proprietor' : 'The Head of School')
 const receiptWindowStart = (context: Awaited<ReturnType<typeof simpleFeeContext>>) => String((context.term as any)?.startDate || new Date(Date.now() - 120 * 86400_000).toISOString().slice(0, 10))
 
 app.get('/api/school/finance/simple/receipts/email-status', authenticate, async (c) => {
@@ -43698,7 +43720,7 @@ app.post('/api/school/finance/my-receipts/email', authenticate, async (c) => {
 
 // ─── Financial standings report (financeReport.ts) ───────────────────────────
 
-const STANDINGS_VIEW_ROLES = ['owner', 'hos', 'accountant']
+const STANDINGS_VIEW_ROLES = ['owner', 'hos', 'bursar', 'accountant']
 
 async function financialStandings(context: Awaited<ReturnType<typeof simpleFeeContext>>, options: { from?: string, to?: string } = {}) {
   const term = requireTerm(context.term)

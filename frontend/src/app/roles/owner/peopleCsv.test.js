@@ -1,4 +1,4 @@
-import { classKey, nameKey, parseCsv, roleList, sheetClassNames } from './peopleCsv';
+import { classKey, importSessionPlan, nameKey, parseCsv, roleList, sheetClassNames, sheetHasFees, suggestedTerm } from './peopleCsv';
 
 // From Cotter's Academy's sheet (Dec 2026): every column must reach the import, and repeats are caught before upload.
 const SHEET = [
@@ -44,4 +44,19 @@ test('the students sheet reads the fee and what was paid; the staff sheet its ro
   // Every class named, once: "jss 1 a" is "JSS 1A".
   expect(sheetClassNames([student, teacher])).toEqual(['JSS 1A', 'Grade 2']);
   expect(classKey('jss 1 a')).toBe(classKey('JSS 1A'));
+});
+
+test('fees on a sheet with no running term: the session and that one term to create', () => {
+  expect(sheetHasFees([{ fee: '' }, { amountPaid: '₦5,000' }])).toBe(true);
+  expect(sheetHasFees([{ fee: '0' }, { fee: '', skip: false }])).toBe(false);
+  expect(suggestedTerm(new Date('2026-12-11T10:00:00Z'))).toMatchObject({ sessionName: '2026/2027', sequence: 1, startDate: '2026-12-11' });
+  expect(suggestedTerm(new Date('2027-02-01T10:00:00Z'))).toMatchObject({ sessionName: '2026/2027', sequence: 2 });
+  expect(importSessionPlan({ sessionName: '2026/2027', sequence: 1, startDate: '2026-09-08', endDate: '2026-12-18' }).body).toEqual({
+    name: '2026/2027', startDate: '2026-09-01', endDate: '2027-08-31',
+    terms: [{ sequence: 1, name: 'First Term', startDate: '2026-09-08', endDate: '2026-12-18' }],
+  });
+  // A term starting before September stretches the session to hold it.
+  expect(importSessionPlan({ sessionName: '2026/2027', sequence: 1, startDate: '2026-08-25', endDate: '2026-12-18' }).body.startDate).toBe('2026-08-25');
+  expect(importSessionPlan({ sessionName: '', sequence: 1, startDate: '2026-09-08', endDate: '2026-12-18' }).error).toMatch(/name/);
+  expect(importSessionPlan({ sessionName: '2026/2027', sequence: 1, startDate: '2026-12-18', endDate: '2026-09-08' }).error).toMatch(/end after/);
 });

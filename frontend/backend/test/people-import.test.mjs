@@ -238,3 +238,36 @@ test('new classes from the sheet, students with their fee and what they paid, st
   for (let step = 0; step < 10; step += 1) { if ((await call('POST', `/api/people/bulk-jobs/${again.body.jobId}/step`)).body.job.status === 'done') break }
   assert.deepEqual({ ...owed(idOf('ada.obi@a.test')) }, { fee: 180000, balance: 120000, adjusted: -10000 })
 })
+
+test('a sheet uploaded before any term was active: uploading it again once the term is open adds the fees, once', async () => {
+  const academic = await import('./build/academicSessions.mjs')
+  const { db, call } = await setup()
+  academic.resetAcademicTablesCache()
+  db.db.exec(`INSERT INTO classes (id, tenantId, name) VALUES ('c1', 'school-a', 'JSS 1A')`)
+  const rows = [
+    { ...ROW('Ada Obi', '', 'JSS 1A', { name: 'Ngozi Obi', phone: '08031234567' }), fee: '?150,000', discount: '?10,000', previousBalance: '?30,000', amountPaid: '?50,000' },
+  ]
+  const run = async () => {
+    const sent = await call('POST', '/api/people/bulk-upload', { rows })
+    let job = null
+    for (let step = 0; step < 30; step += 1) { job = (await call('POST', `/api/people/bulk-jobs/${sent.body.jobId}/step`)).body.job || job; if (job.status === 'done') break }
+    return job
+  }
+  const first = await run()
+  assert.equal(first.status, 'done')
+  const ada = db.db.prepare(`SELECT id FROM users WHERE name = 'Ada Obi'`).get().id
+  const owed = () => { try { return { ...db.db.prepare(`SELECT SUM(amount) AS fee, SUM(balance) AS balance FROM fee_obligations WHERE student_id = ? AND status != 'cancelled'`).get(ada) } } catch { return { fee: null, balance: null } } }
+  assert.equal(owed().fee, null)
+
+  const today = new Date().toISOString().slice(0, 10)
+  const day = n => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
+  const calendar = await academic.createSession(db, { tenantId: 'school-a', name: '2026/2027', startDate: day(-30), endDate: day(300), resumptionDate: day(-30),
+    terms: [{ sequence: 1, name: 'First Term', startDate: day(-30), endDate: day(60), resumptionDate: day(70) }, { sequence: 2, name: 'Second Term', startDate: day(70), endDate: day(160), resumptionDate: day(170) }, { sequence: 3, name: 'Third Term', startDate: day(170), endDate: day(290), resumptionDate: day(300) }] })
+  await academic.activateSession(db, { tenantId: 'school-a', sessionId: calendar.session.id })
+
+  await run()
+  assert.deepEqual(owed(), { fee: 180000, balance: 120000 })
+  await run()
+  assert.deepEqual(owed(), { fee: 180000, balance: 120000 })
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM users WHERE name = 'Ada Obi'`).get().n, 1)
+})

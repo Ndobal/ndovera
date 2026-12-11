@@ -9,6 +9,7 @@ const roleOptions = [
   { label: 'Admin', path: '/roles/admin' },
   { label: 'Head of School', path: '/roles/hos' },
   { label: 'Accountant', path: '/roles/accountant' },
+  { label: 'Bursar', path: '/roles/bursar' },
   { label: 'Owner', path: '/roles/owner' },
   { label: 'Growth Partner', path: '/roles/growthpartner' },
   { label: 'Librarian', path: '/roles/librarian' },
@@ -63,7 +64,7 @@ function normalizeRoles(values, fallbackRole = '') {
  * going out as the previous role. Offering anything wider makes a menu that
  * changes the page but not who the user is — the new dashboard would load and
  * then answer 403 to its own data. Roles the server merges under Admin
- * (accountant, librarian, ICT and the rest) are reached by switching to Admin,
+ * (librarian, ICT and the rest; not the accountant or bursar) are reached by switching to Admin,
  * which is how it hands them over; Ami opens other schools through its own
  * support session rather than through this list.
  */

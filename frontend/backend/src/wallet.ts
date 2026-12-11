@@ -7,8 +7,8 @@
 // Cost: a balance is one row (primary key); spending writes two rows; a child's history reads at
 // most 50 entries by an index; the school's list reads at most 300 wallets and 100 pending claims.
 
-export const WALLET_MANAGERS = ['owner', 'hos', 'accountant']
-export const WALLET_COUNTER = ['owner', 'hos', 'accountant', 'tuckshopmanager', 'cafeteria']
+export const WALLET_MANAGERS = ['owner', 'hos', 'bursar']
+export const WALLET_COUNTER = ['owner', 'hos', 'bursar', 'tuckshopmanager', 'cafeteria']
 const MAX_KOBO = 50_000_000 // ₦500,000 in one entry
 const MAX_BALANCE_KOBO = 100_000_000 // ₦1m held for a child
 

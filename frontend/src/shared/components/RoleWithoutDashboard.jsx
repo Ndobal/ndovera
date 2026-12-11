@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { clearStoredAuth, getSignedOutRedirectPath } from '../../features/auth/services/authApi';
 
 const ROLE_LABELS = {
+  bursar: 'Bursar',
   viceprincipal: 'Vice Principal',
   caregiver: 'Caregiver',
   nurseryhead: 'Nursery Head',

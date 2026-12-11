@@ -65,6 +65,7 @@ const TeacherDashboard = lazyPage(() => import('./app/roles/TeacherDashboard'));
 const TeacherClassroom = lazyPage(() => import('./features/classroom/TeacherClassroom'));
 const HoSDashboard = lazyPage(() => import('./app/roles/HoSDashboard'));
 const AccountantDashboard = lazyPage(() => import('./app/roles/AccountantDashboard'));
+const BursarDashboard = lazyPage(() => import('./app/roles/BursarDashboard'));
 const AdminDashboard = lazyPage(() => import('./app/roles/AdminDashboard'));
 const OwnerDashboard = lazyPage(() => import('./app/roles/OwnerDashboard'));
 const GrowthPartnerDashboard = lazyPage(() => import('./app/roles/growthpartner/GrowthPartnerDashboard'));
@@ -470,8 +471,9 @@ function AnimatedRoutes({ auth, onLogin }) {
         <Route path="/roles/hos/store" element={<RoleGuard auth={auth} expectedRole="hos"><RouteTransition><StoreKeeperPanel /></RouteTransition></RoleGuard>} />
         <Route path="/roles/hos/*" element={<RoleGuard auth={auth} expectedRole="hos"><RouteTransition><HoSDashboard /></RouteTransition></RoleGuard>} />
         <Route path="/roles/admin/*" element={<RoleGuard auth={auth} expectedRole="admin"><RouteTransition><AdminDashboard auth={auth} /></RouteTransition></RoleGuard>} />
-        <Route path="/roles/accountant/communications" element={<RoleGuard auth={auth} expectedRole="accountant"><RouteTransition><NotificationsCenter /></RouteTransition></RoleGuard>} />
         <Route path="/roles/accountant/*" element={<RoleGuard auth={auth} expectedRole="accountant"><RouteTransition><AccountantDashboard /></RouteTransition></RoleGuard>} />
+        <Route path="/roles/bursar/communications" element={<RoleGuard auth={auth} expectedRole="bursar"><RouteTransition><NotificationsCenter /></RouteTransition></RoleGuard>} />
+        <Route path="/roles/bursar/*" element={<RoleGuard auth={auth} expectedRole="bursar"><RouteTransition><BursarDashboard /></RouteTransition></RoleGuard>} />
         <Route path="/roles/owner/resources" element={<RoleGuard auth={auth} expectedRole="owner"><RouteTransition><StaffDocumentLibrary /></RouteTransition></RoleGuard>} />
         <Route path="/roles/owner/store" element={<RoleGuard auth={auth} expectedRole="owner"><RouteTransition><StoreKeeperPanel /></RouteTransition></RoleGuard>} />
         <Route path="/roles/owner/*" element={<RoleGuard auth={auth} expectedRole="owner"><RouteTransition><OwnerDashboard auth={auth} /></RouteTransition></RoleGuard>} />

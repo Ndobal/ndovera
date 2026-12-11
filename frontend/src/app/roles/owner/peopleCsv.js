@@ -91,3 +91,41 @@ export function parseCsv(text) {
     return { ...row, line: index + 2, problems, skip: problems.some(problem => problem.endsWith('left out') || problem.includes('left out;')) };
   }).filter(row => row.name || row.email);
 }
+
+/** A students sheet that puts money on accounts needs a running term to put it in. */
+export const sheetHasFees = (rows = []) => rows.some(row => !row.skip && ['fee', 'discount', 'previousBalance', 'amountPaid'].some(key => String(row[key] || '').replace(/[^0-9.]/g, '') > 0));
+
+export const TERM_NAMES = ['First Term', 'Second Term', 'Third Term'];
+
+const isoDay = date => date.toISOString().slice(0, 10);
+
+/** What the upload page suggests when the school has no session yet: today's session and term. */
+export function suggestedTerm(today = new Date()) {
+  const year = today.getUTCFullYear();
+  const month = today.getUTCMonth(); // 0 = January
+  const first = month >= 8 ? year : year - 1;
+  const sequence = month >= 8 ? 1 : month <= 3 ? 2 : 3;
+  return { sessionName: `${first}/${first + 1}`, sequence, startDate: isoDay(today), endDate: isoDay(new Date(today.getTime() + 90 * 86400000)) };
+}
+
+/**
+ * The session to create for the term the sheet's fees belong to: September to August of the
+ * session's years (stretched if the term runs outside them), holding that one term. The other
+ * terms are added in Academic Sessions later. Returns { error } when something is missing.
+ */
+export function importSessionPlan({ sessionName, sequence, startDate, endDate }) {
+  const name = String(sessionName || '').trim();
+  if (!name) return { error: 'Give the session a name, e.g. 2026/2027.' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate || '') || !/^\d{4}-\d{2}-\d{2}$/.test(endDate || '')) return { error: 'Choose the term’s start and end dates.' };
+  if (endDate <= startDate) return { error: 'The term must end after it starts.' };
+  const seq = Math.min(3, Math.max(1, Number(sequence) || 1));
+  const firstYear = Number((name.match(/\d{4}/) || [])[0]) || Number(startDate.slice(0, 4)) - (seq === 1 ? 0 : 1);
+  const sessionStart = [`${firstYear}-09-01`, startDate].sort()[0];
+  const sessionEnd = [`${firstYear + 1}-08-31`, endDate].sort()[1];
+  return {
+    body: {
+      name, startDate: sessionStart, endDate: sessionEnd,
+      terms: [{ sequence: seq, name: TERM_NAMES[seq - 1], startDate, endDate }],
+    },
+  };
+}

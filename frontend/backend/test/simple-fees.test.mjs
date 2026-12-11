@@ -16,7 +16,7 @@ async function setup() {
   const db = new D1Shim()
   createLegacySchema(db)
   const people = {
-    owner: ['own', 'owner@a', ['owner'], 'school-a'], hos: ['hos', 'hos@a', ['teacher', 'hos'], 'school-a'], bursar: ['bursar', 'bursar@a', ['accountant'], 'school-a'],
+    owner: ['own', 'owner@a', ['owner'], 'school-a'], hos: ['hos', 'hos@a', ['teacher', 'hos'], 'school-a'], bursar: ['bursar', 'bursar@a', ['bursar'], 'school-a'], accountant: ['acct', 'acct@a', ['accountant'], 'school-a'],
     ada: ['ada', 'ada@a', ['student'], 'school-a'], bola: ['bola', 'bola@a', ['student'], 'school-a'], chi: ['chi', 'chi@a', ['student'], 'school-a'],
     mum: ['mum', 'mum@a', ['parent'], 'school-a'],
   }
@@ -157,7 +157,7 @@ test('the Owner decides who can change fees; locked fees cannot change; changes 
   assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/lock', { termId: 't26-1' })).status, 403)
   await call('owner', 'PUT', '/api/school/finance/simple/settings', { feeEditMode: 'owner_accountant' })
   assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/lock', { termId: 't26-1' })).status, 200)
-  // Payments stay open to the accountant whatever the setting.
+  // Payments stay open to the bursar whatever the setting.
   await call('owner', 'PUT', '/api/school/finance/simple/settings', { feeEditMode: 'owner_only' })
   assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/accounts/bola/pay', { amount: 1000 })).status, 200)
 
@@ -623,11 +623,12 @@ test('income & expenditure and the finance report follow the current term, with 
   const { call, db } = await setup()
   await call('owner', 'PUT', '/api/school/finance/simple/grid', { termId: 't26-1', action: 'publish', ...GRID })
   await call('bursar', 'POST', '/api/school/finance/simple/accounts/ada/pay', { amount: 100000, method: 'transfer' })
-  await call('bursar', 'POST', '/api/school/expenditure', { description: 'Diesel', category: 'Utilities', amount: 30000, date: '2026-10-01' })
-  await call('bursar', 'POST', '/api/school/expenditure', { description: 'Holiday repairs', category: 'Maintenance', amount: 90000, date: '2026-08-01' })
+  await call('accountant', 'POST', '/api/school/expenditure', { description: 'Diesel', category: 'Utilities', amount: 30000, date: '2026-10-01' })
+  await call('accountant', 'POST', '/api/school/expenditure', { description: 'Holiday repairs', category: 'Maintenance', amount: 90000, date: '2026-08-01' })
 
   const cards = (await call('owner', 'GET', '/api/school/finance/simple/overview')).body.cards
-  const res = await call('bursar', 'GET', '/api/school/finance/term-report')
+  // The accountant keeps the records: the term report and spending, but not fees.
+  const res = await call('accountant', 'GET', '/api/school/finance/term-report')
   assert.equal(res.status, 200, JSON.stringify(res.body))
   const { report } = res.body
   assert.deepEqual([report.term.name, report.fees.source, report.fees.expected, report.fees.collected, report.fees.outstanding], ['First Term', 'fees', cards.expected, cards.collected, cards.outstanding])
@@ -637,7 +638,10 @@ test('income & expenditure and the finance report follow the current term, with 
   assert.equal(report.previous.spending.total, 0, 'August is after Third Term ended')
   assert.deepEqual(report.terms.map(item => item.name), ['First Term', 'Third Term'])
 
-  const expenditure = (await call('bursar', 'GET', '/api/school/expenditure')).body
+  assert.equal((await call('accountant', 'GET', '/api/school/finance/simple/overview')).status, 200, 'the accountant sees the fee records')
+  assert.equal((await call('accountant', 'POST', '/api/school/finance/simple/accounts/ada/pay', { amount: 1000, method: 'cash' })).status, 403, 'the accountant does not take fee payments')
+  assert.equal((await call('bursar', 'POST', '/api/school/expenditure', { description: 'x', category: 'Utilities', amount: 1, date: '2026-10-01' })).status, 403, 'the bursar does not record spending')
+  const expenditure = (await call('accountant', 'GET', '/api/school/expenditure')).body
   assert.deepEqual([expenditure.expenditures.length, expenditure.period.termName, expenditure.period.termStart], [2, 'First Term', '2026-09-07'])
 
   const analysed = await call('owner', 'POST', '/api/school/finance/ai-analysis', {})
@@ -923,7 +927,7 @@ test('an optional item (Lessons) set for the whole school is paid only by the st
   // Ticking again changes nothing and never bills twice.
   assert.deepEqual((await call('owner', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: ['bola'] })).body.billed, 0)
   assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM fee_obligations WHERE student_id = 'bola' AND fee_item = 'Lessons' AND status != 'cancelled'`).get().n, 1)
-  assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: [] })).status, 200, 'the accountant can when fees are open to all')
+  assert.equal((await call('bursar', 'POST', '/api/school/finance/simple/optional-takers', { termId: 't26-1', item: 'Lessons', studentIds: [] })).status, 200, 'the bursar can when fees are open to all')
 })
 
 test('wrong fees sent out: redo them and every invoice is clean, payments and discounts carried, the old charges kept on record', async () => {

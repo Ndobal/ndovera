@@ -35,7 +35,7 @@ import { FeeStartChoice } from '../../features/school/components/AcademicSession
 import { ExcursionsCard, FeeGroupsCard, NewStudentsCard } from '../../features/finance/simple/ExtraFees';
 import PayrollManagementBoard from '../../features/school/components/PayrollManagementBoard';
 import TeacherPayslip from '../../app/roles/teacher/TeacherPayslip';
-import { RolesEditor } from '../../app/roles/owner/OwnerPeople';
+import { BulkImportModal, RolesEditor } from '../../app/roles/owner/OwnerPeople';
 import ParentNotifications from '../../features/communications/ParentNotifications';
 import * as commApi from '../../features/communications/communicationsApi';
 import HelpCentre from '../../features/help/HelpCentre';
@@ -153,7 +153,7 @@ jest.mock('../../features/submissions/StaffSubmissionPanel', () => () => null);
 jest.mock('../../features/tenants/components/SchoolAccessPanel', () => () => <div>School access</div>);
 jest.mock('../components/AppDialog', () => ({ askConfirm: jest.fn(() => Promise.resolve(true)), askText: jest.fn(() => Promise.resolve('')) }));
 jest.mock('../../features/tenants/services/tenantApi', () => new Proxy({}, { get: (target, key) => { if (!target[key]) target[key] = jest.fn(() => Promise.resolve({})); return target[key]; } }));
-jest.mock('../../features/school/services/schoolApi', () => ({ ...jest.requireActual('../../features/school/services/schoolApi'), getChildNameChange: jest.fn(), changeChildName: jest.fn(), getParentInvite: jest.fn(), getStudentEmailDomain: jest.fn(), getTermFinanceReport: jest.fn(), runFinanceAI: jest.fn(), getClasses: jest.fn(), getPeople: jest.fn(), getLinkOverview: jest.fn(), getFamilies: jest.fn(), getPayroll: jest.fn(), getPayrollHistory: jest.fn(), getPayrollSettings: jest.fn(), getBranding: jest.fn(), getWebsiteSections: jest.fn(), getPayrollNote: jest.fn(), getMyPayslip: jest.fn(), getMyBankDetails: jest.fn(), listLinkCompetitions: jest.fn(), getLinkCompetitionEntries: jest.fn(), getSchoolSetup: jest.fn(), getTermsCalendar: jest.fn(), getGrowthCentre: jest.fn(), getGrowthConversation: jest.fn(), getResultOverview: jest.fn(), getResultPublishLog: jest.fn() }));
+jest.mock('../../features/school/services/schoolApi', () => ({ ...jest.requireActual('../../features/school/services/schoolApi'), getChildNameChange: jest.fn(), changeChildName: jest.fn(), getParentInvite: jest.fn(), getStudentEmailDomain: jest.fn(), getTermFinanceReport: jest.fn(), runFinanceAI: jest.fn(), getClasses: jest.fn(), getPeople: jest.fn(), getLinkOverview: jest.fn(), getFamilies: jest.fn(), getPayroll: jest.fn(), getPayrollHistory: jest.fn(), getPayrollSettings: jest.fn(), getBranding: jest.fn(), getWebsiteSections: jest.fn(), getPayrollNote: jest.fn(), getMyPayslip: jest.fn(), getMyBankDetails: jest.fn(), listLinkCompetitions: jest.fn(), getLinkCompetitionEntries: jest.fn(), getSchoolSetup: jest.fn(), getTermsCalendar: jest.fn(), getGrowthCentre: jest.fn(), getGrowthConversation: jest.fn(), getResultOverview: jest.fn(), getResultPublishLog: jest.fn(), getImportTerm: jest.fn(), checkPeopleEmails: jest.fn(() => Promise.resolve({ found: [] })) }));
 jest.mock('../../features/schoolpay/schoolPayApi', () => ({ __esModule: true, ...jest.requireActual('../../features/schoolpay/schoolPayApi'), getPayOptions: jest.fn(), getPayAdmin: jest.fn(), getMyWallets: jest.fn(), getSchoolWallets: jest.fn(), getAdmissionDesk: jest.fn(), getAdmissionForm: jest.fn(), getMyApplication: jest.fn(), getAmiSchoolPay: jest.fn(), openEntranceExam: jest.fn(), getOfferQuote: jest.fn() }));
 jest.mock('../../features/finance/simple/simpleFeesApi', () => ({ ...jest.requireActual('../../features/finance/simple/simpleFeesApi'), getFeesOverview: jest.fn(), getFeeReports: jest.fn(), getNewStudentFees: jest.fn(), getExcursions: jest.fn(), getFeeGroups: jest.fn(), listFeeRedos: jest.fn() }));
 
@@ -333,6 +333,18 @@ test('invoice payments are readable: the bank account, payments waiting to be co
   fireEvent.click(screen.getAllByLabelText('moves to a date I choose')[0]);
   expect(screen.getByLabelText('New lock date')).toBeInTheDocument();
   expectReadable(container, 'Invoice payments');
+});
+
+test('the people upload is readable when it asks for the session and term the fees go into', async () => {
+  mockPath = '/roles/owner/people';
+  const schoolApi = require('../../features/school/services/schoolApi');
+  schoolApi.getImportTerm.mockResolvedValue({ success: true, term: null, activeSession: null, waiting: [] });
+  const { container } = render(<BulkImportModal onClose={() => {}} onDone={() => {}} />);
+  const file = new File(['name,className,fee,amountPaid\nAda Obi,JSS 1A,"?62,600","?10,000"'], 'students.csv', { type: 'text/csv' });
+  fireEvent.change(screen.getByLabelText('Upload CSV'), { target: { files: [file] } });
+  await waitFor(() => expect(screen.getByText(/The school has no session yet/)).toBeInTheDocument());
+  expect(screen.getByText('Term starts')).toBeInTheDocument();
+  expectReadable(container, 'People upload — term for the fees');
 });
 
 test('the school library is readable: the desk with a book out and overdue, and the view of a parent', async () => {

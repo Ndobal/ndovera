@@ -11,8 +11,8 @@
 // school's list reads at most 100 rows by an index; a parent's list at most 30 by an index.
 
 export const PAY_ACCOUNT_OWNERS = ['owner']
-export const PAY_VIEWERS = ['owner', 'hos', 'accountant', 'admin']
-export const PAY_ITEM_EDITORS = ['owner', 'hos', 'accountant']
+export const PAY_VIEWERS = ['owner', 'hos', 'bursar', 'accountant', 'admin']
+export const PAY_ITEM_EDITORS = ['owner', 'hos', 'bursar']
 export const PURPOSES = ['fees', 'admission', 'acceptance', 'wallet', 'item'] as const
 export type Purpose = typeof PURPOSES[number]
 export const PURPOSE_LABELS: Record<string, string> = { fees: 'School fees', admission: 'Admission fee', acceptance: 'Acceptance fee', wallet: 'Wallet top-up', item: 'Item' }

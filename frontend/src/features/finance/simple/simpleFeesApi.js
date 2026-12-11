@@ -82,8 +82,9 @@ export const ACCOUNT_STATUS = {
 export const EDIT_MODES = [
   ['owner_only', '🔒 Owner only', 'Owner'],
   ['owner_hos', 'Owner + HOS', 'Owner, Head of School'],
-  ['owner_accountant', 'Owner + Accountant', 'Owner, Accountant'],
-  ['all', 'Owner + HOS + Accountant', 'All three'],
+  // The key keeps its old name; fee work moved from the accountant to the bursar.
+  ['owner_accountant', 'Owner + Bursar', 'Owner, Bursar'],
+  ['all', 'Owner + HOS + Bursar', 'All three'],
 ];
 
 // ─── Fee table helpers (pure, tested) ────────────────────────────────────────

@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import {
   getPeople, addPerson, deactivatePerson, setPersonRoles, changePersonEmail, getSchoolEmailFor, getContactChanges, buyContactChanges, confirmContactChanges, getPastStudents, restorePerson,
   getClasses, getChildNameChange, getParents, getUserProfile, updateUserProfile, linkParentStudent, getMyTenant,
-  resetPassword, uploadBulkPeople, importPeopleClasses, checkPeopleEmails, getBulkPeopleJobs, retryBulkPeopleJob, stepBulkPeopleJob, deletePastStudents, removePastStudents, getPastParents,
+  resetPassword, uploadBulkPeople, importPeopleClasses, checkPeopleEmails, getImportTerm, createAcademicSession, activateAcademicSession, getBulkPeopleJobs, retryBulkPeopleJob, stepBulkPeopleJob, deletePastStudents, removePastStudents, getPastParents,
   getQuestionBankAccess, setQuestionBankAccess,
 } from '../../../features/school/services/schoolApi';
 import StudentProfilePage from '../../../features/students/components/StudentProfilePage';
@@ -12,12 +12,12 @@ import LinkStudentsPanel from '../../../features/school/components/LinkStudentsP
 import FamilyTablePanel from '../../../features/school/components/FamilyTablePanel';
 import { askChoice, askConfirm } from '../../../shared/components/AppDialog';
 import { getAccount, naira, writeOffStudentFees } from '../../../features/finance/simple/simpleFeesApi';
-import { classKey, parseCsv, roleList, sheetClassNames } from './peopleCsv';
+import { TERM_NAMES, classKey, importSessionPlan, parseCsv, roleList, sheetClassNames, sheetHasFees, suggestedTerm } from './peopleCsv';
 import SignatureCard from '../../../features/school/components/SignatureCard';
 
 const FILTER_TO_ROLE = { Teachers: 'teacher', Admin: 'admin', Students: 'student', Parents: 'parent' };
 
-const ROLES = ['admin', 'teacher', 'hos', 'accountant', 'student', 'parent', 'caregiver', 'librarian', 'classteacher', 'hod', 'hodassistant', 'principal', 'viceprincipal', 'headteacher', 'nurseryhead', 'storekeeper', 'tuckshopmanager', 'transport', 'hostel', 'cafeteria', 'clinic', 'ict', 'examofficer', 'sportsmaster', 'chiefsecurityofficer', 'securityofficer', 'sanitation', 'growthpartner'];
+const ROLES = ['admin', 'teacher', 'hos', 'accountant', 'bursar', 'student', 'parent', 'caregiver', 'librarian', 'classteacher', 'hod', 'hodassistant', 'principal', 'viceprincipal', 'headteacher', 'nurseryhead', 'storekeeper', 'tuckshopmanager', 'transport', 'hostel', 'cafeteria', 'clinic', 'ict', 'examofficer', 'sportsmaster', 'chiefsecurityofficer', 'securityofficer', 'sanitation', 'growthpartner'];
 const FILTERS = ['All', 'Teachers', 'Admin', 'Students', 'Parents'];
 
 // Colour-coded role badges — each role gets a distinct colour
@@ -29,6 +29,7 @@ const ROLE_COLORS = {
   teacher:       { bg: '#1a5c38', text: '#b5e3f4' },  // night green
   classteacher:  { bg: '#2d6a4f', text: '#d1fae5' },  // forest green
   accountant:    { bg: '#b45309', text: '#fef3c7' },  // amber
+  bursar:        { bg: '#92400e', text: '#fef3c7' },  // brown
   student:       { bg: '#1e40af', text: '#dbeafe' },  // blue
   parent:        { bg: '#6d28d9', text: '#ede9fe' },  // purple
   caregiver:     { bg: '#7c3aed', text: '#f3e8ff' },  // violet
@@ -700,6 +701,19 @@ export function BulkImportModal({ onClose, onDone }) {
   const [results, setResults] = useState(null);
   const staff = isStaffSheet(rows);
   const headers = staff ? STAFF_HEADERS : STUDENT_HEADERS;
+  // Fees go into the running term. With none, the session is opened (or made and opened) first.
+  const [termInfo, setTermInfo] = useState(null);
+  const [termForm, setTermForm] = useState(() => suggestedTerm());
+  const [openTerm, setOpenTerm] = useState(true);
+  const needsTerm = !staff && sheetHasFees(rows);
+  useEffect(() => {
+    if (!needsTerm) { setTermInfo(null); return undefined; }
+    let live = true;
+    getImportTerm().then(data => { if (live) setTermInfo(data || null); }).catch(() => { if (live) setTermInfo({ failed: true }); });
+    return () => { live = false; };
+  }, [needsTerm]);
+  const waitingSession = termInfo && !termInfo.term && !termInfo.activeSession ? (termInfo.waiting || [])[0] : null;
+  const mustCreate = Boolean(termInfo && !termInfo.failed && !termInfo.term && !termInfo.activeSession && !waitingSession);
 
   // Emails that already have an account are shown before anything is sent.
   async function markExisting(parsed) {
@@ -761,11 +775,27 @@ export function BulkImportModal({ onClose, onDone }) {
     try {
       // Repeated rows are left out here; the rest go up with only the template's columns.
       const sendable = rows.filter(row => !row.skip).map(({ line, problems, skip, ...row }) => (row.roles ? { ...row, roles: roleList(row.roles) } : row));
+      let opened = '';
+      if (needsTerm && openTerm && waitingSession) {
+        setImporting(`Opening ${waitingSession.name}…`);
+        await activateAcademicSession(waitingSession.id);
+        opened = ` ${waitingSession.name} was opened, so the fees go into its term.`;
+      } else if (needsTerm && openTerm && mustCreate) {
+        const plan = importSessionPlan(termForm);
+        if (plan.error) { setParseError(plan.error); return; }
+        setImporting('Creating the session and term…');
+        const created = await createAcademicSession(plan.body);
+        const sessionId = created?.session?.id;
+        if (!sessionId) throw new Error('The session could not be created. Set it up in Academic Sessions, then upload again.');
+        setImporting('Opening the term…');
+        await activateAcademicSession(sessionId);
+        opened = ` ${plan.body.name} ${plan.body.terms[0].name} was created and opened, so the fees go into it.`;
+      }
       const madeClasses = await prepareClasses(sendable);
       setImporting('Uploading…');
       const data = await uploadBulkPeople(sendable);
       window.dispatchEvent(new Event('ndovera:bulk-jobs'));
-      setResults({ background: true, total: data.total || sendable.length, message: `${data.message || 'People are being added in the background.'}${madeClasses}` });
+      setResults({ background: true, total: data.total || sendable.length, message: `${data.message || 'People are being added in the background.'}${opened}${madeClasses}` });
       onDone();
     } catch (err) {
       setParseError(err.message);
@@ -837,6 +867,49 @@ export function BulkImportModal({ onClose, onDone }) {
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {/* Term for the fees */}
+          {needsTerm && !results && termInfo && (
+            <div className="rounded-2xl bg-[#ade1f4] dark:bg-slate-800 p-4 space-y-2">
+              <p className="text-xs font-bold text-[#800000] dark:text-slate-100 uppercase">Step 3: The term for the fees</p>
+              {termInfo.failed && <p className="text-xs text-[#191970] dark:text-slate-300">Could not check the running term. Fees go into it if one is open; if not, upload the sheet again after opening one — nobody is added twice.</p>}
+              {termInfo.term && <p className="text-xs text-[#191970] dark:text-slate-300">✓ Fees, discounts, previous balances and payments go into <strong>{termInfo.term.name}, {termInfo.term.sessionName}</strong>.</p>}
+              {termInfo.activeSession && !termInfo.term && <p className="text-xs text-[#800000] dark:text-rose-300">{termInfo.activeSession.name} is running but no term in it is open. Open a term in Academic Sessions first, or the fees are left out (upload the sheet again afterwards — nobody is added twice).</p>}
+              {waitingSession && (
+                <label className="flex items-start gap-2 text-xs text-[#191970] dark:text-slate-300">
+                  <input type="checkbox" checked={openTerm} onChange={e => setOpenTerm(e.target.checked)} className="mt-0.5" />
+                  <span><strong>{waitingSession.name}</strong> is set up but not opened. Open it now, before the upload, so the fees go into its current term.</span>
+                </label>
+              )}
+              {mustCreate && (
+                <>
+                  <label className="flex items-start gap-2 text-xs text-[#191970] dark:text-slate-300">
+                    <input type="checkbox" checked={openTerm} onChange={e => setOpenTerm(e.target.checked)} className="mt-0.5" />
+                    <span>The school has no session yet. Create this session and term and open it before the upload, so the fees go in at once. (Add the other terms in Academic Sessions later.)</span>
+                  </label>
+                  {openTerm && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                      <label className="text-xs font-semibold text-[#191970] dark:text-slate-200">Session
+                        <input value={termForm.sessionName} onChange={e => setTermForm(form => ({ ...form, sessionName: e.target.value }))} placeholder="2026/2027" className="mt-1 w-full rounded-lg border border-[#c9a96e]/40 bg-white px-2 py-1.5 text-[#191970] dark:border-white/20 dark:bg-slate-900 dark:text-slate-100" />
+                      </label>
+                      <label className="text-xs font-semibold text-[#191970] dark:text-slate-200">Term
+                        <select value={termForm.sequence} onChange={e => setTermForm(form => ({ ...form, sequence: Number(e.target.value) }))} className="mt-1 w-full rounded-lg border border-[#c9a96e]/40 bg-white px-2 py-1.5 text-[#191970] dark:border-white/20 dark:bg-slate-900 dark:text-slate-100">
+                          {TERM_NAMES.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}
+                        </select>
+                      </label>
+                      <label className="text-xs font-semibold text-[#191970] dark:text-slate-200">Term starts
+                        <input type="date" value={termForm.startDate} onChange={e => setTermForm(form => ({ ...form, startDate: e.target.value }))} className="mt-1 w-full rounded-lg border border-[#c9a96e]/40 bg-white px-2 py-1.5 text-[#191970] dark:border-white/20 dark:bg-slate-900 dark:text-slate-100" />
+                      </label>
+                      <label className="text-xs font-semibold text-[#191970] dark:text-slate-200">Term ends
+                        <input type="date" value={termForm.endDate} onChange={e => setTermForm(form => ({ ...form, endDate: e.target.value }))} className="mt-1 w-full rounded-lg border border-[#c9a96e]/40 bg-white px-2 py-1.5 text-[#191970] dark:border-white/20 dark:bg-slate-900 dark:text-slate-100" />
+                      </label>
+                    </div>
+                  )}
+                </>
+              )}
+              {(waitingSession || mustCreate) && !openTerm && <p className="text-xs text-[#800000] dark:text-rose-300">Without a running term the students are added but their fees are left out. Upload the sheet again once a term is open — nobody is added twice.</p>}
             </div>
           )}
 
