@@ -293,3 +293,33 @@ test('one phone or one email is one parent, whatever name the sheet gives them: 
   assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'parent'`).get().n, 2)
   assert.ok(!JSON.stringify(job.errors || []).includes('already signs in someone else'), JSON.stringify(job.errors))
 })
+
+test('fees from the upload show on Fees & Billing: the dashboard counts them, with no class fee table set', async () => {
+  const academic = await import('./build/academicSessions.mjs')
+  const { db, call } = await setup()
+  academic.resetAcademicTablesCache()
+  db.db.exec(`INSERT INTO classes (id, tenantId, name) VALUES ('c1', 'school-a', 'Creche')`)
+  const today = new Date().toISOString().slice(0, 10)
+  const day = n => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
+  const calendar = await academic.createSession(db, { tenantId: 'school-a', name: '2026/2027', startDate: day(-30), endDate: day(300), resumptionDate: day(-30),
+    terms: [{ sequence: 1, name: 'First Term', startDate: day(-30), endDate: day(60) }] })
+  await academic.activateSession(db, { tenantId: 'school-a', sessionId: calendar.session.id })
+  const rows = [
+    { ...ROW('Elvis Otamare', 'elvisotamare@jfk.test', 'Creche', { name: 'Mummy Elvis', phone: '09134420035' }), fee: '?62,600', amountPaid: '?62,600' },
+    { ...ROW('Ahmad Nurudeen', 'ahmad@jfk.test', 'Creche', { name: 'Mummy Ahmad', phone: '08139212980' }), fee: '?62,600', discount: '?31,300', amountPaid: '?10,000' },
+  ]
+  const sent = await call('POST', '/api/people/bulk-upload', { rows })
+  let job
+  for (let step = 0; step < 30 && job?.status !== 'done'; step += 1) job = (await call('POST', `/api/people/bulk-jobs/${sent.body.jobId}/step`)).body.job
+  assert.equal(job.status, 'done')
+  const overview = (await call('GET', '/api/school/finance/simple/overview')).body
+  assert.deepEqual([overview.configured, overview.imported], [true, true])
+  // Expected is what is payable after discounts: 62,600 + 31,300; collected 72,600; outstanding 21,300.
+  assert.deepEqual(overview.cards, { expected: 93900, collected: 72600, outstanding: 21300, collectionRate: 77.3 })
+  assert.deepEqual([overview.counts.students, overview.counts.owing], [2, 1])
+  // The term report and the financial standings agree with the dashboard.
+  const report = (await call('GET', '/api/school/finance/term-report')).body.report
+  assert.deepEqual([report.fees.expected, report.fees.collected, report.fees.outstanding, report.fees.discounts], [93900, 72600, 21300, 31300])
+  const standings = (await call('GET', '/api/school/finance/standings')).body.report.totals
+  assert.deepEqual([standings.expected, standings.received, standings.outstanding], [93900, 72600, 21300])
+})

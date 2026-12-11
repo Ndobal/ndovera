@@ -145,7 +145,13 @@ function Dashboard({ overview, go, onSetup, onPay, onChanged }) {
         <button type="button" className={BIG} onClick={() => go('students')}>Student Accounts<span className="block text-xs font-semibold text-[#191970]">{overview.counts.owing} owing of {overview.counts.students}</span></button>
         <button type="button" className={BIG} onClick={() => go('reports')}>Reports<span className="block text-xs font-semibold text-[#191970]">By class, owing list</span></button>
       </div>
-      {(overview.hasDraft || !overview.locked) && overview.canEditFees && (
+      {overview.imported && !overview.hasDraft && (
+        <section className="rounded-3xl border-2 border-[#1a5c38] bg-[#e8f5ee] p-4 text-[#191970]">
+          <p className="font-bold">{overview.term.name} fees came from the people upload: each student's own fee, discount, previous balance and payment.</p>
+          <p className="text-sm">Set class fees here only for students who join later; students from the upload are never billed twice.</p>
+        </section>
+      )}
+      {(overview.hasDraft || !overview.locked) && overview.canEditFees && !(overview.imported && !overview.hasDraft) && (
         <section className="rounded-3xl border-2 border-amber-300 bg-amber-50 p-4 text-amber-950">
           <p className="font-bold">{overview.hasDraft ? `You have ${overview.term.name} fee changes saved as a draft.` : `${overview.term.name} fees are not published yet.`}</p>
           <p className="text-sm">Publishing makes them official and creates or updates every student's account. Drafts change nobody's account.</p>

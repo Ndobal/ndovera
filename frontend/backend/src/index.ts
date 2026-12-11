@@ -42560,7 +42560,11 @@ app.get('/api/school/finance/simple/overview', authenticate, async (c) => {
       unbilledList = await unbilledStudents(context.db, context.tenantId, term.id, enrollments)
       autoBilled = toBill.length - studentsWithFees(grid, unbilledList).length
     }
-    const accounts = grid.configured ? await accountSummaries(context.db, context.tenantId, { termId: term.id, termStart: term.startDate }, enrollments) : []
+    // Fees from the people upload are this term's fees too, with or without a class fee table.
+    // One indexed read (idx_fee_obligations_term), only when no fee table is set.
+    const imported = !grid.configured && Boolean(await context.db.prepare(`SELECT 1 FROM fee_obligations WHERE tenant_id = ? AND term_id = ? AND structure_id = 'people-import' AND status != 'cancelled' LIMIT 1`)
+      .bind(context.tenantId, term.id).first().catch(() => null))
+    const accounts = grid.configured || imported ? await accountSummaries(context.db, context.tenantId, { termId: term.id, termStart: term.startDate }, enrollments) : []
     const expected = money(accounts.reduce((sum, account) => sum + account.totalPayable, 0))
     const collected = money(accounts.reduce((sum, account) => sum + account.paid, 0))
     const outstanding = money(accounts.reduce((sum, account) => sum + Math.max(account.balance, 0), 0))
@@ -42579,7 +42583,7 @@ app.get('/api/school/finance/simple/overview', authenticate, async (c) => {
     const noFeesWhy = { noClass: withoutFees.filter(student => !student.classId).length, classes: [...classesWithoutFees.values()].sort((a, b) => a.className.localeCompare(b.className)) }
     return c.json({
       noFeesWhy,
-      success: true, period: context.period, term, configured: grid.configured, locked: grid.lock.locked, lock: grid.lock,
+      success: true, period: context.period, term, configured: grid.configured || imported, imported, locked: grid.lock.locked, lock: grid.lock,
       hasDraft: Boolean(await getFeeDraft(context.db, context.tenantId, term.id)),
       cards: { expected, collected, outstanding, collectionRate: expected > 0 ? Math.round((collected / expected) * 1000) / 10 : 0 },
       autoOpened,
