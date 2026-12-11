@@ -657,3 +657,71 @@ test('a score kept for a subject removed from the class shows on neither the she
   const preview = (await call(db, 'hos', 'GET', '/api/results/preview?classId=jss1&studentId=s-1')).body
   assert.deepEqual(preview.publications[0].payload.subjects.map(row => row.subjectName), ['Mathematics'])
 })
+
+test('published results: unpublish a class, chosen students or the whole school; a republish replaces them silently, on the record', async () => {
+  const db = await setup()
+  assert.equal((await call(db, 'owner', 'POST', '/api/results/settings', RESULT_SETTINGS)).status, 200)
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 50, true], ['s-2', 12, 10, 40, true]]))
+  await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('e1', [['s-1', 12, 12, 40, true], ['s-2', 11, 9, 35, true]]))
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/batch-status', { classId: 'jss1', status: 'submitted' })).status, 200)
+  const first = await call(db, 'hos', 'POST', '/api/results/publish', { classId: 'jss1' })
+  assert.equal(first.status, 200, JSON.stringify(first.body))
+  assert.equal(first.body.republished, false)
+  const pubs = () => db.db.prepare(`SELECT student_id, payload_json FROM result_publications ORDER BY student_id`).all()
+  const batch = () => db.db.prepare(`SELECT status, first_published_at, publication_count, unpublished_by FROM result_batches WHERE class_id = 'jss1'`).get()
+  const maths = studentId => JSON.parse(pubs().find(row => row.student_id === studentId).payload_json).subjects.find(subject => /math/i.test(subject.name || subject.subjectName || '')) 
+  assert.equal(pubs().length, 2)
+  assert.ok(batch().first_published_at)
+
+  // Only the HoS or Owner unpublishes.
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/unpublish', { scope: 'class', classId: 'jss1' })).status, 403)
+
+  // Chosen students come down; the sheet reopens for corrections; the others stay up.
+  const one = await call(db, 'hos', 'POST', '/api/results/unpublish', { scope: 'students', classId: 'jss1', studentIds: ['s-1'], reason: 'Wrong maths exam' })
+  assert.equal(one.status, 200, JSON.stringify(one.body))
+  assert.equal(one.body.removed, 1)
+  assert.deepEqual(pubs().map(row => row.student_id), ['s-2'])
+  assert.equal(batch().status, 'draft')
+  assert.equal(batch().unpublished_by, 'Head of School')
+
+  // The score is corrected and only that student is republished, replacing the old result, with no message to parents.
+  assert.equal((await call(db, 'classTeacher', 'POST', '/api/results/entries', scores('m1', [['s-1', 15, 10, 58, true]]))).status, 200)
+  const again = await call(db, 'owner', 'POST', '/api/results/publish', { classId: 'jss1', studentIds: ['s-1'] })
+  assert.equal(again.status, 200, JSON.stringify(again.body))
+  assert.equal(again.body.republished, true)
+  assert.equal(again.body.publishedCount, 1)
+  assert.equal(pubs().length, 2)
+  assert.equal(batch().status, 'published')
+  assert.equal(batch().publication_count, 2)
+  if (maths('s-1')) assert.match(JSON.stringify(maths('s-1')), /58/)
+
+  // The whole class, then nothing left to take down.
+  assert.equal((await call(db, 'hos', 'POST', '/api/results/unpublish', { scope: 'class', classId: 'jss1' })).body.removed, 2)
+  assert.equal(pubs().length, 0)
+  assert.equal((await call(db, 'hos', 'POST', '/api/results/unpublish', { scope: 'class', classId: 'jss1' })).status, 409)
+
+  // Republish the whole school in the background: every class published before goes out again, silently.
+  const school = await call(db, 'hos', 'POST', '/api/results/bulk-publish', { republish: true })
+  assert.equal(school.status, 201, JSON.stringify(school.body))
+  assert.equal(school.body.total, 1)
+  const pending = []
+  await worker.scheduled({ cron: '* * * * *', scheduledTime: cronMinute('odd') }, { APP_DB: db, JWT_SECRET: SECRET }, { waitUntil: promise => pending.push(promise) })
+  await Promise.allSettled(pending)
+  assert.equal(pubs().length, 2)
+  const messages = db.db.prepare(`SELECT name FROM sqlite_master WHERE name = 'comm_events'`).get()
+    ? db.db.prepare(`SELECT COUNT(*) AS n FROM comm_events WHERE type = 'results'`).get().n : 0
+  assert.equal(messages, 0, 'a republish messages nobody')
+
+  // Whole school down.
+  const all = await call(db, 'owner', 'POST', '/api/results/unpublish', { scope: 'school', reason: 'Recheck' })
+  assert.equal(all.status, 200, JSON.stringify(all.body))
+  assert.equal(all.body.removed, 2)
+  assert.equal(pubs().length, 0)
+
+  // Every step is on the record.
+  const log = await call(db, 'hos', 'GET', '/api/results/publish-log?classId=jss1')
+  assert.equal(log.status, 200)
+  assert.deepEqual(log.body.log.map(entry => `${entry.action}:${entry.scope}`).reverse(),
+    ['published:class', 'unpublished:students', 'republished:students', 'unpublished:class', 'republished:class', 'unpublished:school'])
+  assert.equal(log.body.log.find(entry => entry.scope === 'students' && entry.action === 'unpublished').reason, 'Wrong maths exam')
+})

@@ -229,6 +229,22 @@ const CA_SUBMISSIONS_DDL = `CREATE TABLE IF NOT EXISTS ca_submissions (
   UNIQUE(batch_id, subject_id, component_key)
 )`
 
+// Every publish, republish and unpublish of a class's results: who, when, which students, why.
+const RESULT_PUBLISH_LOG_DDL = `CREATE TABLE IF NOT EXISTS result_publish_log (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  class_id TEXT NOT NULL,
+  session_name TEXT NOT NULL,
+  term_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  student_count INTEGER NOT NULL DEFAULT 0,
+  student_ids_json TEXT,
+  reason TEXT,
+  actor_name TEXT,
+  created_at TEXT NOT NULL
+)`
+
 /**
  * Practice results live in the same tables as real ones, under a period name no
  * school can type, so the real engine computes them exactly as it would a real
@@ -258,6 +274,11 @@ export async function ensureResultsTables(db: D1Database) {
   try { await db.exec('ALTER TABLE result_batches ADD COLUMN handin_note TEXT') } catch {}
   // The account of whoever approved (approved_by keeps their name): their name and signature go on the result.
   try { await db.exec('ALTER TABLE result_batches ADD COLUMN approved_by_id TEXT') } catch {}
+  // Published once: later publishes replace the results silently (no new parent message).
+  // Unpublished: when and by whom the last results were taken down.
+  try { await db.exec('ALTER TABLE result_batches ADD COLUMN first_published_at TEXT') } catch {}
+  try { await db.exec('ALTER TABLE result_batches ADD COLUMN unpublished_at TEXT') } catch {}
+  try { await db.exec('ALTER TABLE result_batches ADD COLUMN unpublished_by TEXT') } catch {}
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_result_batches_scheduled ON result_batches(scheduled_handin_at) WHERE scheduled_handin_at IS NOT NULL').run()
   await db.prepare(RESULT_ENTRIES_DDL).run()
   try { await db.exec('ALTER TABLE result_ca_entries ADD COLUMN ca_components_json TEXT') } catch {}
@@ -279,6 +300,8 @@ export async function ensureResultsTables(db: D1Database) {
   await db.prepare(RESULT_ENTRY_AUDIT_DDL).run()
   await db.prepare(RESULT_EXAM_PERIODS_DDL).run()
   await db.prepare(CA_SUBMISSIONS_DDL).run()
+  await db.prepare(RESULT_PUBLISH_LOG_DDL).run()
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_result_publish_log_class ON result_publish_log(tenant_id, class_id, session_name, term_name, created_at)').run()
   _resultsTablesReady.add(db as object)
 }
 
@@ -378,6 +401,10 @@ export async function getResultBatch(db: D1Database, tenantId: string, classId: 
     scheduledHandInAt: row.scheduled_handin_at || null,
     scheduledHandInName: String(row.scheduled_handin_name || ''),
     handInNote: String(row.handin_note || ''),
+    // Batches published before this column existed count as published once.
+    firstPublishedAt: row.first_published_at || (row.status === 'published' ? row.published_at : null) || (Number(row.publication_count || 0) > 0 ? (row.published_at || row.updated_at) : null) || null,
+    unpublishedAt: row.unpublished_at || null,
+    unpublishedBy: String(row.unpublished_by || ''),
   } : {
     id: buildBatchId(tenantId, classId, sessionName, termName),
     tenantId,
@@ -401,6 +428,9 @@ export async function getResultBatch(db: D1Database, tenantId: string, classId: 
     scheduledHandInAt: null,
     scheduledHandInName: '',
     handInNote: '',
+    firstPublishedAt: null,
+    unpublishedAt: null,
+    unpublishedBy: '',
   }
 }
 
@@ -421,6 +451,9 @@ export async function listResultBatches(db: D1Database, tenantId: string) {
     approvedAt: row.approved_at,
     approvedBy: row.approved_by,
     publishedAt: row.published_at,
+    firstPublishedAt: row.first_published_at || (row.status === 'published' ? row.published_at : null) || (Number(row.publication_count || 0) > 0 ? (row.published_at || row.updated_at) : null) || null,
+    unpublishedAt: row.unpublished_at || null,
+    unpublishedBy: String(row.unpublished_by || ''),
   }))
 }
 
@@ -830,7 +863,8 @@ export async function updateResultBatchStatus(db: D1Database, params: { tenantId
 
   await db.prepare(
     `UPDATE result_batches
-     SET status = ?, template_key = ?, settings_snapshot_json = ?, updated_by = ?, updated_at = ?, submitted_by = COALESCE(?, submitted_by), submitted_at = COALESCE(?, submitted_at), approved_by = ?, approved_at = ?, published_at = ?
+     SET status = ?, template_key = ?, settings_snapshot_json = ?, updated_by = ?, updated_at = ?, submitted_by = COALESCE(?, submitted_by), submitted_at = COALESCE(?, submitted_at), approved_by = ?, approved_at = ?, published_at = ?,
+       first_published_at = COALESCE(first_published_at, CASE WHEN status = 'published' THEN published_at END, CASE WHEN publication_count > 0 THEN updated_at END)
      WHERE id = ?`
   ).bind(params.status, String(params.templateKey || ''), JSON.stringify(params.settingsSnapshot || {}), params.actorId, now, submittedBy, submittedAt, approvedBy, approvedAt, publishedAt, batchId).run()
 
@@ -862,10 +896,97 @@ export async function saveResultPublications(db: D1Database, params: { tenantId:
     ).run()
   }
 
-  await db.prepare('UPDATE result_batches SET status = ?, template_key = ?, settings_snapshot_json = ?, publication_count = ?, approved_by = ?, approved_at = ?, published_at = ?, updated_by = ?, updated_at = ? WHERE id = ?')
-    .bind('published', String(params.templateKey || ''), JSON.stringify(params.settingsSnapshot || {}), (params.publications || []).length, params.actorId, now, now, params.actorId, now, batchId).run()
+  // A republish of chosen students leaves the class's other results as they are, so the count is
+  // what the class now has (read by idx_result_publications_batch).
+  const countRow = await db.prepare('SELECT COUNT(*) AS n FROM result_publications WHERE batch_id = ?').bind(batchId).first() as Record<string, any> | null
+  await db.prepare(`UPDATE result_batches SET status = ?, template_key = ?, settings_snapshot_json = ?, publication_count = ?, approved_by = ?, approved_at = ?, published_at = ?,
+      first_published_at = COALESCE(first_published_at, CASE WHEN status = 'published' OR publication_count > 0 THEN COALESCE(published_at, updated_at) END, ?), unpublished_at = NULL, unpublished_by = NULL, updated_by = ?, updated_at = ? WHERE id = ?`)
+    .bind('published', String(params.templateKey || ''), JSON.stringify(params.settingsSnapshot || {}), Number(countRow?.n || 0), params.actorId, now, now, now, params.actorId, now, batchId).run()
 
   return getResultBatch(db, params.tenantId, params.classId, params.sessionName, params.termName)
+}
+
+export class ResultUnpublishError extends Error {
+  status: number
+  constructor(message: string, status = 400) { super(message); this.status = status }
+}
+
+/**
+ * Takes published results down for the term: one class, chosen students of one class, or the
+ * whole school. Students and parents stop seeing them at once. The batch reopens as a draft so
+ * scores can be corrected, keeps first_published_at (so the next publish replaces silently),
+ * and every class touched gets a line in result_publish_log. At most 5 queries, whatever the
+ * scope: the whole school is done with set-based statements, not one per class.
+ */
+export async function unpublishResults(db: D1Database, params: { tenantId: string, sessionName: string, termName: string, scope: 'class' | 'students' | 'school', classId?: string, studentIds?: string[], actorName: string, reason?: string }) {
+  await ensureResultsTables(db)
+  const now = new Date().toISOString()
+  const reason = String(params.reason || '').trim().slice(0, 500)
+  const actor = String(params.actorName || '').slice(0, 120)
+  const logId = `rpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  if (params.scope === 'school') {
+    const term = [params.tenantId, params.sessionName, params.termName]
+    // Logged first, while the classes still show as published.
+    await db.prepare(`INSERT INTO result_publish_log (id, tenant_id, class_id, session_name, term_name, action, scope, student_count, student_ids_json, reason, actor_name, created_at)
+      SELECT ? || '_' || class_id, tenant_id, class_id, session_name, term_name, 'unpublished', 'school', publication_count, NULL, ?, ?, ?
+      FROM result_batches WHERE tenant_id = ? AND session_name = ? AND term_name = ? AND publication_count > 0`)
+      .bind(logId, reason, actor, now, ...term).run()
+    const removed = await db.prepare(`DELETE FROM result_publications WHERE batch_id IN (SELECT id FROM result_batches WHERE tenant_id = ? AND session_name = ? AND term_name = ?)`).bind(...term).run()
+    const batches = await db.prepare(`UPDATE result_batches SET status = 'draft', approved_by = NULL, approved_by_id = NULL, approved_at = NULL, publication_count = 0,
+        first_published_at = COALESCE(first_published_at, published_at, updated_at), unpublished_at = ?, unpublished_by = ?, updated_by = ?, updated_at = ?
+      WHERE tenant_id = ? AND session_name = ? AND term_name = ? AND (status = 'published' OR publication_count > 0)`).bind(now, actor, actor, now, ...term).run()
+    return { classes: Number(batches.meta?.changes || 0), removed: Number(removed.meta?.changes || 0) }
+  }
+  const classId = String(params.classId || '').trim()
+  if (!classId) throw new ResultUnpublishError('Choose a class.')
+  const batch = await getResultBatch(db, params.tenantId, classId, params.sessionName, params.termName)
+  if (!batch.createdAt || !batch.firstPublishedAt && !batch.publicationCount) throw new ResultUnpublishError('This class has no published results for the term.', 409)
+  const studentIds = params.scope === 'students'
+    ? [...new Set((params.studentIds || []).map(id => String(id || '').trim()).filter(Boolean))].slice(0, 100)
+    : []
+  if (params.scope === 'students' && !studentIds.length) throw new ResultUnpublishError('Choose the students whose results come down.')
+  const removed = studentIds.length
+    ? await db.prepare(`DELETE FROM result_publications WHERE batch_id = ? AND student_id IN (${studentIds.map(() => '?').join(',')})`).bind(batch.id, ...studentIds).run()
+    : await db.prepare('DELETE FROM result_publications WHERE batch_id = ?').bind(batch.id).run()
+  const count = Number(removed.meta?.changes || 0)
+  if (!count) throw new ResultUnpublishError(studentIds.length ? 'None of these students has a published result for the term.' : 'This class has no published results for the term.', 409)
+  // The class's sheet reopens so the scores can be corrected; others' results stay up until a republish replaces them.
+  await db.prepare(`UPDATE result_batches SET status = 'draft', approved_by = NULL, approved_by_id = NULL, approved_at = NULL, publication_count = MAX(publication_count - ?, 0),
+      first_published_at = COALESCE(first_published_at, published_at, updated_at), unpublished_at = ?, unpublished_by = ?, updated_by = ?, updated_at = ? WHERE id = ?`)
+    .bind(count, now, actor, actor, now, batch.id).run()
+  await logResultPublishAction(db, { tenantId: params.tenantId, classId, sessionName: params.sessionName, termName: params.termName, action: 'unpublished', scope: params.scope, studentIds, studentCount: count, reason, actorName: actor })
+  return { classes: 1, removed: count }
+}
+
+export async function logResultPublishAction(db: D1Database, entry: { tenantId: string, classId: string, sessionName: string, termName: string, action: 'published' | 'republished' | 'unpublished', scope: string, studentCount: number, studentIds?: string[], reason?: string, actorName: string }) {
+  await ensureResultsTables(db)
+  await db.prepare(`INSERT INTO result_publish_log (id, tenant_id, class_id, session_name, term_name, action, scope, student_count, student_ids_json, reason, actor_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(`rpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, entry.tenantId, entry.classId, entry.sessionName, entry.termName, entry.action, entry.scope,
+      Number(entry.studentCount || 0), entry.studentIds?.length ? JSON.stringify(entry.studentIds.slice(0, 100)) : null, String(entry.reason || '').slice(0, 500) || null, String(entry.actorName || '').slice(0, 120), new Date().toISOString()).run()
+}
+
+/** A class's publish history for the term, newest first (idx_result_publish_log_class), at most 30 lines. */
+export async function listResultPublishLog(db: D1Database, tenantId: string, classId: string, sessionName: string, termName: string) {
+  await ensureResultsTables(db)
+  const rows = await db.prepare(`SELECT action, scope, student_count, student_ids_json, reason, actor_name, created_at FROM result_publish_log
+    WHERE tenant_id = ? AND class_id = ? AND session_name = ? AND term_name = ? ORDER BY created_at DESC LIMIT 30`).bind(tenantId, classId, sessionName, termName).all()
+  return ((rows.results || []) as Record<string, any>[]).map(row => ({
+    action: String(row.action || ''),
+    scope: String(row.scope || ''),
+    studentCount: Number(row.student_count || 0),
+    studentIds: parseJsonField(row.student_ids_json, [] as string[]),
+    reason: String(row.reason || ''),
+    actorName: String(row.actor_name || ''),
+    at: String(row.created_at || ''),
+  }))
+}
+
+/** The term's classes that have been published at least once: "Republish the whole school" sends these again. */
+export async function listEverPublishedResultClassIds(db: D1Database, tenantId: string, sessionName: string, termName: string) {
+  await ensureResultsTables(db)
+  const rows = await db.prepare(`SELECT class_id FROM result_batches WHERE tenant_id = ? AND session_name = ? AND term_name = ? AND (first_published_at IS NOT NULL OR status = 'published' OR publication_count > 0) LIMIT 500`)
+    .bind(tenantId, sessionName, termName).all()
+  return ((rows.results || []) as Record<string, any>[]).map(row => String(row.class_id))
 }
 
 // Newest results first: newest session at the top, and within a session the

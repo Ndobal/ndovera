@@ -13,6 +13,7 @@ import { downloadResultsZip } from '../utils/resultsZip';
 import OldStudentCodesUpload from './OldStudentCodesUpload';
 import ResultSettingsPanel from './ResultSettingsPanel';
 import ResultsDistributeBanner from './ResultsDistributeBanner';
+import PublishedResultControls from './PublishedResultControls';
 import {
   RESULT_BODY,
   RESULT_BUTTON,
@@ -271,6 +272,7 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
   }, [selectedBatchKey]);
 
   const batchStudents = Array.isArray(data?.sheet?.students) ? data.sheet.students : [];
+  const everPublished = Boolean(selectedBatch && (selectedBatch.firstPublishedAt || String(selectedBatch.status || '') === 'published'));
 
   function handleSelectFiles(nextFiles) {
     const normalizedFiles = Array.from(nextFiles || []);
@@ -653,7 +655,17 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
 
           {selectedBatch && (
             <div className="flex flex-wrap gap-2">
-              {data?.canPublish && String(selectedBatch.status || '') === 'submitted' && (
+              {/* Published once: only unpublish and republish are left (a republish replaces silently). */}
+              {data?.canPublish && everPublished && (
+                <PublishedResultControls
+                  batch={selectedBatch}
+                  students={batchStudents.map(student => ({ id: String(student.id || ''), name: String(student.name || '') })).filter(student => student.id)}
+                  onChanged={() => loadConsole(selectedBatchKey, classMap)}
+                  onMessage={setMessage}
+                  onError={setError}
+                />
+              )}
+              {data?.canPublish && !everPublished && String(selectedBatch.status || '') === 'submitted' && (
                 <button
                   type="button"
                   onClick={() => handleApproval(!selectedBatch.approvedAt)}
@@ -663,13 +675,13 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
                   {selectedBatch.approvedAt ? 'Withdraw approval' : '✓ Approve results'}
                 </button>
               )}
-              {data?.canPublish && String(selectedBatch.status || '') === 'submitted' && selectedBatch.approvedAt && (
+              {data?.canPublish && !everPublished && String(selectedBatch.status || '') === 'submitted' && selectedBatch.approvedAt && (
                 <span className={`self-center text-xs font-semibold ${RESULT_BODY}`}>Approved{selectedBatch.approvedBy ? ` by ${selectedBatch.approvedBy}` : ''} · {new Date(selectedBatch.approvedAt).toLocaleString()}</span>
               )}
-              {data?.canPublish && String(selectedBatch.status || '') === 'draft' && (
+              {data?.canPublish && !everPublished && String(selectedBatch.status || '') === 'draft' && (
                 <span className={`self-center text-xs font-semibold ${RESULT_BODY}`}>Not submitted yet: the class teacher submits before you can approve.</span>
               )}
-              {data?.canPublish && String(selectedBatch.status || '') !== 'published' && (
+              {data?.canPublish && !everPublished && (
                 <button
                   type="button"
                   onClick={handlePublish}

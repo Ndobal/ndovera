@@ -191,7 +191,7 @@ import {
   saveCustomSubjectGroup,
   deleteCustomSubjectGroup,
   subjectGroupKey as subjectGroupKeyOf,
-  subjectGroupKey, setResultBatchApproval, listApprovedResultClassIds, ResultApprovalError, listBatchPublicationsRaw, moveMisfiledResults } from './results'
+  subjectGroupKey, setResultBatchApproval, listApprovedResultClassIds, ResultApprovalError, listBatchPublicationsRaw, moveMisfiledResults, unpublishResults, logResultPublishAction, listResultPublishLog, listEverPublishedResultClassIds, ResultUnpublishError } from './results'
 import {
   AcademicError,
   FEE_ADMIN_ROLES,
@@ -32863,8 +32863,14 @@ app.post('/api/results/publish', authenticate, async (c) => {
     className: `${access.classRow.name}${access.classRow.arm ? ` ${access.classRow.arm}` : ''}`,
     actorName: access.actorName,
   }, { publisherId: String(c.var.user?.id || '') })
-  if (publications.length === 0) return c.json({ error: 'No publishable student results were generated from the CA score sheet.' }, 400)
+  // Republish chosen students only (after their results were taken down): the class's other
+  // results are left as they are.
+  const onlyStudents = Array.isArray(body.studentIds) ? new Set(body.studentIds.map((id: any) => String(id || '').trim()).filter(Boolean).slice(0, 100)) : null
+  const chosen = onlyStudents?.size ? publications.filter(item => onlyStudents.has(String(item.studentId))) : publications
+  if (chosen.length === 0) return c.json({ error: onlyStudents?.size ? 'None of the chosen students has a result on this score sheet.' : 'No publishable student results were generated from the CA score sheet.' }, 400)
 
+  // Published before: the new results replace the old ones silently (no parent message), on the record.
+  const republish = Boolean(batch.firstPublishedAt)
   const publishedBatch = await saveResultPublications(c.env.APP_DB, {
     tenantId: access.tenantId,
     classId,
@@ -32873,10 +32879,14 @@ app.post('/api/results/publish', authenticate, async (c) => {
     actorId: access.actorId,
     templateKey: settings.templateKey,
     settingsSnapshot: settings,
-    publications,
+    publications: chosen,
   })
+  const className = `${access.classRow.name}${access.classRow.arm ? ` ${access.classRow.arm}` : ''}`
+  const studentIds = onlyStudents?.size ? chosen.map(item => String(item.studentId)) : []
+  await logResultPublishAction(c.env.APP_DB, { tenantId: access.tenantId, classId, sessionName: period.sessionName, termName: period.termName, action: republish ? 'republished' : 'published', scope: studentIds.length ? 'students' : 'class', studentIds, studentCount: chosen.length, actorName: access.actorName }).catch(() => null)
+  await addAudit(c.env.APP_DB, access.tenantId, { action: republish ? 'classResultsRepublished' : 'classResultsPublished', data: { classId, className, by: access.actorName, students: chosen.length, session: period.sessionName, term: period.termName } }).catch(() => null)
 
-  return c.json({ success: true, batch: publishedBatch, publishedCount: publications.length })
+  return c.json({ success: true, batch: publishedBatch, publishedCount: chosen.length, republished: republish })
 })
 
 // ─── Background bulk results distribution (cron chunk processor) ──────────────
@@ -32916,9 +32926,12 @@ async function publishClassResultsBackground(env: Bindings, tenantId: string, cl
     className: `${classRow.name}${classRow.arm ? ` ${classRow.arm}` : ''}`, actorName,
   })
   if (!publications.length) throw new Error('No publishable results generated')
+  const republish = Boolean(batch.firstPublishedAt)
   await saveResultPublications(env.APP_DB, { tenantId, classId, sessionName: period.sessionName, termName: period.termName, actorId: '', templateKey: settings.templateKey, settingsSnapshot: settings, publications })
-  // Parents hear once the results are actually visible (once per class and term).
-  await notifyParents(env, { tenantId, type: 'results', scope: { kind: 'class', classIds: [classId] }, facts: { term: period.termName }, dedupeKey: `results:${classId}:${period.sessionName}:${period.termName}` })
+  await logResultPublishAction(env.APP_DB, { tenantId, classId, sessionName: period.sessionName, termName: period.termName, action: republish ? 'republished' : 'published', scope: 'class', studentCount: publications.length, actorName }).catch(() => null)
+  // Parents hear once the results are first visible (once per class and term); a republish
+  // replaces them silently.
+  if (!republish) await notifyParents(env, { tenantId, type: 'results', scope: { kind: 'class', classIds: [classId] }, facts: { term: period.termName }, dedupeKey: `results:${classId}:${period.sessionName}:${period.termName}` })
   return publications.length
 }
 
@@ -32973,6 +32986,22 @@ app.post('/api/results/bulk-publish', authenticate, async (c) => {
   // reach parents), or the classes the head chose.
   // Chosen classes: the head publishing them is their approval (as with one class's Publish);
   // a scheduled publish still sends only classes approved when the time comes.
+  // Republish the whole school: every class published before this term (taken down or not)
+  // goes out again from its current score sheet, replacing what was there, without a message.
+  const republishSchool = body?.republish === true
+  if (republishSchool) {
+    classIds = []
+    body.publishAt = null
+  }
+  if (!classIds.length) {
+    const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''))
+    if (republishSchool) {
+      classIds = await listEverPublishedResultClassIds(c.env.APP_DB, tenantId, period.sessionName, period.termName)
+      if (!classIds.length) return c.json({ error: `No class has been published for ${period.termName}, ${period.sessionName} yet.` }, 400)
+      body.session = period.sessionName
+      body.term = period.termName
+    }
+  }
   if (!classIds.length) {
     const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''))
     classIds = await listApprovedResultClassIds(c.env.APP_DB, tenantId, period.sessionName, period.termName)
@@ -33000,7 +33029,7 @@ app.post('/api/results/bulk-publish', authenticate, async (c) => {
   const scheduledWords = publishAt ? `Scheduled: publishes ${publishAt.slice(0, 16).replace('T', ' ')} UTC.` : 'Queued — distributing results in the background.'
   await c.env.APP_DB.prepare(`INSERT INTO bulk_results_jobs (id, tenant_id, session_name, term_name, class_ids_json, status, total, cursor, published_count, failed_count, errors_json, message, actor_name, created_by, created_at, updated_at, publish_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '[]', ?, ?, ?, ?, ?, ?)`)
     .bind(jobId, tenantId, String(body?.session || body?.sessionName || ''), String(body?.term || body?.termName || ''), JSON.stringify(classIds), publishAt ? 'scheduled' : 'pending', classIds.length, scheduledWords, String(c.var.user?.name || ''), String(c.var.user?.name || ''), now, now, publishAt).run()
-  await addAudit(c.env.APP_DB, tenantId, { action: publishAt ? 'resultsPublishScheduled' : 'resultsPublishStarted', data: { by: c.var.user?.name || '', classes: classIds.length, publishAt, session: body.session, term: body.term } }).catch(() => null)
+  await addAudit(c.env.APP_DB, tenantId, { action: republishSchool ? 'resultsRepublishStarted' : publishAt ? 'resultsPublishScheduled' : 'resultsPublishStarted', data: { by: c.var.user?.name || '', classes: classIds.length, publishAt, session: body.session, term: body.term } }).catch(() => null)
   if (!publishAt) c.executionCtx?.waitUntil?.(runDueBulkResultsJobs(c.env).catch(() => {}))
   return c.json({ success: true, jobId, total: classIds.length, publishAt, message: publishAt ? `${classIds.length} class${classIds.length === 1 ? '' : 'es'} will be published at the time you chose.` : 'Results are being distributed to students in the background — you can leave this page.' }, 201)
 })
@@ -33025,6 +33054,55 @@ app.post('/api/results/approve', authenticate, async (c) => {
     if (error instanceof ResultApprovalError) return c.json({ error: error.message }, error.status as any)
     throw error
   }
+})
+
+/**
+ * The HoS or Owner takes published results down: one class, chosen students of a class, or the
+ * whole school, for the term. Students and parents stop seeing them at once; the class's score
+ * sheet reopens for corrections. Nobody is messaged; result_publish_log and the school audit
+ * keep the record. At most 5 queries for any scope.
+ */
+app.post('/api/results/unpublish', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, RESULT_APPROVER_ROLES)) return c.json({ error: 'Only the Head of School or the Owner unpublishes results.' }, 403)
+  const tenantId = String(c.var.user?.tenantId || '')
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const scope = String(body.scope || '').trim().toLowerCase()
+  if (!['class', 'students', 'school'].includes(scope)) return c.json({ error: 'Choose what to unpublish: the class, chosen students or the whole school.' }, 400)
+  let period
+  try {
+    period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, String(body.sessionName || body.session || ''), String(body.termName || body.term || ''))
+  } catch (error) {
+    if (error instanceof ResultPeriodError) return c.json({ error: error.message }, 400)
+    throw error
+  }
+  const classId = String(body.classId || '').trim()
+  const classRow = classId ? await c.env.APP_DB.prepare(`SELECT id, name, arm FROM classes WHERE id = ? AND tenantId = ?`).bind(classId, tenantId).first() as Record<string, any> | null : null
+  if (scope !== 'school' && !classRow) return c.json({ error: 'Class not found.' }, 404)
+  const actorName = String(c.var.user?.name || c.var.user?.email || c.var.user?.id || '')
+  try {
+    const result = await unpublishResults(c.env.APP_DB, {
+      tenantId, sessionName: period.sessionName, termName: period.termName, scope: scope as 'class' | 'students' | 'school',
+      classId, studentIds: Array.isArray(body.studentIds) ? body.studentIds : [], actorName, reason: String(body.reason || ''),
+    })
+    if (scope === 'school' && !result.removed && !result.classes) return c.json({ error: `No results are published for ${period.termName}, ${period.sessionName}.` }, 409)
+    await addAudit(c.env.APP_DB, tenantId, { action: 'resultsUnpublished', data: { scope, classId: classId || null, className: classRow ? `${classRow.name}${classRow.arm ? ` ${classRow.arm}` : ''}` : null, students: result.removed, classes: result.classes, reason: String(body.reason || '').slice(0, 500), by: actorName, session: period.sessionName, term: period.termName } }).catch(() => null)
+    return c.json({ success: true, ...result, sessionName: period.sessionName, termName: period.termName })
+  } catch (error) {
+    if (error instanceof ResultUnpublishError) return c.json({ error: error.message }, error.status as any)
+    throw error
+  }
+})
+
+/** HoS/Owner: who published, republished or unpublished a class's results for the term, newest first. */
+app.get('/api/results/publish-log', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, RESULT_APPROVER_ROLES)) return c.json({ error: 'forbidden' }, 403)
+  const tenantId = String(c.var.user?.tenantId || '')
+  if (!tenantId) return c.json({ error: 'No tenant.' }, 400)
+  const classId = String(c.req.query('classId') || '').trim()
+  if (!classId) return c.json({ error: 'Choose a class.' }, 400)
+  const period = await resolveCurrentResultPeriod(c.env.APP_DB, tenantId, c.req.query('sessionName') || '', c.req.query('termName') || '')
+  return c.json({ success: true, log: await listResultPublishLog(c.env.APP_DB, tenantId, classId, period.sessionName, period.termName) })
 })
 
 /**

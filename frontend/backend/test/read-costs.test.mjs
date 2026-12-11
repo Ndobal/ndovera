@@ -154,6 +154,24 @@ test('a class\'s published results and the term\'s approved classes are read by 
   assert.match(plan(db, `SELECT class_id FROM result_batches WHERE tenant_id = 't' AND session_name = 's' AND term_name = 'x' AND status = 'submitted' AND approved_at IS NOT NULL`), /idx_result_batches_tenant_term/)
 })
 
+test('unpublishing and the publish history are read and written by index, whatever the scope', () => {
+  const db = new D1Shim()
+  db.db.exec(`CREATE TABLE result_publications (id TEXT PRIMARY KEY, batch_id TEXT, tenant_id TEXT, student_id TEXT, session_name TEXT, term_name TEXT, payload_json TEXT, published_at TEXT);
+    CREATE TABLE result_batches (id TEXT PRIMARY KEY, tenant_id TEXT, class_id TEXT, session_name TEXT, term_name TEXT, status TEXT, approved_at TEXT, publication_count INTEGER, first_published_at TEXT);
+    CREATE TABLE result_publish_log (id TEXT PRIMARY KEY, tenant_id TEXT, class_id TEXT, session_name TEXT, term_name TEXT, action TEXT, scope TEXT, student_count INTEGER, student_ids_json TEXT, reason TEXT, actor_name TEXT, created_at TEXT)`)
+  db.db.exec(indexed('idx_result_publications_batch'))
+  db.db.exec(indexed('idx_result_batches_tenant_term'))
+  const results = readFileSync(new URL('../src/results.ts', import.meta.url), 'utf8')
+  db.db.exec(/'(CREATE INDEX IF NOT EXISTS idx_result_publish_log_class [^']+)'/.exec(results)[1])
+  const school = plan(db, `DELETE FROM result_publications WHERE batch_id IN (SELECT id FROM result_batches WHERE tenant_id = 't' AND session_name = 's' AND term_name = 'x')`)
+  assert.match(school, /SEARCH result_publications USING (COVERING )?INDEX idx_result_publications_batch/)
+  assert.match(school, /SEARCH result_batches USING (COVERING )?INDEX idx_result_batches_tenant_term/)
+  assert.match(plan(db, `DELETE FROM result_publications WHERE batch_id = 'b' AND student_id IN ('a', 'b')`), /SEARCH result_publications USING (COVERING )?INDEX idx_result_publications_batch/)
+  const history = plan(db, `SELECT action FROM result_publish_log WHERE tenant_id = 't' AND class_id = 'c' AND session_name = 's' AND term_name = 'x' ORDER BY created_at DESC LIMIT 30`)
+  assert.match(history, /idx_result_publish_log_class/)
+  assert.doesNotMatch(history, /TEMP B-TREE|SCAN/)
+})
+
 test('a school’s events (its website, its events list) are read by the school, not by walking every school’s events', () => {
   const db = new D1Shim()
   db.db.exec(`CREATE TABLE school_events (id TEXT PRIMARY KEY, tenant_id TEXT, title TEXT, description TEXT, event_date TEXT, media_urls TEXT, created_at TEXT, updated_at TEXT)`)

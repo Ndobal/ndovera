@@ -14,6 +14,7 @@ import { AutoInvoiceCard, BankAccountCard, BillPayments, PaymentClaims } from '.
 import AdminLibrary from '../../features/library/AdminLibrary';
 import SignatureCard from '../../features/school/components/SignatureCard';
 import SignatureLine from '../../features/results-engine/components/SignatureLine';
+import PublishedResultControls from '../../features/results-engine/components/PublishedResultControls';
 import StudentLibrary from '../../features/library/StudentLibrary';
 import * as libraryMock from '../../features/library/libraryService';
 import * as tenantApiMock from '../../features/tenants/services/tenantApi';
@@ -24,7 +25,7 @@ import { loadStudentAssignments } from '../../features/classroom/studentTasks';
 import { getPlatformFinance, getProfitAndLoss, getPlatformShares, listShareholders, getAmiTenants, getPlatformAnalytics, getSchoolAccessGrants, getAmiAuditLogs, getAmiReportSummary, getAmiTermBills } from '../../features/tenants/services/tenantApi';
 import { FinanceReport, IncomeExpenditure, TermFeeTemplate } from '../../features/finance/TermFinance';
 import { NextTermCard } from '../../features/finance/simple/SimpleFees';
-import { getClasses, getFamilies, getLinkOverview, getPeople, getTermFinanceReport, runFinanceAI } from '../../features/school/services/schoolApi';
+import { getClasses, getFamilies, getLinkOverview, getPeople, getResultPublishLog, getTermFinanceReport, runFinanceAI } from '../../features/school/services/schoolApi';
 import FamilyTablePanel from '../../features/school/components/FamilyTablePanel';
 import LinkStudentsPanel from '../../features/school/components/LinkStudentsPanel';
 import { ClassesTab } from '../../app/roles/owner/OwnerSettings';
@@ -152,7 +153,7 @@ jest.mock('../../features/submissions/StaffSubmissionPanel', () => () => null);
 jest.mock('../../features/tenants/components/SchoolAccessPanel', () => () => <div>School access</div>);
 jest.mock('../components/AppDialog', () => ({ askConfirm: jest.fn(() => Promise.resolve(true)), askText: jest.fn(() => Promise.resolve('')) }));
 jest.mock('../../features/tenants/services/tenantApi', () => new Proxy({}, { get: (target, key) => { if (!target[key]) target[key] = jest.fn(() => Promise.resolve({})); return target[key]; } }));
-jest.mock('../../features/school/services/schoolApi', () => ({ ...jest.requireActual('../../features/school/services/schoolApi'), getChildNameChange: jest.fn(), changeChildName: jest.fn(), getParentInvite: jest.fn(), getStudentEmailDomain: jest.fn(), getTermFinanceReport: jest.fn(), runFinanceAI: jest.fn(), getClasses: jest.fn(), getPeople: jest.fn(), getLinkOverview: jest.fn(), getFamilies: jest.fn(), getPayroll: jest.fn(), getPayrollHistory: jest.fn(), getPayrollSettings: jest.fn(), getBranding: jest.fn(), getWebsiteSections: jest.fn(), getPayrollNote: jest.fn(), getMyPayslip: jest.fn(), getMyBankDetails: jest.fn(), listLinkCompetitions: jest.fn(), getLinkCompetitionEntries: jest.fn(), getSchoolSetup: jest.fn(), getTermsCalendar: jest.fn(), getGrowthCentre: jest.fn(), getGrowthConversation: jest.fn(), getResultOverview: jest.fn() }));
+jest.mock('../../features/school/services/schoolApi', () => ({ ...jest.requireActual('../../features/school/services/schoolApi'), getChildNameChange: jest.fn(), changeChildName: jest.fn(), getParentInvite: jest.fn(), getStudentEmailDomain: jest.fn(), getTermFinanceReport: jest.fn(), runFinanceAI: jest.fn(), getClasses: jest.fn(), getPeople: jest.fn(), getLinkOverview: jest.fn(), getFamilies: jest.fn(), getPayroll: jest.fn(), getPayrollHistory: jest.fn(), getPayrollSettings: jest.fn(), getBranding: jest.fn(), getWebsiteSections: jest.fn(), getPayrollNote: jest.fn(), getMyPayslip: jest.fn(), getMyBankDetails: jest.fn(), listLinkCompetitions: jest.fn(), getLinkCompetitionEntries: jest.fn(), getSchoolSetup: jest.fn(), getTermsCalendar: jest.fn(), getGrowthCentre: jest.fn(), getGrowthConversation: jest.fn(), getResultOverview: jest.fn(), getResultPublishLog: jest.fn() }));
 jest.mock('../../features/schoolpay/schoolPayApi', () => ({ __esModule: true, ...jest.requireActual('../../features/schoolpay/schoolPayApi'), getPayOptions: jest.fn(), getPayAdmin: jest.fn(), getMyWallets: jest.fn(), getSchoolWallets: jest.fn(), getAdmissionDesk: jest.fn(), getAdmissionForm: jest.fn(), getMyApplication: jest.fn(), getAmiSchoolPay: jest.fn(), openEntranceExam: jest.fn(), getOfferQuote: jest.fn() }));
 jest.mock('../../features/finance/simple/simpleFeesApi', () => ({ ...jest.requireActual('../../features/finance/simple/simpleFeesApi'), getFeesOverview: jest.fn(), getFeeReports: jest.fn(), getNewStudentFees: jest.fn(), getExcursions: jest.fn(), getFeeGroups: jest.fn(), listFeeRedos: jest.fn() }));
 
@@ -358,6 +359,22 @@ test('signatures are readable: the upload card and the signature lines on a resu
     await waitFor(() => expect(screen.getByAltText('Signature on file')).toBeInTheDocument());
     expectReadable(container, 'Signatures');
   } finally { global.fetch = realFetch; }
+});
+
+test.each([
+  ['published', { status: 'published', publicationCount: 2, publishedAt: '2026-12-10T10:00:00Z', firstPublishedAt: '2026-12-01T10:00:00Z' }],
+  ['unpublished', { status: 'draft', publicationCount: 0, firstPublishedAt: '2026-12-01T10:00:00Z', unpublishedAt: '2026-12-10T11:00:00Z', unpublishedBy: 'Head of School' }],
+])('the unpublish and republish controls are readable on a %s class, with students chosen and the history', async (label, state) => {
+  getResultPublishLog.mockResolvedValue({ success: true, log: [
+    { action: 'unpublished', scope: 'students', studentCount: 1, reason: 'Wrong maths exam', actorName: 'Head of School', at: '2026-12-10T11:00:00Z' },
+    { action: 'published', scope: 'class', studentCount: 2, actorName: 'Head of School', at: '2026-12-01T10:00:00Z' },
+  ] });
+  const batch = { classId: 'jss1', className: 'JSS 1', sessionName: '2026/2027', termName: 'First Term', ...state };
+  const { container } = render(<div className="bg-[#b5e3f4] p-4 dark:bg-slate-900"><PublishedResultControls batch={batch} students={[{ id: 's-1', name: 'Ada' }, { id: 's-2', name: 'Bola' }]} onChanged={() => {}} onMessage={() => {}} onError={() => {}} /></div>);
+  await waitFor(() => expect(screen.getByText('Publish history')).toBeInTheDocument());
+  fireEvent.click(screen.getByText('Choose students…'));
+  expect(screen.getByText('Ada')).toBeInTheDocument();
+  expectReadable(container, `Published results (${label})`);
 });
 
 test.each([

@@ -553,6 +553,10 @@ export const approveClassResults = (data = {}) => req('/api/results/approve', { 
 /** HoS/Owner: a class's published results for the term, 15 at a time ({ nextOffset } is null at the end). */
 export const getClassResultRecords = ({ classId, sessionName = '', termName = '', offset = 0 } = {}) => req(`/api/results/class-records?${new URLSearchParams({ classId, sessionName, termName, offset: String(offset) })}`);
 export const getResultsBulkJobs = () => req('/api/results/bulk-jobs');
+/** HoS/Owner: take published results down ({ scope: 'class' | 'students' | 'school', classId, studentIds, sessionName, termName, reason }). Nobody is notified; it is logged. */
+export const unpublishResults = (data = {}) => req('/api/results/unpublish', { method: 'POST', body: data });
+/** HoS/Owner: who published, republished or unpublished a class's results for the term, newest first. */
+export const getResultPublishLog = ({ classId, sessionName = '', termName = '' } = {}) => req(`/api/results/publish-log?${new URLSearchParams({ classId, sessionName, termName })}`, { skipOfflineCache: true });
 export const retryResultsBulkJob = (id) => req(`/api/results/bulk-jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
 export const getResultOverview = () => req('/api/results/overview');
 export const getResultRecords = (studentId = '') => req(`/api/results/records${buildQuery(studentId ? { studentId } : {})}`);
