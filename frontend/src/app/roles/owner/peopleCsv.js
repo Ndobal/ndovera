@@ -9,6 +9,10 @@ const HEADER_ALIASES = {
   // Students: this term's fee and what was already paid (the balance is the difference).
   fee: 'fee', fees: 'fee', schoolfee: 'fee', schoolfees: 'fee', termfee: 'fee', termfees: 'fee',
   amountpaid: 'amountPaid', paid: 'amountPaid', alreadypaid: 'amountPaid', amountalreadypaid: 'amountPaid',
+  // A discount off this term's fee, and what is still owed from last term.
+  discount: 'discount', discountamount: 'discount', amountdiscount: 'discount', feediscount: 'discount', scholarship: 'discount',
+  previousbalance: 'previousBalance', balancefrompreviousterm: 'previousBalance', previoustermbalance: 'previousBalance', lasttermbalance: 'previousBalance',
+  balancebroughtforward: 'previousBalance', broughtforward: 'previousBalance', arrears: 'previousBalance', outstanding: 'previousBalance', previousdebt: 'previousBalance', owing: 'previousBalance',
   // Staff: subjects and the classes they teach them in, and the class they are class teacher of.
   subjects: 'subjects', subject: 'subjects', subjectsandclasses: 'subjects', subjectstaught: 'subjects',
   classteacher: 'classTeacherOf', classteacherof: 'classTeacherOf',

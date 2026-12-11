@@ -654,7 +654,7 @@ function AddPersonModal({ onClose, onAdd }) {
 const DEFAULT_PASSWORD = 'abcABC@123';
 
 // ─── Import templates: one for students, one for staff ──────────────────────
-const STUDENT_HEADERS = ['name', 'email', 'className', 'parentName', 'parentPhone', 'parentEmail', 'fee', 'amountPaid', 'password'];
+const STUDENT_HEADERS = ['name', 'email', 'className', 'parentName', 'parentPhone', 'parentEmail', 'fee', 'discount', 'previousBalance', 'amountPaid', 'password'];
 const STAFF_HEADERS = ['name', 'email', 'roles', 'subjects', 'classTeacherOf', 'password'];
 // Every role but student (and owner, which is never imported), so a school only deletes what a person is not.
 const STAFF_ROLES = ROLES.filter(role => role !== 'student');
@@ -663,8 +663,8 @@ const TEMPLATES = {
     file: 'ndovera_students_template.csv',
     headers: STUDENT_HEADERS,
     rows: [
-      ['Jane Smith', '', 'JSS 1A', 'Mary Smith', '08012345678', 'mary.smith@mail.com', '150000', '50000', ''],
-      ['Tunde Bello', 'tunde.bello@school.com', 'Primary 3', 'Kunle Bello', '08098765432', '', '95000', '', ''],
+      ['Jane Smith', '', 'JSS 1A', 'Mary Smith', '08012345678', 'mary.smith@mail.com', '150000', '10000', '25000', '50000', ''],
+      ['Tunde Bello', 'tunde.bello@school.com', 'Primary 3', 'Kunle Bello', '08098765432', '', '95000', '', '', '', ''],
     ],
   },
   staff: {
@@ -788,7 +788,7 @@ export function BulkImportModal({ onClose, onDone }) {
           <div className="rounded-2xl bg-[#ade1f4] dark:bg-slate-800 p-4 space-y-3">
             <p className="text-xs font-bold text-[#800000] dark:text-slate-100 uppercase">Step 1: Download a template</p>
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <p className="min-w-0 flex-1 text-xs text-[#191970] dark:text-slate-300"><strong>Students:</strong> name, email (optional — a school email is made), class, the parent's name, phone and email, this term's <strong>fee</strong> and the <strong>amount already paid</strong> (the balance is worked out). Classes the school does not have are created; students are put in them and their parents linked.</p>
+              <p className="min-w-0 flex-1 text-xs text-[#191970] dark:text-slate-300"><strong>Students:</strong> name, email (optional — a school email is made), class, the parent's name, phone and email, this term's <strong>fee</strong>, any <strong>discount</strong> off it, the <strong>previous balance</strong> still owed from last term and the <strong>amount already paid</strong> (the balance is worked out: fee − discount + previous balance − paid). Classes the school does not have are created; students are put in them and their parents linked.</p>
               <button type="button" onClick={() => downloadTemplate('students')} className="shrink-0 bg-[#191970] hover:bg-[#111450] text-[#b5e3f4] font-bold text-xs px-4 py-2 rounded-xl transition-colors">📥 Students template</button>
             </div>
             <div className="flex flex-wrap items-start justify-between gap-3">

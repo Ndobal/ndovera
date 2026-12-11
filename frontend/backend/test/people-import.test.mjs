@@ -193,7 +193,7 @@ test('new classes from the sheet, students with their fee and what they paid, st
   assert.deepEqual(check.body.found.sort((a, b) => a.email.localeCompare(b.email)), [{ email: 'own@a.test', here: true }, { email: 'taken@b.test', here: false }])
 
   const rows = [
-    { ...ROW('Ada Obi', 'ada.obi@a.test', 'JSS 1A', { name: 'Ngozi Obi', phone: '08031234567', email: 'ngozi@p.test' }), fee: '₦150,000', amountPaid: '50000' },
+    { ...ROW('Ada Obi', 'ada.obi@a.test', 'JSS 1A', { name: 'Ngozi Obi', phone: '08031234567', email: 'ngozi@p.test' }), fee: '₦150,000', amountPaid: '50000', discount: '10,000', previousBalance: '30000' },
     { ...ROW('Bola Ade', '', 'jss 1a', { name: 'Kemi Ade', phone: '08039876543' }), fee: '120000', amountPaid: '20000' },
     { name: 'Mr Musa', email: 'musa@a.test', roles: ['teacher', 'hod'], subjects: 'Mathematics: JSS 1A, Grade 2; English: JSS 1A', classTeacherOf: 'JSS 1A' },
     { name: 'Owner', email: 'own@a.test', roles: ['teacher'] },
@@ -212,14 +212,16 @@ test('new classes from the sheet, students with their fee and what they paid, st
   assert.ok(job.errors.some(entry => entry.email === 'own@a.test' && /user already exists/.test(entry.error)), JSON.stringify(job.errors))
   assert.ok(job.errors.some(entry => entry.email === 'taken@b.test' && /email already in use/.test(entry.error)), JSON.stringify(job.errors))
 
-  // Fee accounts: the sheet's fee, less what was already paid.
+  // Fee accounts: the sheet's fee less its discount, plus last term's balance, less what was already paid.
   const idOf = email => db.db.prepare('SELECT id FROM users WHERE email = ?').get(email).id
-  const owed = studentId => db.db.prepare(`SELECT SUM(amount) AS fee, SUM(balance) AS balance FROM fee_obligations WHERE student_id = ? AND status != 'cancelled'`).get(studentId)
-  assert.deepEqual({ ...owed(idOf('ada.obi@a.test')) }, { fee: 150000, balance: 100000 })
+  const owed = studentId => db.db.prepare(`SELECT SUM(amount) AS fee, SUM(balance) AS balance, SUM(adjustments_total) AS adjusted FROM fee_obligations WHERE student_id = ? AND status != 'cancelled'`).get(studentId)
+  assert.deepEqual({ ...owed(idOf('ada.obi@a.test')) }, { fee: 180000, balance: 120000, adjusted: -10000 })
   // No email on the sheet: a school email is made once, even though the row ran several times.
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM fee_adjustments WHERE student_id = ? AND kind = 'discount'`).get(idOf('ada.obi@a.test')).n, 1)
+  assert.equal(db.db.prepare(`SELECT amount FROM fee_obligations WHERE student_id = ? AND fee_item = 'Balance from previous term'`).get(idOf('ada.obi@a.test')).amount, 30000)
   const bola = db.db.prepare(`SELECT id, email FROM users WHERE name = 'Bola Ade'`).all()
   assert.equal(bola.length, 1)
-  assert.deepEqual({ ...owed(bola[0].id) }, { fee: 120000, balance: 100000 })
+  assert.deepEqual({ ...owed(bola[0].id) }, { fee: 120000, balance: 100000, adjusted: 0 })
   const parent = db.db.prepare(`SELECT id FROM users WHERE email = 'ngozi@p.test'`).get()
   assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM parent_student_links WHERE parent_id = ? AND student_id = ?').get(parent.id, idOf('ada.obi@a.test')).n, 1)
 
@@ -234,5 +236,5 @@ test('new classes from the sheet, students with their fee and what they paid, st
   // Uploading the same sheet again adds nothing twice.
   const again = await call('POST', '/api/people/bulk-upload', { rows: rows.slice(0, 1) })
   for (let step = 0; step < 10; step += 1) { if ((await call('POST', `/api/people/bulk-jobs/${again.body.jobId}/step`)).body.job.status === 'done') break }
-  assert.deepEqual({ ...owed(idOf('ada.obi@a.test')) }, { fee: 150000, balance: 100000 })
+  assert.deepEqual({ ...owed(idOf('ada.obi@a.test')) }, { fee: 180000, balance: 120000, adjusted: -10000 })
 })

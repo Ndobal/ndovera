@@ -25181,7 +25181,9 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
   // Fees (students) and subjects/class-teacher duties (staff) follow in the next request.
   const fee = importMoney(row?.fee)
   const paid = importMoney(row?.amountPaid)
-  const hasFee = normalizedRole === 'student' && (fee > 0 || paid > 0)
+  const discount = importMoney(row?.discount)
+  const arrears = importMoney(row?.previousBalance)
+  const hasFee = normalizedRole === 'student' && (fee > 0 || paid > 0 || arrears > 0 || discount > 0)
   const hasDuties = normalizedRole !== 'student' && Boolean(String(row?.subjects || '').trim() || String(row?.classTeacherOf || '').trim())
   let actualUserId = ''
   // The sheet's class, however it is written. Unmatched classes are reported, never dropped in silence.
@@ -25242,7 +25244,7 @@ async function processBulkPeopleRow(env: Bindings, tenantId: string, row: any, s
     if (!actualUserId || (!hasFee && !hasDuties)) return finish()
     if (parentAddedNow) return { ...finish(), parentNext: true }
     if (hasFee) {
-      const result = await importStudentFee(env.APP_DB, tenantId, { studentId: actualUserId, studentName: name, classId: String(selectedClass?.id || existingSettings?.classId || ''), className: String(selectedClass ? [selectedClass.name, selectedClass.arm].filter(Boolean).join(' ') : existingSettings?.className || '') }, fee, paid)
+      const result = await importStudentFee(env.APP_DB, tenantId, { studentId: actualUserId, studentName: name, classId: String(selectedClass?.id || existingSettings?.classId || ''), className: String(selectedClass ? [selectedClass.name, selectedClass.arm].filter(Boolean).join(' ') : existingSettings?.className || '') }, { fee, paid, discount, arrears })
       notes.push(...result.notes)
       if (result.more) return { ...finish(), parentNext: true }
     }
@@ -25324,37 +25326,64 @@ function importMoney(value: unknown) {
 
 /**
  * An imported student's fee account for the running term: the sheet's fee becomes their term
- * fee (a charge marked as billed, so the class's standard fee is not billed on top of it), and
- * what they paid before Ndovera is recorded as a payment, so the balance is the difference.
- * Two light steps, one a request (a fresh Worker copy spends most of its 50 queries creating
- * tables): the charge, then the payment. Each happens once per student and term, so a row run
- * again or a sheet uploaded again adds nothing. `more` asks for the next request.
+ * fee (a charge marked as billed, so the class's standard fee is not billed on top of it), less
+ * the sheet's discount (recorded as a discount adjustment, as one made on Fees is); the balance
+ * from the previous term is a charge of its own, "Balance from previous term" (no structure, so
+ * a fee redo keeps it); and what they paid before Ndovera is recorded as a payment, so the
+ * balance is the difference. Two light steps, one a request (a fresh Worker copy spends most of
+ * its 50 queries creating tables): the charges, then the payment. Each happens once per student
+ * and term, so a row run again or a sheet uploaded again adds nothing. `more` asks for the next request.
  */
-async function importStudentFee(db: D1Database, tenantId: string, student: Enrollment, fee: number, paid: number): Promise<{ notes: string[], more: boolean }> {
+async function importStudentFee(db: D1Database, tenantId: string, student: Enrollment, amounts: { fee: number, paid: number, discount: number, arrears: number }): Promise<{ notes: string[], more: boolean }> {
+  const { fee, paid, arrears } = amounts
+  const notes: string[] = []
+  // A discount larger than the fee would leave a credit nobody paid for: it is capped at the fee.
+  const discount = Math.min(amounts.discount, fee)
   try {
     const row = await db.prepare(`SELECT t.id, t.name, t.start_date, t.end_date, s.id AS session_id, s.name AS session_name FROM academic_terms t JOIN academic_sessions s ON s.id = t.session_id
       WHERE t.tenant_id = ? AND t.status = 'active' LIMIT 1`).bind(tenantId).first().catch(() => null) as Record<string, any> | null
     if (!row) return { notes: [`${student.studentName}: added; fee not set — open a term in Academic Sessions first, then add the fee on Fees.`], more: false }
     const term: TermRef = { id: String(row.id), name: String(row.name || ''), sessionId: String(row.session_id), sessionName: String(row.session_name || ''), startDate: String(row.start_date || ''), endDate: String(row.end_date || '') }
     const actor = { id: 'people-import', name: 'People import' }
-    if (fee > 0) {
-      const billed = await db.prepare(`SELECT id FROM fee_obligations WHERE tenant_id = ? AND student_id = ? AND term_id = ? AND status != 'cancelled' LIMIT 1`).bind(tenantId, student.studentId, term.id).first().catch(() => null)
-      if (!billed) {
-        // The row addStudentCharge writes, written here without its table set-up (a cold Worker
-        // copy would spend ~55 queries on CREATE TABLE IF NOT EXISTS): the tables exist once a
-        // school has a term. structure_id 'people-import' marks it billed for the term.
-        const id = `feeob-${crypto.randomUUID()}`
-        const derived = deriveObligation(fee, 0, false, 0, false)
-        const now = new Date().toISOString()
-        await db.batch([
-          db.prepare(`INSERT INTO fee_obligations (id, tenant_id, student_id, student_name, class_id, class_name, session_id, session_name, term_id, term_name, structure_id, item_id, fee_item, frequency, bill_key, amount, adjustments_total, waived, net_amount, amount_paid, balance, status, created_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'people-import', NULL, 'School fees', 'once', ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?)`).bind(
-            id, tenantId, student.studentId, student.studentName || null, student.classId || null, student.className || null,
-            term.sessionId, term.sessionName, term.id, term.name, `${student.studentId}|import|${term.id}`, fee, derived.net, derived.balance, derived.status, actor.name, now, now),
-          financeAuditStatement(db, tenantId, { actor, action: 'charge_added', studentId: student.studentId, sessionId: term.sessionId, termId: term.id, obligationId: id, newValue: { description: 'School fees', amount: fee }, reason: 'Fee from the people import' }),
-        ])
-        return { notes: [], more: paid > 0 }
+    const arrearsKey = `${student.studentId}|import-arrears|${term.id}`
+    // One read for both: is the term fee billed already (any structured charge), is the previous balance in.
+    const existing = (fee > 0 || arrears > 0) ? ((await db.prepare(`SELECT bill_key, structure_id FROM fee_obligations WHERE tenant_id = ? AND student_id = ? AND term_id = ? AND status != 'cancelled' LIMIT 20`).bind(tenantId, student.studentId, term.id).all()).results || []) as Record<string, any>[] : []
+    const feeKey = `${student.studentId}|import|${term.id}`
+    const feeBilled = existing.some(row => row.structure_id)
+    const importedFee = existing.some(row => String(row.bill_key) === feeKey)
+    const arrearsIn = existing.some(row => String(row.bill_key) === arrearsKey)
+    // The rows addStudentCharge writes, written here without its table set-up (a cold Worker
+    // copy would spend ~55 queries on CREATE TABLE IF NOT EXISTS): the tables exist once a
+    // school has a term. structure_id 'people-import' marks the fee billed for the term.
+    const now = new Date().toISOString()
+    const writes: D1PreparedStatement[] = []
+    const charge = (id: string, structureId: string | null, item: string, billKey: string, amount: number, adjustments: number) => {
+      const derived = deriveObligation(amount, adjustments, false, 0, false)
+      return db.prepare(`INSERT OR IGNORE INTO fee_obligations (id, tenant_id, student_id, student_name, class_id, class_name, session_id, session_name, term_id, term_name, structure_id, item_id, fee_item, frequency, bill_key, amount, adjustments_total, waived, net_amount, amount_paid, balance, status, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'once', ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?)`).bind(
+        id, tenantId, student.studentId, student.studentName || null, student.classId || null, student.className || null,
+        term.sessionId, term.sessionName, term.id, term.name, structureId, item, billKey, amount, adjustments, derived.net, derived.balance, derived.status, actor.name, now, now)
+    }
+    if (arrears > 0 && !arrearsIn) {
+      const id = `feeob-${crypto.randomUUID()}`
+      writes.push(charge(id, null, 'Balance from previous term', arrearsKey, arrears, 0),
+        financeAuditStatement(db, tenantId, { actor, action: 'charge_added', studentId: student.studentId, sessionId: term.sessionId, termId: term.id, obligationId: id, newValue: { description: 'Balance from previous term', amount: arrears }, reason: 'Balance from the previous term, from the people import' }))
+    }
+    if (fee > 0 && !feeBilled) {
+      const id = `feeob-${crypto.randomUUID()}`
+      if (amounts.discount > fee) notes.push(`${student.studentName}: the discount was more than the fee, so the whole fee was taken off.`)
+      writes.push(charge(id, 'people-import', 'School fees', feeKey, fee, discount > 0 ? -discount : 0),
+        financeAuditStatement(db, tenantId, { actor, action: 'charge_added', studentId: student.studentId, sessionId: term.sessionId, termId: term.id, obligationId: id, newValue: { description: 'School fees', amount: fee }, reason: 'Fee from the people import' }))
+      if (discount > 0) {
+        writes.push(db.prepare(`INSERT INTO fee_adjustments (id, tenant_id, obligation_id, student_id, kind, amount, reason, authorized_by, authorized_by_name, created_at) VALUES (?, ?, ?, ?, 'discount', ?, ?, ?, ?, ?)`)
+          .bind(`feeadj-${crypto.randomUUID()}`, tenantId, id, student.studentId, discount, 'Discount from the people import', actor.id, actor.name, now),
+          financeAuditStatement(db, tenantId, { actor, action: 'adjustment_discount', studentId: student.studentId, sessionId: term.sessionId, termId: term.id, obligationId: id, newValue: { amount: discount, netAmount: Math.round((fee - discount) * 100) / 100 }, reason: 'Discount from the people import' }))
       }
+    } else if (fee > 0 && discount > 0 && !importedFee) notes.push(`${student.studentName}: already billed for ${term.name}, so the sheet's discount was not added — add it on Fees.`)
+    if (amounts.discount > 0 && fee <= 0 && !writes.length) notes.push(`${student.studentName}: discount not applied — the sheet gives no fee to take it off. Add the discount on Fees.`)
+    if (writes.length) {
+      await db.batch(writes)
+      return { notes, more: paid > 0 }
     }
     if (paid > 0) {
       const result = await recordPayment(db, {
@@ -25364,7 +25393,7 @@ async function importStudentFee(db: D1Database, tenantId: string, student: Enrol
       })
       if (!result.duplicate) await mirrorPaymentToLegacyLedger(db, { tenantId, studentId: student.studentId, studentName: student.studentName, amount: paid }).catch(() => null)
     }
-    return { notes: [], more: false }
+    return { notes, more: false }
   } catch (error) {
     if (error instanceof Error && QUERY_LIMIT_ERROR.test(error.message)) throw error
     // A school that has never opened Fees has no fee tables yet: made now, the fee goes in next request.

@@ -35,8 +35,9 @@ test('repeated rows and same names are left out before upload, and bad parent em
 });
 
 test('the students sheet reads the fee and what was paid; the staff sheet its roles, subjects and class', () => {
-  const [student] = parseCsv('name,email,className,fee,Amount Paid\nAda Obi,,JSS 1A,"₦150,000",50000');
-  expect(student).toMatchObject({ name: 'Ada Obi', className: 'JSS 1A', fee: '₦150,000', amountPaid: '50000' });
+  const [student] = parseCsv('name,email,className,fee,Discount,Balance from previous term,Amount Paid\nAda Obi,,JSS 1A,"₦150,000","10,000",30000,50000');
+  expect(student).toMatchObject({ name: 'Ada Obi', className: 'JSS 1A', fee: '₦150,000', discount: '10,000', previousBalance: '30000', amountPaid: '50000' });
+  expect(parseCsv('name,className,Previous Balance,Discount Amount\nB,JSS 1A,5000,200')[0]).toMatchObject({ previousBalance: '5000', discount: '200' });
   const [teacher] = parseCsv('name,email,roles,subjects,Class Teacher Of\nMr Musa,musa@a.test,"teacher; hod","Mathematics: JSS 1A, Grade 2; English: jss 1 a",JSS 1A');
   expect(roleList(teacher.roles)).toEqual(['teacher', 'hod']);
   expect(teacher.classTeacherOf).toBe('JSS 1A');
