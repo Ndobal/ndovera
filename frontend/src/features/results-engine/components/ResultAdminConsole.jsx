@@ -140,7 +140,8 @@ function buildSelectableBatches(serverBatches = [], classMap = {}, sessionPayloa
 
 // Academics shows the console a part at a time (its own tabs); without a view, everything.
 const VIEW_TABS = {
-  control: ['console'],
+  // Result Control also holds Result Batches: publish, and once published, unpublish and republish.
+  control: ['console', 'batches'],
   administration: ['oldCodes'],
   upload: ['upload', 'batches'],
   analysis: ['subjects', 'broadsheet'],

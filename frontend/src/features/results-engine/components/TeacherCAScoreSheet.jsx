@@ -20,6 +20,7 @@ import TeacherResultStudentCard from './TeacherResultStudentCard';
 import ResultPreviewPanel from './ResultPreviewPanel';
 import ResultOverrideLog from './ResultOverrideLog';
 import ClassHandInPanel from './ClassHandInPanel';
+import PublishedResultControls from './PublishedResultControls';
 import CombinedSubjectSheet from './CombinedSubjectSheet';
 import ScoreSheetTips, { tipsSeen } from './ScoreSheetTips';
 import {
@@ -616,6 +617,16 @@ export default function TeacherCAScoreSheet({ dashboardLabel = 'Teacher Dashboar
       )}
       {error && <section role="alert" className={`${RESULT_SURFACE} p-5 text-sm text-[#800020] dark:text-[#ffffff] border-rose-300/30 bg-rose-200/65 dark:bg-[#800000]/70`}>{error}</section>}
       {message && <section role="status" className={`${RESULT_SURFACE} p-5 text-sm text-[#1a5c38] dark:text-[#00ffff] border-emerald-300/30 bg-emerald-100/70 dark:bg-[#800000]/70`}>{message}</section>}
+      {/* The HoS or Owner on a class published this term: unpublish and republish, right on the sheet. */}
+      {sheet && sheet.mode !== 'practice' && sheet.permissions?.canApproveClass && (sheet.batch?.firstPublishedAt || sheet.published) && (
+        <PublishedResultControls
+          batch={{ ...sheet.batch, classId: sheet.batch?.classId || sheet.classId, className: sheet.classroom?.className || [sheet.classroom?.name, sheet.classroom?.arm].filter(Boolean).join(' ') || 'this class' }}
+          students={(sheet.students || []).map(student => ({ id: String(student.id || ''), name: String(student.name || '') })).filter(student => student.id)}
+          onChanged={async () => setSheet(await getTeacherScoreSheet({ classId: sheet.classId || classId }))}
+          onMessage={setMessage}
+          onError={setError}
+        />
+      )}
 
       {sheet && !sheet.configurationReady && (
         <section className={`${RESULT_SURFACE} p-6 text-sm text-[#800020] dark:text-[#39ff14] border-amber-300/30 bg-[#ade1f4] dark:bg-[#800000]/70`}>
