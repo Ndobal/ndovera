@@ -271,3 +271,25 @@ test('a sheet uploaded before any term was active: uploading it again once the t
   assert.deepEqual(owed(), { fee: 180000, balance: 120000 })
   assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM users WHERE name = 'Ada Obi'`).get().n, 1)
 })
+
+test('one phone or one email is one parent, whatever name the sheet gives them: every child links to that account', async () => {
+  const { db, call } = await setup()
+  db.db.exec(`INSERT INTO classes (id, tenantId, name) VALUES ('c1', 'school-a', 'Creche'), ('c2', 'school-a', 'Nursery 1'), ('c3', 'school-a', 'SS 2')`)
+  const sent = await call('POST', '/api/people/bulk-upload', { rows: [
+    ROW('Great Adegbie', 'greatadegbie@jfk.test', 'Creche', { name: 'Daddy Adegbie Great', phone: '08032394749' }),
+    ROW('Adegbie Goodness', 'adegbiegoodness@jfk.test', 'Nursery 1', { name: 'Daddy Adegbie Great', phone: '08032394749' }),
+    ROW('Bode Victoria', 'bodevictoria@jfk.test', 'SS 2', { name: 'Daddy Bode Victoria', phone: '0803 239 4749' }),
+    ROW('Ugwu Jennifer', 'ugwujennifer@jfk.test', 'Nursery 1', { name: 'Daddy Ugwu Jennifer', phone: '', email: 'ugwu.home@mail.test' }),
+    ROW('Kamsi Precious', 'kamsiprecious@jfk.test', 'SS 2', { name: 'Daddy Kamsiyochukwu Precious', phone: '', email: 'UGWU.home@mail.test' }),
+  ] })
+  let job
+  for (let step = 0; step < 20 && job?.status !== 'done'; step += 1) job = (await call('POST', `/api/people/bulk-jobs/${sent.body.jobId}/step`)).body.job
+  assert.deepEqual([job.status, job.created, job.failed], ['done', 5, 0], JSON.stringify(job))
+  const linksOf = parentId => db.db.prepare('SELECT COUNT(*) AS n FROM parent_student_links WHERE parent_id = ?').get(parentId).n
+  const byPhone = db.db.prepare(`SELECT user_id FROM login_phones WHERE phone = '2348032394749'`).get()
+  assert.equal(linksOf(byPhone.user_id), 3, 'the three children on 08032394749 share one parent')
+  const byEmail = db.db.prepare(`SELECT id FROM users WHERE email = 'ugwu.home@mail.test'`).get()
+  assert.equal(linksOf(byEmail.id), 2, 'the two children on one email share one parent')
+  assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'parent'`).get().n, 2)
+  assert.ok(!JSON.stringify(job.errors || []).includes('already signs in someone else'), JSON.stringify(job.errors))
+})
