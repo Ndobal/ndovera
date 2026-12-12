@@ -41,9 +41,20 @@ export function computeRemark(total, gradingScale = []) {
   return match?.remark || '';
 }
 
+/** Each part keeps its own key even when two share a name ("C.A." twice → ca, ca_2), as on the server. */
+export function uniqueComponentKeys(components = []) {
+  const used = new Set();
+  return components.map(component => {
+    let key = component.key;
+    for (let n = 2; used.has(key); n += 1) key = `${component.key}_${n}`;
+    used.add(key);
+    return key === component.key ? component : { ...component, key };
+  });
+}
+
 export function normalizeCaComponentDefinitions(settings = {}) {
   const scoreModel = resolveResultScoreModel(settings);
-  return (Array.isArray(settings?.metadata?.caComponents) ? settings.metadata.caComponents : [])
+  return uniqueComponentKeys((Array.isArray(settings?.metadata?.caComponents) ? settings.metadata.caComponents : [])
     .map((component, index) => ({
       key: String(component?.key || component?.label || `ca_${index + 1}`)
         .trim()
@@ -53,7 +64,7 @@ export function normalizeCaComponentDefinitions(settings = {}) {
       label: String(component?.label || component?.key || `CA ${index + 1}`).trim(),
       maxScore: clampNumber(component?.maxScore, 1, scoreModel.caMaxScore),
     }))
-    .filter(component => component.label);
+    .filter(component => component.label));
 }
 
 /**
@@ -140,8 +151,12 @@ export function recomputeTeacherSheet(sheet = {}) {
   const students = (Array.isArray(sheet?.students) ? sheet.students : []).map(student => {
     const rows = (Array.isArray(student?.rows) ? student.rows : [])
       .map(row => {
-        const caComponents = normalizeCaComponentScores(row?.caComponents, caComponentDefinitions, row?.ca, scoreModel.caMaxScore);
-        const ca = computeCaFromComponents(caComponents, caComponentDefinitions, row?.ca, scoreModel.caMaxScore);
+        // Once a C.A. box is typed into, the boxes are the score: an old total is never spread back
+        // across them (clearing every box would otherwise refill the 1st and spill into the 2nd).
+        const typedCa = caComponentDefinitions.some(component => Object.prototype.hasOwnProperty.call(row?.typed || {}, component.key));
+        const fallbackCa = typedCa ? 0 : row?.ca;
+        const caComponents = normalizeCaComponentScores(row?.caComponents, caComponentDefinitions, fallbackCa, scoreModel.caMaxScore);
+        const ca = computeCaFromComponents(caComponents, caComponentDefinitions, fallbackCa, scoreModel.caMaxScore);
         const exam = clampNumber(row?.exam, 0, scoreModel.examMaxScore);
         const total = clampNumber(ca + exam, 0, scoreModel.totalMaxScore);
         return {
@@ -375,13 +390,16 @@ export function buildEntryPayload(sheet = {}, { studentIds = null, touched = nul
   return (Array.isArray(sheet?.students) ? sheet.students : [])
     .filter(student => !studentIds || studentIds.includes(student.id))
     .flatMap(student =>
-      (Array.isArray(student?.rows) ? student.rows : []).filter(row => row.editable !== false).map(row => ({
+      // With `touched`, only the subjects typed into are sent: the other subjects on this copy of
+      // the sheet may be out of date (opened earlier, offline, or another teacher saved since), and
+      // sending them would write the old scores back over the newer ones.
+      (Array.isArray(student?.rows) ? student.rows : []).filter(row => row.editable !== false && (!touched || touched.has(`${student.id}::${row.subjectId}`))).map(row => ({
         studentId: student.id,
         subjectId: row.subjectId,
         caComponents: row.caComponents || {},
         caScore: clampNumber(row.ca, 0, scoreModel.caMaxScore),
         examScore: clampNumber(row.exam, 0, scoreModel.examMaxScore),
-        entered: Boolean(touched && touched.has(`${student.id}::${row.subjectId}`)) || undefined,
+        entered: touched ? true : undefined,
         blankParts: rowBlankParts(row.blank, row.typed),
       }))
     );

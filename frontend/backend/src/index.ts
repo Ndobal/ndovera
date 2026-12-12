@@ -1677,6 +1677,10 @@ function normalizeResultDomainList(values: unknown, fallback: Record<string, any
 function normalizeResultCaComponentList(values: unknown, fallback: Record<string, any>[] = [], limit = 8, maxScoreCap = RESULT_DEFAULT_SCORE_LIMITS.caMaxScore) {
   const base = Array.isArray(values) && values.length > 0 ? values : fallback
   const normalizedCap = Math.max(1, Number(maxScoreCap || RESULT_DEFAULT_SCORE_LIMITS.caMaxScore))
+  // Two parts with the same name ("C.A." twice) must still be two parts: the key is made from the
+  // name, so the second gets "_2" (else a score typed in one box fills the other). Same rule as the
+  // frontend's normalizeCaComponentDefinitions.
+  const used = new Set<string>()
   return base
     .slice(0, limit)
     .map((entry, index) => ({
@@ -1685,6 +1689,12 @@ function normalizeResultCaComponentList(values: unknown, fallback: Record<string
       maxScore: Math.max(1, Math.min(normalizedCap, Number((entry as any)?.maxScore || 0) || 0)),
     }))
     .filter(entry => entry.label && entry.maxScore > 0)
+    .map(entry => {
+      let key = entry.key
+      for (let n = 2; used.has(key); n += 1) key = `${entry.key}_${n}`
+      used.add(key)
+      return { ...entry, key }
+    })
 }
 
 function ensureResultDomainEntry(values: Record<string, any>[] = [], entry: Record<string, any>, limit = 8) {

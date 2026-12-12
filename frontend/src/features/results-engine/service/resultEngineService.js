@@ -28,9 +28,10 @@ import {
   normalizeOverviewResponse,
   normalizeResultRecordsResponse,
   normalizeTeacherSheetResponse,
+  recomputeTeacherSheet,
 } from '../utils/resultEngineTransforms';
-import { enqueue, isRetryable, registerSender } from '../../../shared/offline/outbox';
-import { currentUserKey, getItem, setItem } from '../../../shared/offline/offlineStore';
+import { enqueue, flushOutbox, isRetryable, listOutbox, registerSender } from '../../../shared/offline/outbox';
+import { currentUserKey, getItem, isOnline, setItem } from '../../../shared/offline/offlineStore';
 
 function resolveSelectedBatch(batches = [], filters = {}) {
   if (!Array.isArray(batches) || batches.length === 0) return null;
@@ -67,17 +68,52 @@ export async function getTeacherScoreSheet(params = {}) {
 
 const sheetCacheKey = params => `ca-sheet:${currentUserKey() || 'me'}:${params.classId || ''}:${params.mode || 'live'}`;
 
+/** C.A. saves for this class still waiting on the device (not yet sent, not refused). */
+async function waitingSaves(params = {}) {
+  const mode = params.mode === 'practice' ? 'practice' : undefined;
+  const items = await listOutbox('ca-scores').catch(() => []);
+  return items.filter(item => item.status === 'queued'
+    && String(item.payload?.entries?.classId || '') === String(params.classId || '')
+    && (item.payload?.entries?.mode || undefined) === mode);
+}
+
+/**
+ * Scores saved offline that have not reached Ndovera yet, laid over the sheet (oldest first), so a
+ * sheet opened before the outbox has sent them still shows what the teacher typed.
+ */
+export function overlayWaitingSaves(sheet, items = []) {
+  if (!sheet || !items.length) return sheet;
+  const byKey = new Map();
+  items.forEach(item => (item.payload?.entries?.rows || []).forEach(row => byKey.set(`${row.studentId}::${row.subjectId}`, row)));
+  if (!byKey.size) return sheet;
+  return recomputeTeacherSheet({
+    ...sheet,
+    students: (sheet.students || []).map(student => ({
+      ...student,
+      rows: (student.rows || []).map(row => {
+        const waiting = byKey.get(`${student.id}::${row.subjectId}`);
+        if (!waiting) return row;
+        return { ...row, caComponents: waiting.caComponents || {}, ca: Number(waiting.caScore || 0), exam: Number(waiting.examScore || 0), blank: Array.isArray(waiting.blankParts) ? waiting.blankParts : row.blank, missing: false };
+      }),
+    })),
+  });
+}
+
 /** The sheet from Ndovera, or (offline) the copy kept on this device: { sheet, offline, savedAt }. */
 export async function getTeacherScoreSheetWithCache(params = {}) {
   try {
-    const sheet = await getTeacherScoreSheet(params);
+    // Scores saved offline go first, so the sheet that comes back already has them.
+    if (isOnline() && (await waitingSaves(params)).length) await flushOutbox().catch(() => null);
+    const fetched = await getTeacherScoreSheet(params);
+    // Any still waiting (the connection dropped again) are shown, not lost from the screen.
+    const sheet = overlayWaitingSaves(fetched, await waitingSaves(params));
     setItem(sheetCacheKey(params), { sheet, savedAt: new Date().toISOString() }).catch(() => null);
     return { sheet, offline: false };
   } catch (error) {
     if (!isRetryable(error)) throw error;
     const kept = await getItem(sheetCacheKey(params)).catch(() => null);
     if (!kept?.sheet) throw Object.assign(new Error('You are offline and this sheet has not been opened on this device before. Open it once while online to use it offline.'), { status: error.status });
-    return { sheet: kept.sheet, offline: true, savedAt: kept.savedAt };
+    return { sheet: overlayWaitingSaves(kept.sheet, await waitingSaves(params)), offline: true, savedAt: kept.savedAt };
   }
 }
 
@@ -110,6 +146,8 @@ export async function saveTeacherScoreSheet(sheet = {}, { reason = '', studentId
   const rows = buildEntryPayload(sheet, { studentIds, touched });
   const report = rows.length ? await saveResultEntries({ ...payload, reason, rows }) : null;
   const next = await getTeacherScoreSheet(payload);
+  // The device copy follows every save, so opening the sheet offline later shows these scores.
+  keepSheetOnDevice(next);
   return {
     ...next,
     lastSave: {

@@ -1,4 +1,4 @@
-import { attendanceFigures, buildEntryPayload, entryBlankParts, findScoreEntryProblems, normalizeTeacherSheetResponse, rowBlankParts, scoreEntryProblem, termPromotes } from './resultEngineTransforms';
+import { attendanceFigures, buildEntryPayload, entryBlankParts, findScoreEntryProblems, normalizeCaComponentDefinitions, normalizeTeacherSheetResponse, recomputeTeacherSheet, rowBlankParts, scoreEntryProblem, termPromotes, uniqueComponentKeys } from './resultEngineTransforms';
 
 const settings = {
   gradingScale: [{ minScore: 70, grade: 'A' }, { minScore: 0, grade: 'F' }],
@@ -105,4 +105,34 @@ test('an empty C.A. or exam box is sent as empty, a typed 0 as entered, and old 
 test('only the last term of the session shows promotion', () => {
   expect(['First Term', '1st term', 'Second Term', 'Term 2'].map(termPromotes)).toEqual([false, false, false, false]);
   expect(['Third Term', '3rd Term', 'Term 3'].map(termPromotes)).toEqual([true, true, true]);
+});
+
+describe('two C.A. parts with the same name stay two parts (Nony Academy: typing the 1st C.A. filled the 2nd)', () => {
+  const twin = { ...settings, metadata: { ...settings.metadata, caComponents: [{ label: 'C.A.', maxScore: 20 }, { label: 'C.A', maxScore: 20 }] } };
+
+  test('each part gets its own key', () => {
+    expect(normalizeCaComponentDefinitions(twin).map(part => part.key)).toEqual(['c_a', 'c_a_2']);
+    expect(uniqueComponentKeys([{ key: 'ca' }, { key: 'ca_2' }, { key: 'ca' }]).map(part => part.key)).toEqual(['ca', 'ca_2', 'ca_3']);
+  });
+
+  test('a score typed in the 1st part is not in the 2nd', () => {
+    const sheet = normalizeTeacherSheetResponse({ classroom: { id: 'jss1' }, settings: twin, permissions: { overrideRank: 0 }, subjects: [{ id: 'm1', name: 'Mathematics' }], students: [{ id: 's-1', name: 'Ada' }], entries: [] });
+    const [key1, key2] = normalizeCaComponentDefinitions(twin).map(part => part.key);
+    const typed = recomputeTeacherSheet({ ...sheet, students: sheet.students.map(student => ({ ...student, rows: student.rows.map(row => ({ ...row, typed: { [key1]: '12' }, caComponents: { ...row.caComponents, [key1]: 12 } })) })) });
+    expect(typed.students[0].rows[0].caComponents).toEqual({ [key1]: 12, [key2]: 0 });
+  });
+});
+
+test('clearing every C.A. box does not spread the old total back into the boxes', () => {
+  const sheet = normalizeTeacherSheetResponse({ classroom: { id: 'jss1' }, settings, permissions: { overrideRank: 0 }, subjects: [{ id: 'm1', name: 'Mathematics' }], students: [{ id: 's-1', name: 'Ada' }], entries: [{ studentId: 's-1', subjectId: 'm1', subjectName: 'Mathematics', caComponents: { ca1: 18, ca2: 10 }, caScore: 28, examScore: 40 }] });
+  const cleared = recomputeTeacherSheet({ ...sheet, students: sheet.students.map(student => ({ ...student, rows: student.rows.map(row => ({ ...row, typed: { ca1: '', ca2: '' }, caComponents: { ca1: 0, ca2: 0 } })) })) });
+  expect(cleared.students[0].rows[0]).toMatchObject({ caComponents: { ca1: 0, ca2: 0 }, ca: 0 });
+});
+
+test('a save sends only the subjects typed into, never the rest of an out-of-date copy', () => {
+  const sheet = normalizeTeacherSheetResponse({ classroom: { id: 'jss1' }, settings, permissions: { overrideRank: 1 }, subjects: [{ id: 'm1', name: 'Mathematics' }, { id: 'e1', name: 'English' }], students: [{ id: 's-1', name: 'Ada' }], entries: [] });
+  const rows = buildEntryPayload(sheet, { studentIds: ['s-1'], touched: new Set(['s-1::e1']) });
+  expect(rows.map(row => row.subjectId)).toEqual(['e1']);
+  // A student changed only in their behaviour record sends no score rows.
+  expect(buildEntryPayload(sheet, { studentIds: ['s-1'], touched: new Set() })).toEqual([]);
 });

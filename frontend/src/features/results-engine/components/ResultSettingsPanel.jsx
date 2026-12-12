@@ -13,6 +13,7 @@ import {
   RESULT_SECONDARY_BUTTON,
   RESULT_SURFACE,
 } from './resultSheetTheme';
+import { uniqueComponentKeys } from '../utils/resultEngineTransforms';
 
 const COMMENT_BAND_FIELDS = [
   ['outstanding', 'Outstanding from %'], ['excellent', 'Excellent from %'], ['very_good', 'Very good from %'], ['good', 'Good from %'],
@@ -39,7 +40,8 @@ function toDomainText(entries = []) {
 }
 
 function toCaComponentLines(entries = []) {
-  return (Array.isArray(entries) ? entries : []).map(entry => `${entry.maxScore || 0}|${entry.label || ''}`).join('\n');
+  // The key rides along, so renaming a part keeps the scores already entered under it.
+  return (Array.isArray(entries) ? entries : []).map(entry => `${entry.maxScore || 0}|${entry.label || ''}|${entry.key || ''}`).join('\n');
 }
 
 function parseLines(text = '', mode = 'grading') {
@@ -179,19 +181,20 @@ function buildProgressSample(record, template, form) {
 }
 
 function parseCaComponentLines(text = '') {
-  return String(text || '')
+  return uniqueComponentKeys(String(text || '')
     .split('\n')
     .map(line => line.trim())
     .filter(Boolean)
     .map((line, index) => {
-      const [first = '', second = ''] = line.split('|').map(part => part.trim());
+      const [first = '', second = '', third = ''] = line.split('|').map(part => part.trim());
       return {
-        key: normalizeDomainKey(second, index),
+        // A saved part keeps its key when renamed; a new part takes one from its name.
+        key: normalizeDomainKey(third || second, index),
         label: second || `CA ${index + 1}`,
         maxScore: Number(first || 0),
       };
     })
-    .filter(entry => entry.label && Number(entry.maxScore || 0) > 0);
+    .filter(entry => entry.label && Number(entry.maxScore || 0) > 0));
 }
 
 function toNumber(value, fallback = 0) {
@@ -422,7 +425,7 @@ export default function ResultSettingsPanel({
   }
   function applyCaRows(rows) {
     setCaRows(rows);
-    setForm(current => ({ ...current, caComponentsText: rows.map(r => `${r.maxScore ?? ''}|${r.label ?? ''}`).join('\n') }));
+    setForm(current => ({ ...current, caComponentsText: rows.map(r => `${r.maxScore ?? ''}|${r.label ?? ''}|${r.key ?? ''}`).join('\n') }));
   }
 
   useEffect(() => {
