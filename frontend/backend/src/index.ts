@@ -1893,6 +1893,8 @@ function normalizeResultSettingsInput(payload: Record<string, any> = {}) {
       branding: normalizeResultBranding(metadata.branding, fallback.metadata.branding),
       termTemplates,
       page2: page2 && page2.sections.length ? page2 : null,
+      // Page 2 printed (default) or left off the result; its design and answers are kept either way.
+      page2Enabled: metadata.page2Enabled !== false,
       // Positions printed on the result (default) or kept for analysis (rankings) only.
       positionsOnResult: metadata.positionsOnResult !== false,
       // The head's comment assistant: average bands and pass mark (Ndovera's defaults when unset).

@@ -55,3 +55,12 @@ test('attendance % on a result is times present ÷ times school opened × 100', 
   assert.equal(attendanceRateFrom({ daysPresent: '10' }), null)
   assert.equal(attendanceRateFrom(null), null)
 })
+
+test('a school can turn page 2 off: the template default and its own page 2 both stop, and on brings them back', () => {
+  assert.equal(page2For({ metadata: { page2Enabled: false } }, 'nursery-progress-term'), null)
+  assert.equal(page2For({ metadata: { page2Enabled: false } }, 'primary-result-term'), null)
+  const own = { title: 'Our Skills', mode: 'checklist', sections: [{ title: 'Language', items: ['Speaks clearly'] }] }
+  assert.equal(page2For({ metadata: { page2Enabled: false, page2: own } }, 'nursery-progress-term'), null)
+  assert.equal(page2For({ metadata: { page2Enabled: true, page2: own } }, 'nursery-progress-term').title, 'Our Skills')
+  assert.equal(page2For({ metadata: { page2Enabled: true } }, 'nursery-progress-term').mode, 'checklist')
+})

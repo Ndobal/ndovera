@@ -162,6 +162,8 @@ export function normalizePage2(value: unknown, fallback: Page2 | null = null): P
 
 /** The page 2 a set of settings uses for a term: the school's own, else the template's default. */
 export function page2For(settings: Record<string, any> | null | undefined, templateKey: string): Page2 | null {
+  // The school turned page 2 off: the result is one page and teachers are not asked to fill it in.
+  if (settings?.metadata?.page2Enabled === false) return null
   const own = normalizePage2(settings?.metadata?.page2, null)
   if (own && own.sections.length) return own.enabled ? own : null
   return progressTemplate(templateKey)?.layout.page2 || null

@@ -152,7 +152,8 @@ const SCALES = {
 function buildProgressSample(record, template, form) {
   const layout = template.layout;
   const components = parseCaComponentLines(form.caComponentsText);
-  const own = form.page2Own && textToSections(form.page2Text).length
+  // Page 2 switched off: the sample is one page, as the real results will be.
+  const own = form.page2Enabled === false ? null : form.page2Own && textToSections(form.page2Text).length
     ? { title: form.page2Title, mode: form.page2Mode === 'rating' ? 'rating' : 'checklist', sections: textToSections(form.page2Text).map((section, s) => ({ key: `s${s}`, title: section.title, items: section.items.map((item, i) => ({ key: `s${s}_${i}`, label: item.label })) })) }
     : layout.page2;
   const page2 = own ? { ...own, scale: own.scale || SCALES[own.mode], answers: Object.fromEntries(own.sections.flatMap(section => section.items).map((item, index) => [item.key, own.mode === 'rating' ? String([4, 5, 4, 3, 5][index % 5]) : (index % 7 === 3 ? 'progressing' : 'yes')])) } : null;
@@ -320,6 +321,7 @@ function buildFormState(settings = {}, suggestedSettings = {}) {
     termTemplates: { ...(source?.metadata?.termTemplates || {}) },
     positionsOnResult: source?.metadata?.positionsOnResult !== false,
     commentBands: normalizeCommentBands(source?.metadata?.commentBands),
+    page2Enabled: source?.metadata?.page2Enabled !== false,
     page2Own: Boolean(source?.metadata?.page2?.sections?.length),
     page2Title: source?.metadata?.page2?.title || '',
     page2Mode: source?.metadata?.page2?.mode || '',
@@ -497,6 +499,7 @@ export default function ResultSettingsPanel({
           termTemplates: Object.fromEntries(Object.entries(form.termTemplates || {}).filter(([, key]) => key)),
           positionsOnResult: form.positionsOnResult !== false,
           commentBands: normalizeCommentBands(form.commentBands),
+          page2Enabled: form.page2Enabled !== false,
           page2: form.page2Own && textToSections(form.page2Text).length
             ? { enabled: true, title: form.page2Title || 'Progress Report Sheet', mode: form.page2Mode === 'rating' ? 'rating' : 'checklist', scale: SCALES[form.page2Mode === 'rating' ? 'rating' : 'checklist'], sections: textToSections(form.page2Text) }
             : null,
@@ -578,6 +581,12 @@ export default function ResultSettingsPanel({
           </label>
           {section !== 'secondary' ? (
             <div className="space-y-2 border-t border-[#c9a96e]/30 pt-3 dark:border-white/10">
+              <label className="flex items-start gap-2 text-sm font-semibold">
+                <input type="checkbox" className="mt-1" checked={form.page2Enabled !== false} disabled={!canManageSettings || saving}
+                  onChange={event => setForm(current => ({ ...current, page2Enabled: event.target.checked }))} />
+                <span>Use page 2 on results<span className={`block text-xs font-normal ${RESULT_BODY}`}>Off: results print on one page and teachers are not asked to fill in page 2. Anything already filled in is kept, and comes back if you turn it on again.</span></span>
+              </label>
+              {form.page2Enabled !== false ? (<>
               <label className="flex items-center gap-2 text-sm font-semibold">
                 <input type="checkbox" checked={form.page2Own} disabled={!canManageSettings || saving}
                   onChange={event => {
@@ -603,6 +612,7 @@ export default function ResultSettingsPanel({
                   <p className={`text-xs ${RESULT_BODY} md:col-span-2`}>Start each section with ## and its title; put one item per line under it. Teachers fill these in on the C.A. score sheet.</p>
                 </div>
               ) : null}
+              </>) : null}
             </div>
           ) : null}
         </section>
