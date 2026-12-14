@@ -325,6 +325,13 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
 
   // Download results as a ZIP of PDFs (one per student), for one class or every published class of the term.
   const [zipProgress, setZipProgress] = useState('');
+  // Subject awards can be left off the downloaded PDFs (they stay on screen and on the student's
+  // Medals page); the choice is remembered on this device.
+  const [leaveOutAwards, setLeaveOutAwards] = useState(() => { try { return window.localStorage.getItem('resultsZipLeaveOutAwards') === '1'; } catch { return false; } });
+  function chooseLeaveOutAwards(value) {
+    setLeaveOutAwards(value);
+    try { window.localStorage.setItem('resultsZipLeaveOutAwards', value ? '1' : '0'); } catch { /* private mode: the choice lasts this visit */ }
+  }
   async function handleDownloadZip(scope) {
     if (!selectedBatch || zipProgress) return;
     const sameTerm = batch => batch.sessionName === selectedBatch.sessionName && batch.termName === selectedBatch.termName;
@@ -337,7 +344,7 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
     setZipProgress('Starting…');
     try {
       const result = await downloadResultsZip({
-        classes, sessionName: selectedBatch.sessionName, termName: selectedBatch.termName,
+        classes, sessionName: selectedBatch.sessionName, termName: selectedBatch.termName, leaveOutAwards,
         onProgress: ({ done, total, label }) => setZipProgress(`Making PDFs: ${done + 1} of ${total} · ${label}`),
       });
       setMessage(`Downloaded ${result.done} result${result.done === 1 ? '' : 's'} as a ZIP${result.problems.length ? ` (${result.problems.length} could not be made — see not-included.txt in the ZIP)` : ''}.`);
@@ -702,6 +709,12 @@ export default function ResultAdminConsole({ analyticsMode = 'hos', roleTitle = 
                 <button type="button" onClick={() => handleDownloadZip('term')} disabled={Boolean(zipProgress)} className={RESULT_SECONDARY_BUTTON}>
                   ⬇ Download all published results · {selectedBatch.termName || 'this term'} (ZIP)
                 </button>
+              )}
+              {data?.canPublish && (
+                <label className={`flex items-center gap-2 self-center text-xs font-semibold ${RESULT_BODY}`}>
+                  <input type="checkbox" checked={leaveOutAwards} disabled={Boolean(zipProgress)} onChange={event => chooseLeaveOutAwards(event.target.checked)} />
+                  Leave out subject awards in the download
+                </label>
               )}
               {zipProgress && <span role="status" className={`self-center text-xs font-semibold ${RESULT_BODY}`}>{zipProgress} — keep this page open.</span>}
               {data?.canUploadDocuments && (
