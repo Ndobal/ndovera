@@ -42,6 +42,7 @@ import HelpCentre from '../../features/help/HelpCentre';
 import HelpArticleAdmin from '../../features/help/HelpArticleAdmin';
 import PremisesSecurityDashboard from '../../features/security/PremisesSecurityDashboard';
 import AmiOutreachPage from '../../features/ami/AmiOutreachPage';
+import AmiBackupsPage from '../../features/ami/AmiBackupsPage';
 import CompetitionLinksPage from '../../features/competitions/CompetitionLinksPage';
 import CompetitionByLinkPage from '../../features/competitions/CompetitionByLinkPage';
 import SetupCentrePage from '../../features/setup/SetupCentrePage';
@@ -644,6 +645,29 @@ test('the School Outreach page is readable in light and dark mode', async () => 
   const { container } = render(<AmiOutreachPage />);
   await screen.findByText('Kings Academy');
   expectReadable(container, 'School Outreach');
+});
+
+test('Ami Backups is readable: connected, copying files, a failed try, the copies in Drive', async () => {
+  mockPath = '/roles/ami/backups';
+  tenantApiForOutreach.getBackups.mockResolvedValue({
+    success: true, googleReady: true, exportReady: true, connected: true, email: 'ami@example.com', connectedAt: '2026-12-01T10:00:00Z', keep: 8,
+    requested: { database: false, files: false },
+    database: { status: 'idle', last: { at: '2026-12-14T03:35:00Z', name: 'Ndovera database 2026-12-14 0335 UTC.sql', size: 18_400_000 }, lastError: 'Cloudflare export: token lacks D1 Edit', lastErrorAt: '2026-12-13T03:31:00Z' },
+    files: { status: 'running', copiedThisPass: 120, bytesThisPass: 52_000_000, failedThisPass: 1, totalCopied: 900, lastError: 'logos/big.png: Drive upload failed (500)' },
+    storage: { usage: 14_000_000_000, limit: 16_106_127_360 },
+    copies: [{ id: 'f1', name: 'Ndovera database 2026-12-14 0335 UTC.sql', size: 18_400_000, createdAt: '2026-12-14T03:35:00Z', link: 'https://drive.google.com/file/d/f1' }],
+  });
+  const { container } = render(<AmiBackupsPage />);
+  await screen.findByText('Open in Drive');
+  expectReadable(container, 'Ami Backups');
+});
+
+test('Ami Backups is readable before Google Drive is connected', async () => {
+  mockPath = '/roles/ami/backups';
+  tenantApiForOutreach.getBackups.mockResolvedValue({ success: true, googleReady: false, exportReady: false, connected: false, redirectUri: 'https://ndovera.com/api/ami/backups/callback', database: {}, files: {}, requested: {} });
+  const { container } = render(<AmiBackupsPage />);
+  await screen.findByText('Connect Google Drive', { selector: 'button' });
+  expectReadable(container, 'Ami Backups (not connected)');
 });
 
 const LINK_COMPETITION = {

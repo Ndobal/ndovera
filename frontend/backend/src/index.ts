@@ -9,6 +9,7 @@ import { CompetitionError, entriesCsv, listCompetitions as listLinkCompetitions,
 import { AFRICAN_COUNTRIES, DEFAULT_SETTINGS as DEFAULT_OUTREACH_SETTINGS, ensureProspectTables, gatherTick, inGatherWindow, inSendWindow, normalizeEmail as normalizeProspectEmail, normalizeSettings as normalizeOutreachSettings, sendNow as sendProspectsNow, sendTick as sendOutreachTick, stopProspect, MailboxError as OutreachMailboxError, retryFailed as retryFailedProspects, renderOutreachEmail, unsubscribeToken, weekKey as outreachWeekKey } from './prospects'
 import { backfillMaterialSessions, currentMaterialContext, isCurrentMaterial, materialArchivePlacements, provisionalSessionId, provisionalSessionName, studentCanAccessArchivedMaterial } from './materialSessions'
 import { ensureMaterialsTable, mapMaterialRow, getCurrentMaterialCounts } from './db'
+import { BACKUP_CRON, DRIVE_BACKUP_KEY, DRIVE_SCOPE, accessToken as driveAccessToken, createFolder as createDriveFolder, listFolder as listDriveFolder, publicBackupStatus, runBackupTick, type BackupConfig, type BackupState } from './driveBackup'
 import {
   blocksToPlainText, canTransitionMaterial, ensureBaselineVersion, listMaterialAudit, listMaterialHistory,
   materialStatus, recordMaterialAudit, recordMaterialVersion, sanitizeMaterialBlocks, type MaterialStatus,
@@ -550,6 +551,13 @@ type Bindings = {
   YOUTUBE_CLIENT_ID?: string
   YOUTUBE_CLIENT_SECRET?: string
   YOUTUBE_REDIRECT_URI?: string
+  // Backups to Ami's Google Drive (driveBackup.ts).
+  DRIVE_CLIENT_ID?: string
+  DRIVE_CLIENT_SECRET?: string
+  DRIVE_REDIRECT_URI?: string
+  D1_BACKUP_API_TOKEN?: string
+  BACKUP_ACCOUNT_ID?: string
+  BACKUP_DATABASE_ID?: string
   ZOHO_MAIL_CLIENT_ID?: string
   ZOHO_MAIL_CLIENT_SECRET?: string
   ZOHO_MAIL_REFRESH_TOKEN?: string
@@ -27663,6 +27671,142 @@ app.get('/api/integrations/youtube/callback', async (c) => {
     </div>`)
 })
 
+// ─── Backups to Ami's Google Drive (driveBackup.ts) ──────────────────────────────────────────
+function driveBackupConfig(env: Bindings): BackupConfig {
+  return {
+    clientId: String(env.DRIVE_CLIENT_ID || env.YOUTUBE_CLIENT_ID || '').trim(),
+    clientSecret: String(env.DRIVE_CLIENT_SECRET || env.YOUTUBE_CLIENT_SECRET || '').trim(),
+    cfToken: String(env.D1_BACKUP_API_TOKEN || '').trim(),
+    accountId: String(env.BACKUP_ACCOUNT_ID || '').trim(),
+    databaseId: String(env.BACKUP_DATABASE_ID || '').trim(),
+    redirectUri: String(env.DRIVE_REDIRECT_URI || '').trim() || 'https://ndovera.com/api/ami/backups/callback',
+  }
+}
+
+function driveBackupDeps(env: Bindings) {
+  return {
+    fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
+    load: async () => (await getSettings(env.APP_DB, DRIVE_BACKUP_KEY)) as BackupState | null,
+    save: (state: BackupState) => upsertSettings(env.APP_DB, DRIVE_BACKUP_KEY, state),
+    bucket: env.UPLOADS || null,
+    config: driveBackupConfig(env),
+  }
+}
+
+// Ami's Backups page: the connection, the last database copy, the files mirror, and the copies in Drive.
+app.get('/api/ami/backups', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const deps = driveBackupDeps(c.env)
+  const state = await deps.load().catch(() => null)
+  const status = publicBackupStatus(state, deps.config)
+  let copies: Array<Record<string, unknown>> = []
+  let storage: Record<string, unknown> | null = null
+  let driveError = ''
+  if (state?.connection) {
+    try {
+      const token = await driveAccessToken(deps, state)
+      copies = await listDriveFolder(deps, token, state.connection.databaseFolderId, 20)
+      const about = await fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', { headers: { Authorization: `Bearer ${token}` } })
+      if (about.ok) storage = ((await about.json()) as any)?.storageQuota || null
+    } catch (error) {
+      driveError = (error as Error)?.message || 'Could not reach Google Drive.'
+    }
+  }
+  return c.json({ success: true, ...status, copies, storage, driveError })
+})
+
+app.post('/api/ami/backups/connect', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const config = driveBackupConfig(c.env)
+  if (!config.clientId || !config.clientSecret) return c.json({ error: 'Google sign-in is not set up: add DRIVE_CLIENT_ID and DRIVE_CLIENT_SECRET (or the YouTube ones) as Worker secrets.' }, 400)
+  const state = toBase64Url(crypto.getRandomValues(new Uint8Array(16)))
+  await upsertSettings(c.env.APP_DB, `${DRIVE_BACKUP_KEY}:state`, { state, by: String(c.var.user?.id || ''), createdAt: new Date().toISOString() })
+  const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
+  url.searchParams.set('client_id', config.clientId)
+  url.searchParams.set('redirect_uri', config.redirectUri)
+  url.searchParams.set('response_type', 'code')
+  // drive.file: Ndovera sees only the folders and files it makes, nothing else in the Drive.
+  url.searchParams.set('scope', `${DRIVE_SCOPE} https://www.googleapis.com/auth/userinfo.email`)
+  url.searchParams.set('access_type', 'offline')
+  url.searchParams.set('prompt', 'consent')
+  url.searchParams.set('state', state)
+  return c.json({ success: true, authUrl: url.toString() })
+})
+
+app.get('/api/ami/backups/callback', async (c) => {
+  const page = (title: string, body: string, status = 200) => c.html(`<!doctype html><meta charset="utf-8"><title>${title}</title><div style="font-family:Segoe UI,Arial,sans-serif;padding:40px;color:#191970;"><h1>${title}</h1>${body}<p><a href="/roles/ami/backups">Back to Backups</a></p></div>`, status as any)
+  const code = String(c.req.query('code') || '').trim()
+  const stateParam = String(c.req.query('state') || '').trim()
+  if (!code) return page('Google Drive not connected', '<p>Google returned no authorisation code.</p>', 400)
+  const saved = await getSettings(c.env.APP_DB, `${DRIVE_BACKUP_KEY}:state`).catch(() => null)
+  if (!saved?.state || saved.state !== stateParam || Date.now() - new Date(saved.createdAt || 0).getTime() > 30 * 60_000) {
+    return page('Google Drive not connected', '<p>The request could not be verified. Start again from Ami → Backups.</p>', 400)
+  }
+  await upsertSettings(c.env.APP_DB, `${DRIVE_BACKUP_KEY}:state`, {})
+  const config = driveBackupConfig(c.env)
+  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ code, client_id: config.clientId, client_secret: config.clientSecret, redirect_uri: config.redirectUri, grant_type: 'authorization_code' }),
+  })
+  const tokenData = await tokenResponse.json().catch(() => ({})) as Record<string, any>
+  if (!tokenResponse.ok || !tokenData.refresh_token) {
+    return page('Google Drive not connected', `<p>${escapePasswordResetHtml(String(tokenData.error_description || tokenData.error || 'Google returned no refresh token.'))}</p>`, 400)
+  }
+  const googleToken = String(tokenData.access_token)
+  const deps = driveBackupDeps(c.env)
+  try {
+    let email = ''
+    const who = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', { headers: { Authorization: `Bearer ${googleToken}` } })
+    if (who.ok) email = String(((await who.json()) as any)?.email || '')
+    const rootId = await createDriveFolder(deps, googleToken, 'Ndovera Backups')
+    const databaseFolderId = await createDriveFolder(deps, googleToken, 'Database', rootId)
+    const filesFolderId = await createDriveFolder(deps, googleToken, 'Files', rootId)
+    const previous = (await deps.load().catch(() => null)) || {}
+    // A new connection starts a fresh mirror in the new folders.
+    await deps.save({
+      ...previous,
+      connection: { refreshToken: String(tokenData.refresh_token), email, connectedAt: new Date().toISOString(), rootId, databaseFolderId, filesFolderId },
+      access: { token: googleToken, expiresAt: Date.now() + Number(tokenData.expires_in || 3600) * 1000 },
+      files: { totalCopied: 0 },
+      database: { ...(previous.database || {}), status: 'idle', bookmark: '' },
+    })
+    return page('Google Drive connected', `<p>Backups go to <strong>Ndovera Backups</strong> in ${email ? `<strong>${escapePasswordResetHtml(email)}</strong>'s` : 'this'} Google Drive.</p>`)
+  } catch (error) {
+    return page('Google Drive not connected', `<p>${escapePasswordResetHtml((error as Error)?.message || 'Could not make the backup folders.')}</p>`, 400)
+  }
+})
+
+// "Back up now": the next backup run (within two minutes) starts the database copy and a files pass.
+app.post('/api/ami/backups/run', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const body = await c.req.json().catch(() => ({})) as Record<string, any>
+  const what = ['database', 'files'].includes(String(body.what)) ? String(body.what) : 'all'
+  const deps = driveBackupDeps(c.env)
+  const state = await deps.load().catch(() => null)
+  if (!state?.connection) return c.json({ error: 'Connect Google Drive first.' }, 400)
+  if (what !== 'files' && !(deps.config.cfToken && deps.config.accountId && deps.config.databaseId)) return c.json({ error: 'The database copy needs the D1_BACKUP_API_TOKEN secret (a Cloudflare API token with D1 Edit).' }, 400)
+  state.requested = {
+    database: Boolean(state.requested?.database) || what !== 'files',
+    files: Boolean(state.requested?.files) || what !== 'database',
+    at: new Date().toISOString(),
+    by: String(c.var.user?.name || c.var.user?.id || ''),
+  }
+  await deps.save(state)
+  return c.json({ success: true, ...publicBackupStatus(state, deps.config) })
+})
+
+app.post('/api/ami/backups/disconnect', authenticate, async (c) => {
+  if (!hasRequiredRole(c.var.user.role, ['ami'])) return c.json({ error: 'forbidden' }, 403)
+  const deps = driveBackupDeps(c.env)
+  const state = await deps.load().catch(() => null)
+  const token = state?.connection?.refreshToken
+  if (token) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST' }).catch(() => null)
+  // The copies already in Drive stay there; only Ndovera's access ends.
+  await deps.save({ database: state?.database, files: { totalCopied: Number(state?.files?.totalCopied || 0), lastPassAt: state?.files?.lastPassAt } } as BackupState)
+  return c.json({ success: true })
+})
+
 async function getYouTubeAccessToken(env: Bindings) {
   const saved = await getSettings(env.APP_DB, YOUTUBE_SETTINGS_KEY).catch(() => null)
   const refreshToken = String(saved?.refreshToken || '').trim()
@@ -45066,6 +45210,12 @@ export default {
     const env = withPooledEnv(rawEnv)
     // Bulk people imports have their own schedule: one person takes about 40 of the 50 queries a
     // Workers Free invocation may send, so they cannot share a run with the minute's other jobs.
+    // Backups to Ami's Google Drive: their own schedule and their own 50 subrequests (one
+    // settings read a run when nothing is due).
+    if (event?.cron === BACKUP_CRON) {
+      ctx.waitUntil(runBackupTick({ ...driveBackupDeps(env), now: new Date(event?.scheduledTime || Date.now()) }).then(result => { if (!(result as any)?.skipped) console.log('Drive backup', result) }).catch(error => console.error('Drive backup failed', error)))
+      return
+    }
     if (event?.cron === PEOPLE_IMPORT_CRON) {
       // Read indexes too: checked once a day (a D1 stamp), not by every fresh Worker copy. This
       // run is otherwise nearly empty; a person caught short of queries is retried next time.

@@ -737,6 +737,7 @@ function buildRoleSidebarItems(roleKey) {
       { name: 'Communications', path: '/roles/ami/communications', group: 'Content' },
       { name: 'Inbox', path: '/roles/ami/messaging', group: 'Platform' },
       { name: 'Security', path: '/roles/ami/security', group: 'Platform' },
+      { name: 'Backups', path: '/roles/ami/backups', group: 'Platform' },
       { name: 'Policies', path: '/roles/ami/policies', group: 'Platform' },
       { name: 'Audits', path: '/roles/ami/audits', group: 'Platform' },
       { name: 'Reports', path: '/roles/ami/reports', group: 'Platform' },

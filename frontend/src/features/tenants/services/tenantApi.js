@@ -426,3 +426,9 @@ export const testOutreachEmail = body => requestJson('/api/ami/outreach/test', {
 export const retryFailedOutreach = () => requestJson('/api/ami/outreach/retry-failed', { method: 'POST', body: {} });
 export const setProspectStatus = (id, status) => requestJson(`/api/ami/outreach/prospects/${encodeURIComponent(id)}/status`, { method: 'POST', body: { status } });
 export const gatherOutreachNow = () => requestJson('/api/ami/outreach/gather-now', { method: 'POST', body: {} });
+
+// Backups to Ami's Google Drive (backend driveBackup.ts).
+export const getBackups = () => requestJson('/api/ami/backups');
+export const connectBackupDrive = () => requestJson('/api/ami/backups/connect', { method: 'POST', body: {} });
+export const runBackupNow = (what = 'all') => requestJson('/api/ami/backups/run', { method: 'POST', body: { what } });
+export const disconnectBackupDrive = () => requestJson('/api/ami/backups/disconnect', { method: 'POST', body: {} });

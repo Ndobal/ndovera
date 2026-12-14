@@ -16,6 +16,7 @@ import AmiFinancePage from '../../features/ami/AmiFinancePage';
 import AmiShareholdersPage from '../../features/ami/AmiShareholdersPage';
 import AmiProfitLossPage from '../../features/ami/AmiProfitLossPage';
 import AmiOutreachPage from '../../features/ami/AmiOutreachPage';
+import AmiBackupsPage from '../../features/ami/AmiBackupsPage';
 import { AmiPage } from '../../features/ami/AmiUi';
 
 export default function AmiDashboard() {
@@ -36,6 +37,7 @@ export default function AmiDashboard() {
   if (sectionKey === 'shareholders')  return <AmiShareholdersPage />;
   if (sectionKey === 'profit-loss')   return <AmiProfitLossPage />;
   if (sectionKey === 'outreach')      return <AmiOutreachPage />;
+  if (sectionKey === 'backups')       return <AmiBackupsPage />;
   if (sectionKey === 'security')      return framed(<AmiSecurityPage />);
   if (sectionKey === 'policies')      return framed(<AmiPoliciesPage />);
   if (sectionKey === 'audits')        return <AmiAuditsPage />;
